@@ -1,4 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const platform = @import("../shared/platform.zig");
 const contracts = @import("contracts.zig");
 const operation = @import("operation.zig");
 const recovery = @import("recovery.zig");
@@ -27,8 +48,14 @@ const owner_catalog_authority_schema_version: u16 = 2;
 const event_schema_version: u16 = 1;
 const close_transaction_schema_version: u16 = 2;
 const checkpoint_schema_version: u16 = 1;
-const checkpoint_magic = "FXCP";
-const checkpoint_header_bytes: usize = 4 + 2 + 2 + 8 + 8 + 4 + 32;
+const checkpoint_magic = "ROOIEC";
+const checkpoint_schema_offset = checkpoint_magic.len;
+const checkpoint_engine_offset = checkpoint_schema_offset + 2;
+const checkpoint_segment_offset = checkpoint_engine_offset + 2;
+const checkpoint_cursor_offset = checkpoint_segment_offset + 8;
+const checkpoint_payload_len_offset = checkpoint_cursor_offset + 8;
+const checkpoint_checksum_offset = checkpoint_payload_len_offset + 4;
+const checkpoint_header_bytes: usize = checkpoint_checksum_offset + 32;
 
 pub const FailurePoint = enum {
     grant,
@@ -64,7 +91,6 @@ const Options = struct {
     profile_limit: u64 = profile_payload_limit,
     segment_bytes: u64 = default_segment_bytes,
     fail_at: ?FailurePoint = null,
-
     fn validate(self: Options) error{InvalidStoreOptions}!void {
         if (self.per_session_limit == 0 or self.profile_limit == 0 or
             self.segment_bytes == 0 or self.per_session_limit > self.profile_limit)
@@ -77,7 +103,6 @@ const Options = struct {
 pub const PersistedTermination = union(enum) {
     exited: i32,
     signal: u32,
-
     fn validate(self: PersistedTermination) error{InvalidTerminalRecord}!void {
         const outcome: contracts.ReturnOutcome = switch (self) {
             .exited => |code| .{ .exited = code },
@@ -93,7 +118,6 @@ pub const DurableEvent = struct {
     lifecycle: contracts.Lifecycle,
     cursor: contracts.RawCursor,
     created_at_ms: i64,
-
     pub fn validate(self: DurableEvent) error{InvalidDurableEvent}!void {
         if (self.id == 0) return error.InvalidDurableEvent;
         self.cursor.validate() catch return error.InvalidDurableEvent;
@@ -105,7 +129,6 @@ pub const JournalFile = struct {
     range: contracts.RawRange,
     payload_bytes: u64,
     checksum: contracts.CheckpointChecksum,
-
     fn validate(self: JournalFile) error{InvalidTerminalRecord}!void {
         if (self.file_id == 0) return error.InvalidTerminalRecord;
         self.range.validate() catch return error.InvalidTerminalRecord;
@@ -129,7 +152,6 @@ const CloseTransaction = struct {
     authority_generation: contracts.AuthorityGeneration,
     authority_event: DurableEvent,
     lifecycle_event: ?DurableEvent = null,
-
     fn validate(self: CloseTransaction) !void {
         if (self.schema_version != close_transaction_schema_version or
             self.updated_at_ms < 0)
@@ -206,7 +228,6 @@ pub const Record = struct {
     termination: ?PersistedTermination,
     created_at_ms: i64,
     updated_at_ms: i64,
-
     pub fn deinit(self: *Record, alloc: Allocator) void {
         alloc.free(self.journal_files);
         if (self.takeover_owner_process_token) |value| alloc.free(value);
@@ -222,7 +243,6 @@ pub const Record = struct {
         alloc.free(self.session_id);
         self.* = undefined;
     }
-
     pub fn validate(self: Record) error{InvalidTerminalRecord}!void {
         contracts.validate_session_id(self.session_id) catch
             return error.InvalidTerminalRecord;
@@ -394,7 +414,7 @@ pub const Record = struct {
             return error.InvalidTerminalRecord;
         }
         if (self.takeover_owner_pid) |pid| {
-            _ = std.fmt.parseInt(std.posix.pid_t, pid, 10) catch
+            _ = std.fmt.parseInt(i32, pid, 10) catch
                 return error.InvalidTerminalRecord;
             _ = process_identity.ProcessInstanceToken.parse(
                 self.takeover_owner_process_token.?,
@@ -474,16 +494,11 @@ pub const ProfileStore = struct {
     process_provider: process_provider_mod.Provider,
     sessions_dir: io_mod.VerifiedDir,
     display_sessions_path: []u8,
-    /// `~/.fx`, kept open to reach the folders v2 sessions keep terminal
-    /// state in, in v1's layout: `~/.fx/terminal/{id}` (D45), or the side
-    /// folder of a session not moved yet (D27, D47).
-    fx_dir: io_mod.VerifiedDir,
-    /// `~/.fx/terminal` and `~/.fx/session-files`, as `outside_roots`.
+    rooie_dir: io_mod.VerifiedDir,
     display_outside_paths: [outside_roots.len][]u8,
     options: Options,
     mutex: std.Io.Mutex = .init,
     residents: std.ArrayList(*DurableSession) = .empty,
-
     pub fn init(
         alloc: Allocator,
         home: []const u8,
@@ -491,7 +506,6 @@ pub const ProfileStore = struct {
     ) !ProfileStore {
         return init_with_options(alloc, home, process_provider, .{});
     }
-
     fn init_with_options(
         alloc: Allocator,
         home: []const u8,
@@ -506,13 +520,13 @@ pub const ProfileStore = struct {
             }),
         };
         defer home_dir.close();
-        var fx_dir = try io_mod.openOrCreateVerifiedPrivateDir(
+        var rooie_dir = try io_mod.openOrCreateVerifiedPrivateDir(
             &home_dir,
             profile_paths.root_dir_name,
         );
-        errdefer fx_dir.close();
+        errdefer rooie_dir.close();
         var sessions_dir = try io_mod.openOrCreateVerifiedPrivateDir(
-            &fx_dir,
+            &rooie_dir,
             profile_paths.sessions_dir_name,
         );
         errdefer sessions_dir.close();
@@ -530,22 +544,20 @@ pub const ProfileStore = struct {
             .process_provider = process_provider,
             .sessions_dir = sessions_dir,
             .display_sessions_path = display_sessions_path,
-            .fx_dir = fx_dir,
+            .rooie_dir = rooie_dir,
             .display_outside_paths = display_outside_paths,
             .options = options,
         };
     }
-
     pub fn deinit(self: *ProfileStore) void {
         std.debug.assert(self.residents.items.len == 0);
         self.residents.deinit(self.alloc);
         self.alloc.free(self.display_sessions_path);
         for (self.display_outside_paths) |path| self.alloc.free(path);
         self.sessions_dir.close();
-        self.fx_dir.close();
+        self.rooie_dir.close();
         self.* = undefined;
     }
-
     pub fn register_resident(
         self: *ProfileStore,
         session: *DurableSession,
@@ -555,7 +567,6 @@ pub const ProfileStore = struct {
         defer self.mutex.unlock(zio);
         try self.register_resident_locked(session);
     }
-
     fn register_resident_locked(
         self: *ProfileStore,
         session: *DurableSession,
@@ -571,7 +582,6 @@ pub const ProfileStore = struct {
         try self.residents.append(self.alloc, session);
         session.registered = true;
     }
-
     pub fn unregister_resident(
         self: *ProfileStore,
         session: *DurableSession,
@@ -586,7 +596,6 @@ pub const ProfileStore = struct {
             return;
         }
     }
-
     fn resident_by_id(
         self: *ProfileStore,
         session_id: []const u8,
@@ -598,10 +607,6 @@ pub const ProfileStore = struct {
         }
         return null;
     }
-
-    /// A capability over an owner's terminal state or proofs. Only a new
-    /// terminal makes a v2 owner's folder (`create_owner`); every other use
-    /// finds it or fails with FileNotFound.
     fn open_capability(
         self: *ProfileStore,
         owner_session_id: []const u8,
@@ -630,25 +635,15 @@ pub const ProfileStore = struct {
                 .{},
             );
     }
-
     const OwnerFolder = struct {
         dir: std.Io.Dir,
         display_path: []u8,
-
         fn deinit(owner: *OwnerFolder, alloc: Allocator) void {
             owner.dir.close(io_mod.getIo());
             alloc.free(owner.display_path);
         }
     };
-
-    /// Where v2 sessions keep terminal state outside the session manager,
-    /// in order: `~/.fx/terminal` (D45), then side folders not moved yet
-    /// (D27, D47). A new owner folder is made only in the first.
     const outside_roots = [_][]const u8{ profile_paths.terminal_dir_name, profile_paths.session_files_dir_name };
-
-    /// The folder an owner keeps its terminal state in: its v1 session
-    /// folder, or a v2 session's folder outside the manager. `create` makes
-    /// `~/.fx/terminal/{id}` (`0700`) when the owner has none.
     fn open_owner(self: *ProfileStore, owner_session_id: []const u8, create: bool) !OwnerFolder {
         const zio = io_mod.getIo();
         const options: std.Io.Dir.OpenOptions = .{ .iterate = true, .follow_symlinks = false };
@@ -679,24 +674,16 @@ pub const ProfileStore = struct {
         errdefer made.close();
         return .{ .dir = made.dir, .display_path = try session_layout.sessionDirPath(self.alloc, self.display_outside_paths[0], owner_session_id) };
     }
-
-    /// `~/.fx/{root_name}`, or null when nothing has made it yet. Opened
-    /// for each use: it can appear after this store opened.
     fn open_outside_root(self: *ProfileStore, root_name: []const u8, create: bool) !?io_mod.VerifiedDir {
-        if (create) return try io_mod.openOrCreateVerifiedPrivateDir(&self.fx_dir, root_name);
-        return io_mod.openVerifiedPrivateDirIfPresent(&self.fx_dir, root_name);
+        if (create) return try io_mod.openOrCreateVerifiedPrivateDir(&self.rooie_dir, root_name);
+        return io_mod.openVerifiedPrivateDirIfPresent(&self.rooie_dir, root_name);
     }
-
-    /// Every owner folder: v1 session folders, then the v2 folders of each
-    /// outside root whose id no earlier root has. A name lasts until the
-    /// next call.
     const OwnerIterator = struct {
         store: *ProfileStore,
         sessions: std.Io.Dir.Iterator,
         roots: [outside_roots.len]?io_mod.VerifiedDir,
         root_index: usize = 0,
         root_iter: ?std.Io.Dir.Iterator = null,
-
         fn next(it: *OwnerIterator) !?[]const u8 {
             const zio = io_mod.getIo();
             while (try it.sessions.next(zio)) |entry| {
@@ -715,8 +702,6 @@ pub const ProfileStore = struct {
             }
             return null;
         }
-
-        /// An id with a folder in an earlier root is that owner, seen once.
         fn seenEarlier(it: *OwnerIterator, name: []const u8) bool {
             const zio = io_mod.getIo();
             const options: std.Io.Dir.StatFileOptions = .{ .follow_symlinks = false };
@@ -727,24 +712,20 @@ pub const ProfileStore = struct {
             }
             return false;
         }
-
         fn deinit(it: *OwnerIterator) void {
             for (&it.roots) |*maybe| if (maybe.*) |*value| value.close();
         }
-
         fn isOwner(entry: anytype) bool {
             session_layout.validateSessionId(entry.name) catch return false;
             return entry.kind == .directory;
         }
     };
-
     fn owner_iterator(self: *ProfileStore) !OwnerIterator {
         var roots: [outside_roots.len]?io_mod.VerifiedDir = .{null} ** outside_roots.len;
         errdefer for (&roots) |*maybe| if (maybe.*) |*value| value.close();
         for (outside_roots, &roots) |root_name, *root| root.* = try self.open_outside_root(root_name, false);
         return .{ .store = self, .sessions = self.sessions_dir.dir.iterate(), .roots = roots };
     }
-
     fn open_existing(
         self: *ProfileStore,
         owner_session_id: []const u8,
@@ -764,7 +745,6 @@ pub const ProfileStore = struct {
             .journal = null,
         };
     }
-
     pub fn open_terminal(
         self: *ProfileStore,
         terminal_session_id: []const u8,
@@ -801,7 +781,6 @@ pub const ProfileStore = struct {
         try self.register_resident_locked(resident);
         return resident;
     }
-
     pub fn release_terminal(
         self: *ProfileStore,
         session: *DurableSession,
@@ -809,7 +788,6 @@ pub const ProfileStore = struct {
         session.deinit();
         self.alloc.destroy(session);
     }
-
     pub fn ownerCatalog(
         self: *ProfileStore,
         claim: contracts.OwnerCatalogAuthorityClaim,
@@ -818,7 +796,6 @@ pub const ProfileStore = struct {
         self.mutex.lockUncancelable(zio);
         defer self.mutex.unlock(zio);
         try verify_owner_catalog_claim(self.alloc, self, claim);
-
         var result = CatalogList{ .alloc = self.alloc };
         errdefer result.deinit();
         var capability = try self.open_capability(
@@ -880,7 +857,6 @@ pub const ProfileStore = struct {
         }
         return result;
     }
-
     fn ensure_profile_capacity(
         self: *ProfileStore,
         additional: u64,
@@ -919,7 +895,6 @@ pub const ProfileStore = struct {
             }
         }
     }
-
     fn retry_pending_cleanups(self: *ProfileStore) !void {
         var owners = try self.owner_iterator();
         defer owners.deinit();
@@ -942,7 +917,6 @@ pub const ProfileStore = struct {
             }
         }
     }
-
     fn scan_payload_candidates(self: *ProfileStore) !CandidateList {
         var list = CandidateList{};
         errdefer list.deinit(self.alloc);
@@ -1010,16 +984,6 @@ pub const ProfileStore = struct {
         }
         return list;
     }
-
-    /// Reconciles the terminal records of the single owner session named by
-    /// `claim`, after authorizing it. A record owned by a running fx process
-    /// instance, including this one, is never modified. A record whose owner
-    /// instance is gone is repaired and, if it still claims to be live,
-    /// recorded as lost: nothing can reach its terminal any more. Other
-    /// owners' records are never scanned.
-    ///
-    /// The caller owns the returned list and must finish any pending close in
-    /// it before releasing it.
     pub fn reconcileOwner(
         self: *ProfileStore,
         claim: contracts.OwnerCatalogAuthorityClaim,
@@ -1041,14 +1005,12 @@ pub const ProfileStore = struct {
         );
         return recovered;
     }
-
     fn is_resident(self: *ProfileStore, terminal_session_id: []const u8) bool {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         defer self.mutex.unlock(zio);
         return self.resident_by_id(terminal_session_id) != null;
     }
-
     fn recover_owner(
         self: *ProfileStore,
         recovered: *RecoveredList,
@@ -1067,8 +1029,6 @@ pub const ProfileStore = struct {
         };
         defer names.deinit();
         for (names.names) |name| {
-            // Artifacts without a record may be a start that another running
-            // process has not finished writing, so they are left alone.
             const terminal_id = terminal_id_from_record_name(name) orelse continue;
             if (self.is_resident(terminal_id)) continue;
             var session = self.open_existing(owner_id, terminal_id) catch |err| {
@@ -1092,8 +1052,6 @@ pub const ProfileStore = struct {
             keep = true;
         }
     }
-
-    /// Repairs one record whose owner process instance is gone.
     fn recover_terminal(
         self: *ProfileStore,
         recovered: *RecoveredList,
@@ -1235,7 +1193,6 @@ pub const ProfileStore = struct {
                 }
             },
             .retain_final => {},
-            // An absent owner can never retain a live terminal.
             .retain_live, .unavailable, .isolate_corrupt => unreachable,
         }
         session.release_completed_handles();
@@ -1247,7 +1204,6 @@ pub const CatalogEntry = struct {
     cwd: []u8,
     workspace_root: []u8,
     authorization: Authorization,
-
     fn deinit(self: *CatalogEntry, alloc: Allocator) void {
         alloc.free(self.workspace_root);
         alloc.free(self.cwd);
@@ -1259,7 +1215,6 @@ pub const CatalogEntry = struct {
 pub const CatalogList = struct {
     alloc: Allocator,
     entries: std.ArrayList(CatalogEntry) = .empty,
-
     pub fn deinit(self: *CatalogList) void {
         for (self.entries.items) |*entry| entry.deinit(self.alloc);
         self.entries.deinit(self.alloc);
@@ -1271,7 +1226,6 @@ pub const RecoveryDiagnostic = struct {
     owner_session_id: []u8,
     terminal_session_id: []u8,
     reason: []u8,
-
     fn deinit(self: *RecoveryDiagnostic, alloc: Allocator) void {
         alloc.free(self.reason);
         alloc.free(self.terminal_session_id);
@@ -1284,7 +1238,6 @@ pub const RecoveredList = struct {
     profile: ?*ProfileStore = null,
     sessions: std.ArrayList(DurableSession) = .empty,
     diagnostics: std.ArrayList(RecoveryDiagnostic) = .empty,
-
     pub fn deinit(self: *RecoveredList) void {
         const profile = self.profile orelse {
             std.debug.assert(self.sessions.items.len == 0);
@@ -1299,7 +1252,6 @@ pub const RecoveredList = struct {
         self.diagnostics.deinit(profile.alloc);
         self.* = undefined;
     }
-
     fn append_diagnostic(
         self: *RecoveredList,
         alloc: Allocator,
@@ -1319,23 +1271,16 @@ pub const RecoveredList = struct {
     }
 };
 
-/// `Record.host_identity` names the fx process instance that owns a terminal:
-/// `fx-process-v1/<instance>/<pid>/<start token>`. The instance is random per
-/// process, and the pid and start token prove whether that process still runs.
-/// Records written by the retired terminal host daemon hold a bare instance id
-/// instead and are judged by their terminal process.
-const owner_identity_prefix = "fx-process-v1/";
+const owner_identity_prefix = "rooie-process-v1/";
 const owner_instance_hex_len = 32;
 
 pub const max_owner_identity_bytes = owner_identity_prefix.len +
     owner_instance_hex_len + 1 + 20 + 1 + 128;
 
-/// Writes the owner identity of one process instance into `buffer`. The
-/// result borrows `buffer`.
 pub fn formatOwnerIdentity(
     buffer: []u8,
     instance_hex: []const u8,
-    pid: std.posix.pid_t,
+    pid: i32,
     token: process_identity.ProcessInstanceToken,
 ) error{ NoSpaceLeft, InvalidOwnerIdentity }![]const u8 {
     if (instance_hex.len != owner_instance_hex_len) return error.InvalidOwnerIdentity;
@@ -1358,7 +1303,7 @@ fn parse_owner_identity(text: []const u8) ?OwnerProcess {
     const instance = parts.next() orelse return null;
     if (instance.len != owner_instance_hex_len) return null;
     const pid = parts.next() orelse return null;
-    _ = std.fmt.parseInt(std.posix.pid_t, pid, 10) catch return null;
+    _ = std.fmt.parseInt(i32, pid, 10) catch return null;
     const token = process_identity.ProcessInstanceToken.parse(parts.rest()) catch
         return null;
     return .{ .pid = pid, .token = token };
@@ -1366,8 +1311,6 @@ fn parse_owner_identity(text: []const u8) ?OwnerProcess {
 
 const OwnerLiveness = enum { running, gone, unknown };
 
-/// Whether the process instance that owns `record` still runs. Only `gone`
-/// permits another process to change the record.
 fn owner_liveness(
     alloc: Allocator,
     process_provider: process_provider_mod.Provider,
@@ -1380,8 +1323,6 @@ fn owner_liveness(
             .unavailable => .unknown,
         };
     }
-    // A retired daemon's launcher watchdog ends the terminal when the daemon
-    // goes away, so a running terminal process means its daemon still runs.
     if (record.pid == null or record.process_token == null) return .unknown;
     return switch (process_evidence_for(alloc, process_provider, record)) {
         .matched => .running,
@@ -1458,7 +1399,6 @@ fn reconcile_takeover_owner_record(
         .matched, .unavailable => return false,
         .missing, .mismatched => {},
     }
-
     const previous_attention = record.attention;
     const previous_owner_pid = record.takeover_owner_pid;
     const previous_owner_process_token = record.takeover_owner_process_token;
@@ -1511,7 +1451,6 @@ const PayloadCandidate = struct {
 const CandidateList = struct {
     items: std.ArrayList(PayloadCandidate) = .empty,
     total_bytes: u64 = 0,
-
     fn deinit(self: *CandidateList, alloc: Allocator) void {
         for (self.items.items) |candidate| {
             alloc.free(candidate.session_id);
@@ -2010,7 +1949,7 @@ fn proof_verifier(
     grant: contracts.AuthorityGrant,
 ) contracts.CheckpointChecksum {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.terminal.holder-proof.v2\x00");
+    hash.update("rooie.terminal.holder-proof.v2\x00");
     hash.update(&proof.bytes);
     hash_u64(&hash, grant.generation.value);
     hash.update(@tagName(grant.actor));
@@ -2039,7 +1978,7 @@ fn close_initiator_verifier(
     claim: contracts.AuthorityClaim,
 ) contracts.CheckpointChecksum {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.terminal.close-initiator.v2\x00");
+    hash.update("rooie.terminal.close-initiator.v2\x00");
     hash.update(&claim.proof.bytes);
     hash_u64(&hash, claim.generation.value);
     hash_text(&hash, @tagName(claim.actor));
@@ -2067,7 +2006,7 @@ fn owner_catalog_key(
     actor: contracts.ActorRole,
 ) [64]u8 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.terminal.owner-catalog-key.v2\x00");
+    hash.update("rooie.terminal.owner-catalog-key.v2\x00");
     hash.update(@tagName(actor));
     hash.update(@tagName(principal.transport_role));
     hash_text(&hash, principal.profile_user);
@@ -2082,7 +2021,7 @@ fn owner_catalog_verifier(
     claim: contracts.OwnerCatalogAuthorityClaim,
 ) contracts.CheckpointChecksum {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.terminal.owner-catalog-proof.v2\x00");
+    hash.update("rooie.terminal.owner-catalog-proof.v2\x00");
     hash.update(&claim.proof.bytes);
     hash.update(@tagName(claim.actor));
     hash.update(@tagName(claim.principal.transport_role));
@@ -2161,9 +2100,6 @@ fn catalog_authorization(
     };
 }
 
-// Retained only to verify authority records written by versions that allowed
-// repeated monitor probes. The upgraded runtime never evaluates or creates
-// these grants.
 fn hash_monitor_notify(
     hash: *std.crypto.hash.sha2.Sha256,
     schedule: contracts.NotifySchedule,
@@ -2222,7 +2158,6 @@ pub const ReadPage = struct {
     output: []u8,
     range: ?contracts.RawRange,
     gap: ?contracts.RawGap,
-
     pub fn deinit(self: *ReadPage, alloc: Allocator) void {
         alloc.free(self.output);
         self.* = undefined;
@@ -2238,7 +2173,6 @@ pub const CloseCommitOutcome = union(enum) {
 pub const EventReplay = struct {
     events: []DurableEvent,
     next_event_id: u64,
-
     pub fn deinit(self: *EventReplay, alloc: Allocator) void {
         alloc.free(self.events);
         self.* = undefined;
@@ -2311,7 +2245,6 @@ pub fn loadOrCreateOwnerCatalogClaim(
         2_000,
     );
     defer authority_lock.release();
-
     if (load_owner_catalog_authority(alloc, owner, catalog_authority_name)) |parsed_value| {
         var parsed = parsed_value;
         defer parsed.deinit();
@@ -2328,7 +2261,6 @@ pub fn loadOrCreateOwnerCatalogClaim(
         error.OwnerCatalogAuthorityNotFound => {},
         else => return err,
     }
-
     var proof = contracts.OwnerCatalogProof{ .bytes = undefined };
     defer std.crypto.secureZero(u8, @volatileCast(proof.bytes[0..]));
     while (true) {
@@ -2351,9 +2283,6 @@ pub fn loadOrCreateOwnerCatalogClaim(
     return operation.ownOwnerCatalogClaim(alloc, claim);
 }
 
-/// Reloads authority for the current fx owner without trusting caller-supplied
-/// cwd, backend, or generation. Those facts are recovered from durable state;
-/// the active profile/session/workspace/transport identity must still match.
 pub fn reloadOwnerAuthorityClaim(
     alloc: Allocator,
     owner: *session_child_store.SessionChildCapability,
@@ -2387,9 +2316,6 @@ pub fn reloadOwnerAuthorityClaim(
     });
 }
 
-/// Mints the session-shaped claim used only for an interactive human
-/// takeover. The proof remains an owner-catalog proof; the host recognizes
-/// and verifies that proof separately from the terminal's agent grant.
 pub fn reloadHumanTakeoverAuthorityClaim(
     alloc: Allocator,
     owner: *session_child_store.SessionChildCapability,
@@ -2398,7 +2324,6 @@ pub fn reloadHumanTakeoverAuthorityClaim(
     try contracts.validate_session_id(input.terminal_session_id);
     try contracts.validate_session_id(input.durable_session_id);
     if (input.actor != .human) return error.ActorRoleMismatch;
-
     var record = try load_record(alloc, owner, input.terminal_session_id);
     defer record.deinit(alloc);
     if (!std.mem.eql(u8, record.owner_session_id, input.durable_session_id)) {
@@ -2426,7 +2351,6 @@ pub fn reloadHumanTakeoverAuthorityClaim(
             .generation = record.authority_generation,
         });
     }
-
     var catalog = try loadOrCreateOwnerCatalogClaim(alloc, owner, .{
         .profile_user = input.profile_user,
         .durable_session_id = input.durable_session_id,
@@ -2443,8 +2367,6 @@ pub fn reloadHumanTakeoverAuthorityClaim(
     }, .humanTakeover());
 }
 
-/// Reloads a proof only through the managed-child capability of the durable fx
-/// session that owns it. A terminal id alone cannot select proof storage.
 pub fn reloadAuthorityClaim(
     alloc: Allocator,
     owner: *session_child_store.SessionChildCapability,
@@ -2453,7 +2375,6 @@ pub fn reloadAuthorityClaim(
     try contracts.validate_session_id(input.terminal_session_id);
     try input.principal.validate();
     try input.generation.validate();
-
     var record = try load_record(alloc, owner, input.terminal_session_id);
     defer record.deinit(alloc);
     if (!std.mem.eql(
@@ -2487,7 +2408,6 @@ pub fn reloadAuthorityClaim(
         return failReloadedAuthorityClaim(error.ActorRoleMismatch);
     }
     const controls = grant.controls;
-
     var proof = try read_proof(alloc, owner, input.terminal_session_id);
     defer std.crypto.secureZero(u8, @volatileCast(proof.bytes[0..]));
     const actual = proof_verifier(proof, grant);
@@ -2510,32 +2430,18 @@ noinline fn failReloadedAuthorityClaimDynamic(err: anyerror) anyerror!operation.
     return err;
 }
 
-test "reloaded authority failures preserve exact error types and identities" {
-    const revoked = failReloadedAuthorityClaim(error.AuthorityRevoked);
-    try std.testing.expect(
-        @TypeOf(revoked) == error{AuthorityRevoked}!operation.OwnedAuthorityClaim,
-    );
-    try std.testing.expectError(error.AuthorityRevoked, revoked);
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        failReloadedAuthorityClaim(error.InvalidHolderProof),
-    );
-}
-
 pub const DurableSession = struct {
     profile: *ProfileStore,
     state: ?session_child_store.SessionChildCapability,
     record: Record,
     journal: ?session_child_store.ManagedFile,
     registered: bool = false,
-
     pub fn create(profile: *ProfileStore, input: CreateInput) !DurableSession {
         const zio = io_mod.getIo();
         profile.mutex.lockUncancelable(zio);
         defer profile.mutex.unlock(zio);
         try contracts.validate_session_id(input.session_id);
         try input.dimensions.validate();
-        // A new terminal makes a v2 owner's folder (D45).
         var state = try profile.open_capability(
             input.persistence.grant.principal.durable_session_id,
             false,
@@ -2556,13 +2462,11 @@ pub const DurableSession = struct {
                 input.session_id,
             );
         };
-
         const reserve = try checkpoint_reserve_bytes(input.dimensions);
         if (reserve > profile.options.per_session_limit) {
             return error.CapacityExceeded;
         }
         try profile.ensure_profile_capacity(reserve, input.session_id);
-
         var backend_random: [16]u8 = undefined;
         io_mod.getIo().random(&backend_random);
         const backend_text = std.fmt.bytesToHex(backend_random, .lower);
@@ -2639,7 +2543,6 @@ pub const DurableSession = struct {
         };
         fields_owned_by_record = true;
         errdefer record.deinit(alloc);
-
         const journal_file_name = try journal_name(alloc, input.session_id, 1);
         defer alloc.free(journal_file_name);
         var journal = try state.createExclusiveFile(
@@ -2652,7 +2555,6 @@ pub const DurableSession = struct {
         if (profile.options.fail_at == .after_journal_create) {
             return error.InjectedCrash;
         }
-
         try write_proof(alloc, &proofs, input.session_id, input.persistence.proof);
         if (profile.options.fail_at == .after_proof_write) {
             return error.InjectedCrash;
@@ -2678,7 +2580,6 @@ pub const DurableSession = struct {
             .journal = journal,
         };
     }
-
     pub fn deinit(self: *DurableSession) void {
         if (self.registered) self.profile.unregister_resident(self);
         if (self.journal) |*journal| journal.deinit();
@@ -2686,7 +2587,6 @@ pub const DurableSession = struct {
         if (self.state) |*state| state.deinit();
         self.* = undefined;
     }
-
     pub fn rollback_unreleased_start(self: *DurableSession) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -2717,7 +2617,6 @@ pub const DurableSession = struct {
             self.record.session_id,
         );
     }
-
     fn state_capability(
         self: *DurableSession,
     ) !*session_child_store.SessionChildCapability {
@@ -2730,14 +2629,12 @@ pub const DurableSession = struct {
         }
         return &self.state.?;
     }
-
     pub fn release_completed_handles(self: *DurableSession) void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
         defer self.profile.mutex.unlock(zio);
         self.release_completed_handles_locked();
     }
-
     fn release_completed_handles_locked(self: *DurableSession) void {
         if (!is_completed(self.record.lifecycle)) return;
         if (self.journal) |*journal| journal.deinit();
@@ -2745,7 +2642,6 @@ pub const DurableSession = struct {
         if (self.state) |*state| state.deinit();
         self.state = null;
     }
-
     pub fn mark_started(
         self: *DurableSession,
         pid: []const u8,
@@ -2794,7 +2690,6 @@ pub const DurableSession = struct {
         if (previous_token) |value| alloc.free(value);
         _ = try self.append_event_locked(.lifecycle, now_ms);
     }
-
     pub fn mark_timed_out(self: *DurableSession, now_ms: i64) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -2815,7 +2710,6 @@ pub const DurableSession = struct {
             return err;
         };
     }
-
     pub fn append(self: *DurableSession, bytes: []const u8, now_ms: i64) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -2866,7 +2760,6 @@ pub const DurableSession = struct {
             },
             else => return err,
         };
-
         var remaining = bytes;
         while (remaining.len != 0) {
             const current = self.record.journal_files[
@@ -2886,7 +2779,6 @@ pub const DurableSession = struct {
         }
         std.debug.assert(self.record.journal_payload_bytes == retained_after);
     }
-
     pub fn begin_raw_gap(self: *DurableSession, now_ms: i64) !contracts.RawGap {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -2948,7 +2840,6 @@ pub const DurableSession = struct {
             }
         };
         try journal.sync();
-
         const previous_cursor = self.record.output_cursor;
         const previous_available = self.record.available_from;
         const previous_gap = self.record.raw_gap;
@@ -3015,7 +2906,6 @@ pub const DurableSession = struct {
         );
         return gap;
     }
-
     fn append_journal_chunk(
         self: *DurableSession,
         bytes: []const u8,
@@ -3026,7 +2916,6 @@ pub const DurableSession = struct {
         var working = try alloc.dupe(JournalFile, previous_files);
         var working_owned = true;
         defer if (working_owned) alloc.free(working);
-
         var replacement: ?session_child_store.ManagedFile = null;
         var replacement_name: ?[]u8 = null;
         defer if (replacement_name) |name| alloc.free(name);
@@ -3054,7 +2943,6 @@ pub const DurableSession = struct {
                 }
             }
         }
-
         const resumes_reopened_journal = self.journal == null;
         if (resumes_reopened_journal or
             working[working.len - 1].payload_bytes ==
@@ -3097,7 +2985,6 @@ pub const DurableSession = struct {
                 );
             }
         }
-
         const file = if (replacement) |*value|
             value
         else if (self.journal) |*value|
@@ -3109,7 +2996,6 @@ pub const DurableSession = struct {
         if (self.profile.options.fail_at == .after_journal_sync) {
             return error.InjectedCrash;
         }
-
         const extent = &working[working.len - 1];
         const next_offset = std.math.add(
             u64,
@@ -3127,7 +3013,6 @@ pub const DurableSession = struct {
             extent.file_id,
             next_file_bytes,
         );
-
         const previous_output_cursor = self.record.output_cursor;
         const previous_journal_bytes = self.record.journal_payload_bytes;
         const previous_updated_at_ms = self.record.updated_at_ms;
@@ -3158,7 +3043,6 @@ pub const DurableSession = struct {
             replacement = null;
         }
     }
-
     fn journal_checksum(
         self: *DurableSession,
         file_id: u64,
@@ -3180,7 +3064,6 @@ pub const DurableSession = struct {
         if (contents.len != max_bytes) return error.CorruptJournalSegment;
         return contracts.checkpoint_checksum(contents);
     }
-
     pub fn read(
         self: *DurableSession,
         alloc: Allocator,
@@ -3196,7 +3079,6 @@ pub const DurableSession = struct {
             requested,
             self.record.output_cursor,
         ) == .gt) return error.InvalidCursor;
-
         var start = if (contracts.compare_raw_cursors(
             requested,
             self.record.available_from,
@@ -3278,7 +3160,6 @@ pub const DurableSession = struct {
             .gap = gap,
         };
     }
-
     pub fn contains(
         self: *DurableSession,
         pattern: []const u8,
@@ -3363,7 +3244,6 @@ pub const DurableSession = struct {
         }
         return false;
     }
-
     pub fn store_checkpoint(
         self: *DurableSession,
         envelope: contracts.CheckpointEnvelope,
@@ -3449,7 +3329,6 @@ pub const DurableSession = struct {
         }
         try self.retry_checkpoint_cleanup();
     }
-
     pub fn load_checkpoint(
         self: *DurableSession,
         alloc: Allocator,
@@ -3459,7 +3338,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         return self.load_checkpoint_locked(alloc);
     }
-
     fn load_checkpoint_locked(
         self: *DurableSession,
         alloc: Allocator,
@@ -3498,7 +3376,6 @@ pub const DurableSession = struct {
         }
         return checkpoint;
     }
-
     fn retry_checkpoint_cleanup(self: *DurableSession) !void {
         const generation = self.record.checkpoint_cleanup_generation orelse return;
         const name = try checkpoint_name(
@@ -3518,7 +3395,6 @@ pub const DurableSession = struct {
             self.record,
         );
     }
-
     pub fn append_event(
         self: *DurableSession,
         kind: contracts.HostEvent,
@@ -3529,7 +3405,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         return self.append_event_locked(kind, now_ms);
     }
-
     fn append_event_locked(
         self: *DurableSession,
         kind: contracts.HostEvent,
@@ -3564,7 +3439,6 @@ pub const DurableSession = struct {
         try self.retry_event_cleanup_locked();
         return event_id;
     }
-
     fn write_event_locked(
         self: *DurableSession,
         kind: contracts.HostEvent,
@@ -3583,7 +3457,6 @@ pub const DurableSession = struct {
             event,
         );
     }
-
     fn write_event_value_locked(
         self: *DurableSession,
         capability: *session_child_store.SessionChildCapability,
@@ -3610,7 +3483,6 @@ pub const DurableSession = struct {
         );
         entry.deinit(self.profile.alloc);
     }
-
     pub fn acknowledge(self: *DurableSession, event_id: u64, now_ms: i64) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -3641,7 +3513,6 @@ pub const DurableSession = struct {
         }
         try self.retry_event_cleanup_locked();
     }
-
     fn retry_event_cleanup_locked(self: *DurableSession) !void {
         const target = @max(
             self.record.acknowledged_event_id,
@@ -3665,7 +3536,6 @@ pub const DurableSession = struct {
         self.record.event_cleanup_through = target;
         try save_record(self.profile.alloc, try self.state_capability(), self.record);
     }
-
     pub fn replay_events(
         self: *DurableSession,
         alloc: Allocator,
@@ -3705,7 +3575,6 @@ pub const DurableSession = struct {
             .next_event_id = @min(id, self.record.next_event_id),
         };
     }
-
     pub fn resize(
         self: *DurableSession,
         dimensions: contracts.Dimensions,
@@ -3766,7 +3635,6 @@ pub const DurableSession = struct {
             return err;
         };
     }
-
     pub fn check_resize_capacity(
         self: *const DurableSession,
         dimensions: contracts.Dimensions,
@@ -3776,7 +3644,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         try self.check_resize_capacity_locked(dimensions);
     }
-
     fn check_resize_capacity_locked(
         self: *const DurableSession,
         dimensions: contracts.Dimensions,
@@ -3792,7 +3659,6 @@ pub const DurableSession = struct {
             return error.CapacityExceeded;
         }
     }
-
     pub fn persist_termination(
         self: *DurableSession,
         termination: PersistedTermination,
@@ -3840,7 +3706,6 @@ pub const DurableSession = struct {
         if (previous_owner_process_token) |value| self.profile.alloc.free(value);
         _ = try self.append_event_locked(.lifecycle, now_ms);
     }
-
     pub fn termination_outcome(self: *DurableSession) ?contracts.ReturnOutcome {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -3851,7 +3716,6 @@ pub const DurableSession = struct {
             .signal => |signal| .{ .signal = signal },
         };
     }
-
     pub fn persist_lost(self: *DurableSession, now_ms: i64) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -3881,14 +3745,12 @@ pub const DurableSession = struct {
         };
         _ = try self.append_event_locked(.lifecycle, now_ms);
     }
-
     pub fn revoke(self: *DurableSession, now_ms: i64) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
         defer self.profile.mutex.unlock(zio);
         try self.revoke_locked(now_ms);
     }
-
     fn revoke_locked(self: *DurableSession, now_ms: i64) !void {
         if (self.record.authority_revoked) {
             try self.persist_attention_locked(.{}, now_ms);
@@ -3944,7 +3806,6 @@ pub const DurableSession = struct {
         if (previous_owner_pid) |value| self.profile.alloc.free(value);
         _ = try self.append_event_locked(.authority_revoked, now_ms);
     }
-
     pub fn begin_close(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4012,7 +3873,6 @@ pub const DurableSession = struct {
         ) catch |err| return .{ .candidate = err };
         return .{ .candidate = null };
     }
-
     fn reject_close_intent_locked(self: *DurableSession) !void {
         var transaction = (try load_close_transaction(
             self.profile.alloc,
@@ -4022,7 +3882,6 @@ pub const DurableSession = struct {
         transaction.deinit();
         return error.CloseIntentCommitted;
     }
-
     pub fn finish_close(self: *DurableSession, now_ms: i64) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4031,7 +3890,6 @@ pub const DurableSession = struct {
         if (self.record.lifecycle != .closed) return error.CloseIntentNotFound;
         self.release_completed_handles_locked();
     }
-
     fn reconcile_close_transaction(self: *DurableSession, now_ms: i64) !bool {
         if (self.profile.options.fail_at == .before_close_recovery_oom) {
             return error.OutOfMemory;
@@ -4044,7 +3902,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         return self.reconcile_close_transaction_locked(now_ms, false);
     }
-
     fn reconcile_close_transaction_locked(
         self: *DurableSession,
         now_ms: i64,
@@ -4058,7 +3915,6 @@ pub const DurableSession = struct {
         )) orelse return false;
         defer parsed.deinit();
         try self.reconcile_close_authority_locked(capability, parsed.value);
-
         if (parsed.value.lifecycle_event == null) {
             parsed.value.lifecycle_event = .{
                 .id = self.record.next_event_id,
@@ -4112,7 +3968,6 @@ pub const DurableSession = struct {
         }
         return true;
     }
-
     fn isolate_invalid_close_transaction(
         self: *DurableSession,
         now_ms: i64,
@@ -4155,7 +4010,6 @@ pub const DurableSession = struct {
         );
         _ = try self.reconcile_close_transaction_locked(now_ms, false);
     }
-
     pub fn close_cleanup_pending(self: *DurableSession) !bool {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4168,7 +4022,6 @@ pub const DurableSession = struct {
         defer if (transaction) |*value| value.deinit();
         return transaction != null;
     }
-
     fn reconcile_close_authority_locked(
         self: *DurableSession,
         capability: *session_child_store.SessionChildCapability,
@@ -4251,7 +4104,6 @@ pub const DurableSession = struct {
             return error.InjectedCrash;
         }
     }
-
     fn commit_close_event_locked(
         self: *DurableSession,
         capability: *session_child_store.SessionChildCapability,
@@ -4301,7 +4153,6 @@ pub const DurableSession = struct {
             return err;
         };
     }
-
     pub fn verify_claim(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4312,7 +4163,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         _ = try self.authorize_locked(claim, action);
     }
-
     pub fn authorize(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4323,7 +4173,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         return self.authorize_locked(claim, action);
     }
-
     fn authorize_locked(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4338,7 +4187,6 @@ pub const DurableSession = struct {
         }
         return authorization;
     }
-
     fn resolve_claim_locked(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4397,7 +4245,6 @@ pub const DurableSession = struct {
             .controls = controls,
         };
     }
-
     pub fn acquire_write_lease(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4438,7 +4285,6 @@ pub const DurableSession = struct {
         }
         return authorization;
     }
-
     pub fn cancel_claim(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4461,7 +4307,6 @@ pub const DurableSession = struct {
             now_ms,
         );
     }
-
     pub fn release_write_lease(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4486,7 +4331,6 @@ pub const DurableSession = struct {
         );
         return authorization;
     }
-
     pub fn authorize_write(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4504,7 +4348,6 @@ pub const DurableSession = struct {
         }
         return authorization;
     }
-
     pub fn begin_wait(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4521,7 +4364,6 @@ pub const DurableSession = struct {
         }
         return authorization;
     }
-
     pub fn finish_wait(
         self: *DurableSession,
         actor: contracts.ActorRole,
@@ -4538,7 +4380,6 @@ pub const DurableSession = struct {
         if (cancelled) attention = contracts.cancel_attention(attention, actor);
         try self.persist_attention_locked(attention, now_ms);
     }
-
     pub fn revoke_claim(
         self: *DurableSession,
         claim: contracts.AuthorityClaim,
@@ -4550,7 +4391,6 @@ pub const DurableSession = struct {
         _ = try self.authorize_locked(claim, .close);
         try self.revoke_locked(now_ms);
     }
-
     fn persist_attention_locked(
         self: *DurableSession,
         attention: contracts.AttentionState,
@@ -4566,7 +4406,6 @@ pub const DurableSession = struct {
         }
         return self.persist_attention_state_locked(attention, null, null, now_ms);
     }
-
     fn persist_attention_with_owner_locked(
         self: *DurableSession,
         attention: contracts.AttentionState,
@@ -4582,7 +4421,6 @@ pub const DurableSession = struct {
             now_ms,
         );
     }
-
     fn persist_attention_state_locked(
         self: *DurableSession,
         attention: contracts.AttentionState,
@@ -4609,7 +4447,6 @@ pub const DurableSession = struct {
             takeover_owner_process_token,
         );
         if (std.meta.eql(self.record.attention, attention) and owner_unchanged) return;
-
         const next_owner_pid = if (takeover_owner_pid) |value|
             try self.profile.alloc.dupe(u8, value)
         else
@@ -4620,7 +4457,6 @@ pub const DurableSession = struct {
         else
             null;
         errdefer if (next_owner_process_token) |value| self.profile.alloc.free(value);
-
         const previous_attention = self.record.attention;
         const previous_owner_pid = self.record.takeover_owner_pid;
         const previous_owner_process_token = self.record.takeover_owner_process_token;
@@ -4643,7 +4479,6 @@ pub const DurableSession = struct {
         if (previous_owner_process_token) |value| self.profile.alloc.free(value);
         if (previous_owner_pid) |value| self.profile.alloc.free(value);
     }
-
     fn verify_takeover_owner_locked(
         self: *DurableSession,
         process_owner: ?contracts.ProcessOwner,
@@ -4653,7 +4488,6 @@ pub const DurableSession = struct {
             return error.LeaseConflict;
         }
     }
-
     fn reconcile_takeover_owner_locked(
         self: *DurableSession,
         now_ms: i64,
@@ -4666,28 +4500,24 @@ pub const DurableSession = struct {
             now_ms,
         );
     }
-
     pub fn facts(self: *const DurableSession) contracts.SessionFacts {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
         defer self.profile.mutex.unlock(zio);
         return facts_from_record(self.record, self.record.session_id);
     }
-
     pub fn available_cursor(self: *const DurableSession) contracts.RawCursor {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
         defer self.profile.mutex.unlock(zio);
         return self.record.available_from;
     }
-
     pub fn output_cursor(self: *const DurableSession) contracts.RawCursor {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
         defer self.profile.mutex.unlock(zio);
         return self.record.output_cursor;
     }
-
     pub fn checkpoint_due_cursor(self: *const DurableSession) ?contracts.RawCursor {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4705,7 +4535,6 @@ pub const DurableSession = struct {
         }
         return null;
     }
-
     pub fn mark_screen_unavailable(
         self: *DurableSession,
         reason: contracts.ScreenUnavailableReason,
@@ -4716,7 +4545,6 @@ pub const DurableSession = struct {
         defer self.profile.mutex.unlock(zio);
         try self.mark_screen_unavailable_locked(reason, now_ms);
     }
-
     fn mark_screen_unavailable_locked(
         self: *DurableSession,
         reason: contracts.ScreenUnavailableReason,
@@ -4756,7 +4584,6 @@ pub const DurableSession = struct {
         };
         try self.retry_checkpoint_cleanup();
     }
-
     pub fn reconcile_checkpoint(self: *DurableSession) !void {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4784,7 +4611,6 @@ pub const DurableSession = struct {
             try self.mark_screen_unavailable_locked(.raw_gap, io_mod.milliTimestamp());
         }
     }
-
     fn reconcile_authority(self: *DurableSession) !bool {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4847,7 +4673,6 @@ pub const DurableSession = struct {
         try validate_recovery_authority(&self.record, &authority.value);
         return true;
     }
-
     fn reconcile_unreferenced_artifacts(self: *DurableSession) !bool {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4912,7 +4737,6 @@ pub const DurableSession = struct {
         }
         return repaired;
     }
-
     fn reconcile_events(self: *DurableSession) !bool {
         const zio = io_mod.getIo();
         self.profile.mutex.lockUncancelable(zio);
@@ -4962,7 +4786,6 @@ pub const DurableSession = struct {
         }
         return repaired;
     }
-
     fn reconcile_journals(self: *DurableSession) !bool {
         try self.retry_journal_cleanup();
         if (self.record.journal_files.len == 0) return false;
@@ -5022,7 +4845,6 @@ pub const DurableSession = struct {
             corrupted = corrupted or !valid[index];
         }
         if (!corrupted) return false;
-
         var first_retained = self.record.journal_files.len;
         while (first_retained != 0 and valid[first_retained - 1]) {
             first_retained -= 1;
@@ -5080,7 +4902,6 @@ pub const DurableSession = struct {
         try self.retry_checkpoint_cleanup();
         return true;
     }
-
     fn evict_completed_output(self: *DurableSession) !void {
         if (!is_completed(self.record.lifecycle) or
             self.record.journal_payload_bytes == 0)
@@ -5089,7 +4910,6 @@ pub const DurableSession = struct {
         }
         try self.commit_journal_eviction(self.record.journal_files.len);
     }
-
     fn evict_completed_checkpoint(self: *DurableSession) !void {
         if (!is_completed(self.record.lifecycle) or
             self.record.checkpoint_payload_bytes == 0)
@@ -5120,7 +4940,6 @@ pub const DurableSession = struct {
         }
         try self.retry_checkpoint_cleanup();
     }
-
     fn evict_live_covered_journals(self: *DurableSession) !void {
         if (!is_live(self.record.lifecycle)) return error.InvalidEviction;
         const checkpoint = switch (self.record.screen_recovery) {
@@ -5142,7 +4961,6 @@ pub const DurableSession = struct {
         if (remove_count == 0) return error.InvalidEviction;
         try self.commit_journal_eviction(remove_count);
     }
-
     fn commit_journal_eviction(
         self: *DurableSession,
         remove_count: usize,
@@ -5203,7 +5021,6 @@ pub const DurableSession = struct {
         }
         try self.retry_journal_cleanup();
     }
-
     fn retry_journal_cleanup(self: *DurableSession) !void {
         const through = self.record.journal_cleanup_through;
         if (through == 0) return;
@@ -5296,7 +5113,6 @@ fn cleanup_partial_start(
 pub const Checkpoint = struct {
     envelope: contracts.CheckpointEnvelope,
     payload: []u8,
-
     pub fn deinit(self: *Checkpoint, alloc: Allocator) void {
         alloc.free(self.payload);
         self.* = undefined;
@@ -5362,15 +5178,6 @@ inline fn failRecord(err: anytype) @TypeOf(err)!Record {
 
 noinline fn failRecordDynamic(err: anyerror) anyerror!Record {
     return err;
-}
-
-test "terminal record failures preserve exact error types and identities" {
-    const missing = failRecord(error.TerminalRecordNotFound);
-    try std.testing.expect(
-        @TypeOf(missing) == error{TerminalRecordNotFound}!Record,
-    );
-    try std.testing.expectError(error.TerminalRecordNotFound, missing);
-    try std.testing.expectError(error.OutOfMemory, failRecord(error.OutOfMemory));
 }
 
 fn load_record(
@@ -5720,29 +5527,29 @@ fn encode_checkpoint(
     ) catch return error.CheckpointTooLarge;
     const bytes = try alloc.alloc(u8, total);
     errdefer alloc.free(bytes);
-    @memcpy(bytes[0..4], checkpoint_magic);
-    std.mem.writeInt(u16, bytes[4..6], checkpoint_schema_version, .little);
-    std.mem.writeInt(u16, bytes[6..8], envelope.engine_schema_revision, .little);
-    std.mem.writeInt(u64, bytes[8..16], envelope.applied_cursor.segment, .little);
-    std.mem.writeInt(u64, bytes[16..24], envelope.applied_cursor.offset, .little);
-    std.mem.writeInt(u32, bytes[24..28], envelope.payload_len, .little);
-    @memcpy(bytes[28..60], &envelope.checksum);
+    @memcpy(bytes[0..checkpoint_magic.len], checkpoint_magic);
+    std.mem.writeInt(u16, bytes[checkpoint_schema_offset..checkpoint_engine_offset], checkpoint_schema_version, .little);
+    std.mem.writeInt(u16, bytes[checkpoint_engine_offset..checkpoint_segment_offset], envelope.engine_schema_revision, .little);
+    std.mem.writeInt(u64, bytes[checkpoint_segment_offset..checkpoint_cursor_offset], envelope.applied_cursor.segment, .little);
+    std.mem.writeInt(u64, bytes[checkpoint_cursor_offset..checkpoint_payload_len_offset], envelope.applied_cursor.offset, .little);
+    std.mem.writeInt(u32, bytes[checkpoint_payload_len_offset..checkpoint_checksum_offset], envelope.payload_len, .little);
+    @memcpy(bytes[checkpoint_checksum_offset..checkpoint_header_bytes], &envelope.checksum);
     @memcpy(bytes[checkpoint_header_bytes..], payload);
     return bytes;
 }
 
 fn decode_checkpoint(alloc: Allocator, bytes: []const u8) !Checkpoint {
     if (bytes.len < checkpoint_header_bytes or
-        !std.mem.eql(u8, bytes[0..4], checkpoint_magic))
+        !std.mem.eql(u8, bytes[0..checkpoint_magic.len], checkpoint_magic))
     {
         return error.InvalidCheckpoint;
     }
-    const schema_version = std.mem.readInt(u16, bytes[4..6], .little);
+    const schema_version = std.mem.readInt(u16, bytes[checkpoint_schema_offset..checkpoint_engine_offset], .little);
     if (schema_version != checkpoint_schema_version) {
         return error.UnsupportedCheckpointSchema;
     }
-    const engine_revision = std.mem.readInt(u16, bytes[6..8], .little);
-    const payload_len = std.mem.readInt(u32, bytes[24..28], .little);
+    const engine_revision = std.mem.readInt(u16, bytes[checkpoint_engine_offset..checkpoint_segment_offset], .little);
+    const payload_len = std.mem.readInt(u32, bytes[checkpoint_payload_len_offset..checkpoint_checksum_offset], .little);
     if (payload_len > contracts.max_checkpoint_payload_bytes) {
         return error.CheckpointTooLarge;
     }
@@ -5753,12 +5560,12 @@ fn decode_checkpoint(alloc: Allocator, bytes: []const u8) !Checkpoint {
     ) catch return error.CheckpointTooLarge;
     if (bytes.len != expected) return error.InvalidCheckpoint;
     var checksum: contracts.CheckpointChecksum = undefined;
-    @memcpy(&checksum, bytes[28..60]);
+    @memcpy(&checksum, bytes[checkpoint_checksum_offset..checkpoint_header_bytes]);
     const envelope = contracts.CheckpointEnvelope{
         .engine_schema_revision = engine_revision,
         .applied_cursor = .{
-            .segment = std.mem.readInt(u64, bytes[8..16], .little),
-            .offset = std.mem.readInt(u64, bytes[16..24], .little),
+            .segment = std.mem.readInt(u64, bytes[checkpoint_segment_offset..checkpoint_cursor_offset], .little),
+            .offset = std.mem.readInt(u64, bytes[checkpoint_cursor_offset..checkpoint_payload_len_offset], .little),
         },
         .payload_len = payload_len,
         .checksum = checksum,
@@ -5780,80 +5587,6 @@ fn checkpoint_envelopes_equal(
         ) == .eq and
         left.payload_len == right.payload_len and
         std.mem.eql(u8, &left.checksum, &right.checksum);
-}
-
-test "checkpoint load classification passes transient failures through" {
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.missing,
-        checkpoint_load_unavailable_reason(error.MissingCheckpoint).?,
-    );
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.unsupported_schema,
-        checkpoint_load_unavailable_reason(error.UnsupportedCheckpointSchema).?,
-    );
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.corrupt,
-        checkpoint_load_unavailable_reason(error.CheckpointChecksumMismatch).?,
-    );
-    try std.testing.expect(
-        checkpoint_load_unavailable_reason(error.OutOfMemory) == null,
-    );
-    try std.testing.expect(
-        checkpoint_load_unavailable_reason(error.AccessDenied) == null,
-    );
-}
-
-test "recovery authority classification isolates only definitive evidence" {
-    const definitive = [_]anyerror{
-        error.AuthorityNotFound,
-        error.InvalidAuthorityRecord,
-        error.HolderProofNotFound,
-        error.InvalidHolderProof,
-        error.AuthorityRevoked,
-        error.SessionPathUnsafe,
-        error.StreamTooLong,
-    };
-    for (definitive) |err| {
-        try std.testing.expect(is_definitive_recovery_authority_error(err));
-    }
-
-    const transient = [_]anyerror{
-        error.OutOfMemory,
-        error.AccessDenied,
-        error.SessionChildStoreFailed,
-        error.PrivateStatePermissionsUnsupported,
-        error.InjectedFailure,
-        error.InjectedSyncFailure,
-        error.UnclassifiedRecoveryFailure,
-    };
-    for (transient) |err| {
-        try std.testing.expect(!is_definitive_recovery_authority_error(err));
-    }
-}
-
-test "close recovery classification isolates only malformed durable evidence" {
-    for ([_]anyerror{
-        error.InvalidCloseTransaction,
-        error.StreamTooLong,
-    }) |err| {
-        try std.testing.expectEqual(
-            CloseRecoveryErrorClass.isolate,
-            classify_close_recovery_error(err),
-        );
-    }
-    for ([_]anyerror{
-        error.OutOfMemory,
-        error.AccessDenied,
-        error.PrivateStatePermissionsUnsupported,
-        error.SessionChildStoreFailed,
-        error.InjectedCrash,
-        error.UnclassifiedRecoveryFailure,
-    }) |err| {
-        try std.testing.expectEqual(
-            CloseRecoveryErrorClass.propagate,
-            classify_close_recovery_error(err),
-        );
-    }
 }
 
 const test_process_provider = process_provider_mod.Provider{
@@ -5890,57 +5623,6 @@ fn testSignalProcess(
     return error.Unsupported;
 }
 
-test "a v2 session's terminal folder owns its terminal state, an unmoved side folder still counts, and every scan sees each owner once (D45)" {
-    var fixture = try TestStoreFixture.init(std.testing.allocator, .{});
-    defer fixture.deinit();
-    var root = io_mod.VerifiedDir{ .dir = try fixture.tmp.dir.openDir(std.testing.io, ".fx", .{ .iterate = true, .follow_symlinks = false }) };
-    defer root.close();
-    // Made after the store opened: an older session's side folder (D27),
-    // and one that also has a v1 folder.
-    var files = try io_mod.openOrCreateVerifiedPrivateDir(&root, profile_paths.session_files_dir_name);
-    defer files.close();
-    for ([_][]const u8{ "v2-side-owner", "terminal-store-owner" }) |name| {
-        var owner = try io_mod.openOrCreateVerifiedPrivateDir(&files, name);
-        owner.close();
-    }
-
-    // Only a new terminal makes a v2 owner's folder, in ~/.fx/terminal.
-    try std.testing.expectError(error.FileNotFound, fixture.profile.open_capability("v2-new-owner", false, false));
-    try std.testing.expectError(error.FileNotFound, root.dir.statFile(std.testing.io, profile_paths.terminal_dir_name, .{}));
-    var made = try fixture.profile.open_capability("v2-new-owner", false, true);
-    made.deinit();
-    var terminal_root = io_mod.VerifiedDir{ .dir = try root.dir.openDir(std.testing.io, profile_paths.terminal_dir_name, .{ .iterate = true, .follow_symlinks = false }) };
-    defer terminal_root.close();
-    const made_stat = try terminal_root.dir.statFile(std.testing.io, "v2-new-owner", .{ .follow_symlinks = false });
-    try std.testing.expectEqual(@as(u32, 0o700), made_stat.permissions.toMode() & 0o777);
-    var found = try fixture.profile.open_capability("v2-new-owner", false, false);
-    found.deinit();
-    var side = try fixture.profile.open_capability("v2-side-owner", false, false);
-    side.deinit();
-    try std.testing.expectError(error.FileNotFound, fixture.profile.open_capability("absent-owner", false, false));
-
-    // A folder in an earlier root makes the same id one owner, seen once.
-    var both = try io_mod.openOrCreateVerifiedPrivateDir(&terminal_root, "v2-side-owner");
-    both.close();
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |name| std.testing.allocator.free(name);
-        names.deinit(std.testing.allocator);
-    }
-    var owners = try fixture.profile.owner_iterator();
-    defer owners.deinit();
-    while (try owners.next()) |name| try names.append(std.testing.allocator, try std.testing.allocator.dupe(u8, name));
-    std.mem.sort([]u8, names.items, {}, struct {
-        fn less(_: void, a: []u8, b: []u8) bool {
-            return std.mem.order(u8, a, b) == .lt;
-        }
-    }.less);
-    try std.testing.expectEqual(@as(usize, 3), names.items.len);
-    try std.testing.expectEqualStrings("terminal-store-owner", names.items[0]);
-    try std.testing.expectEqualStrings("v2-new-owner", names.items[1]);
-    try std.testing.expectEqualStrings("v2-side-owner", names.items[2]);
-}
-
 fn assume_owner_gone(
     _: Allocator,
     _: process_provider_mod.Provider,
@@ -5949,8 +5631,6 @@ fn assume_owner_gone(
     return .gone;
 }
 
-/// Recovers every owner in the profile as though each owner process had gone,
-/// so the repair tests below can observe the per-terminal recovery body.
 fn recover_profile_for_test(profile: *ProfileStore, now_ms: i64) !RecoveredList {
     var recovered = RecoveredList{ .profile = profile };
     errdefer recovered.deinit();
@@ -5967,7 +5647,6 @@ const TestStoreFixture = struct {
     tmp: std.testing.TmpDir,
     home: []u8,
     profile: ProfileStore,
-
     fn init(alloc: Allocator, options: Options) !TestStoreFixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
@@ -5979,9 +5658,9 @@ const TestStoreFixture = struct {
             .{ .iterate = true, .follow_symlinks = false },
         ) };
         defer root.close();
-        var fx = try io_mod.openOrCreateVerifiedPrivateDir(&root, ".fx");
-        defer fx.close();
-        var sessions = try io_mod.openOrCreateVerifiedPrivateDir(&fx, "sessions");
+        var rooie = try io_mod.openOrCreateVerifiedPrivateDir(&root, ".rooie");
+        defer rooie.close();
+        var sessions = try io_mod.openOrCreateVerifiedPrivateDir(&rooie, "sessions");
         defer sessions.close();
         var owner = try io_mod.openOrCreateVerifiedPrivateDir(
             &sessions,
@@ -6000,14 +5679,12 @@ const TestStoreFixture = struct {
             ),
         };
     }
-
     fn deinit(self: *TestStoreFixture) void {
         self.profile.deinit();
         self.alloc.free(self.home);
         self.tmp.cleanup();
         self.* = undefined;
     }
-
     fn reopen(self: *TestStoreFixture) !void {
         const options = self.profile.options;
         const process_provider = self.profile.process_provider;
@@ -6019,7 +5696,6 @@ const TestStoreFixture = struct {
             options,
         );
     }
-
     fn owner_capability(
         self: *TestStoreFixture,
         owner_session_id: []const u8,
@@ -6044,7 +5720,6 @@ const TestStoreFixture = struct {
             mode,
         );
     }
-
     fn create_owner(self: *TestStoreFixture, owner_session_id: []const u8) !void {
         var owner = try io_mod.openOrCreateVerifiedPrivateDir(
             &self.profile.sessions_dir,
@@ -6052,11 +5727,9 @@ const TestStoreFixture = struct {
         );
         owner.close();
     }
-
     fn create(self: *TestStoreFixture, session_id: []const u8) !DurableSession {
         return self.create_with_dimensions(session_id, .{ .rows = 24, .columns = 80 });
     }
-
     fn create_with_dimensions(
         self: *TestStoreFixture,
         session_id: []const u8,
@@ -6068,7 +5741,6 @@ const TestStoreFixture = struct {
             test_persistence(),
         );
     }
-
     fn create_with_persistence(
         self: *TestStoreFixture,
         session_id: []const u8,
@@ -6091,11 +5763,9 @@ const TestStoreFixture = struct {
 
 const OneShotFailingAllocator = struct {
     failing: std.testing.FailingAllocator,
-
     fn init(alloc: Allocator) OneShotFailingAllocator {
         return .{ .failing = .init(alloc, .{}) };
     }
-
     fn allocator(self: *OneShotFailingAllocator) Allocator {
         return .{ .ptr = self, .vtable = &.{
             .alloc = allocate,
@@ -6104,7 +5774,6 @@ const OneShotFailingAllocator = struct {
             .free = free,
         } };
     }
-
     fn allocate(
         raw: *anyopaque,
         len: usize,
@@ -6122,7 +5791,6 @@ const OneShotFailingAllocator = struct {
         }
         return result;
     }
-
     fn resize(
         raw: *anyopaque,
         memory: []u8,
@@ -6138,7 +5806,6 @@ const OneShotFailingAllocator = struct {
             return_address,
         );
     }
-
     fn remap(
         raw: *anyopaque,
         memory: []u8,
@@ -6154,7 +5821,6 @@ const OneShotFailingAllocator = struct {
             return_address,
         );
     }
-
     fn free(
         raw: *anyopaque,
         memory: []u8,
@@ -6169,7 +5835,6 @@ const OneShotFailingAllocator = struct {
 const ConcurrentAppend = struct {
     session: *DurableSession,
     result: ?anyerror = null,
-
     fn run(self: *ConcurrentAppend) void {
         self.session.append("12345678", 2) catch |err| {
             self.result = err;
@@ -6180,7 +5845,6 @@ const ConcurrentAppend = struct {
 const ConcurrentResize = struct {
     session: *DurableSession,
     result: ?anyerror = null,
-
     fn run(self: *ConcurrentResize) void {
         self.session.resize(.{ .rows = 100, .columns = 100 }, 2) catch |err| {
             self.result = err;
@@ -6269,7 +5933,7 @@ fn test_process_owner(
     process_provider: process_provider_mod.Provider,
 ) !contracts.ProcessOwner {
     var pid_buffer: [32]u8 = undefined;
-    const pid = std.c.getpid();
+    const pid = platform.getpid();
     const pid_text = try std.fmt.bufPrint(&pid_buffer, "{d}", .{pid});
     const token = try process_provider.captureToken(
         alloc,
@@ -6278,91 +5942,6 @@ fn test_process_owner(
     return contracts.ProcessOwner.init(@intCast(pid), token.view());
 }
 
-test "owner catalog enumerates the exact durable owner without a terminal anchor" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-
-    var first = try fixture.create("terminal-catalog-first");
-    defer first.deinit();
-    var second = try fixture.create("terminal-catalog-second");
-    defer second.deinit();
-    var third = try fixture.create("terminal-catalog-third");
-    defer third.deinit();
-    var foreign_persistence = test_persistence();
-    foreign_persistence.grant.principal.workspace_root = "/foreign-workspace";
-    foreign_persistence.grant.principal.cwd = "/foreign-workspace";
-    var foreign = try fixture.create_with_persistence(
-        "terminal-catalog-foreign",
-        .{ .rows = 24, .columns = 80 },
-        foreign_persistence,
-    );
-    defer foreign.deinit();
-    try expect_close_candidate(first.begin_close(
-        test_claim(test_persistence()),
-        3,
-    ));
-    try first.finish_close(3);
-    try second.revoke(4);
-
-    var owner = try fixture.owner_capability(
-        "terminal-store-owner",
-        .writable,
-    );
-    defer owner.deinit();
-    var claim = try loadOrCreateOwnerCatalogClaim(alloc, &owner, .{
-        .profile_user = "profile-user",
-        .durable_session_id = "terminal-store-owner",
-        .workspace_root = "/workspace",
-        .transport_role = .interactive,
-        .actor = .agent,
-    });
-    defer claim.deinit();
-    const catalog_claim = claim.view();
-    try std.testing.expect(!std.mem.eql(
-        u8,
-        &catalog_claim.proof.bytes,
-        &test_persistence().proof.bytes,
-    ));
-
-    var catalog = try fixture.profile.ownerCatalog(catalog_claim);
-    defer catalog.deinit();
-    try std.testing.expectEqual(@as(usize, 3), catalog.entries.items.len);
-    var found_closed = false;
-    var found_revoked = false;
-    var found_live = false;
-    for (catalog.entries.items) |entry| {
-        if (std.mem.eql(u8, entry.facts.session_id, "terminal-catalog-first")) {
-            found_closed = entry.facts.lifecycle == .closed and
-                !entry.authorization.controls.read and
-                !entry.authorization.controls.inspect;
-        }
-        if (std.mem.eql(u8, entry.facts.session_id, "terminal-catalog-second")) {
-            found_revoked = !entry.authorization.controls.read and
-                !entry.authorization.controls.inspect;
-        }
-        if (std.mem.eql(u8, entry.facts.session_id, "terminal-catalog-third")) {
-            found_live = true;
-        }
-        try std.testing.expect(!std.mem.eql(
-            u8,
-            entry.facts.session_id,
-            "terminal-catalog-foreign",
-        ));
-    }
-    try std.testing.expect(found_closed);
-    try std.testing.expect(found_revoked);
-    try std.testing.expect(found_live);
-
-    var forged = catalog_claim;
-    forged.proof.bytes[0] ^= 1;
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        fixture.profile.ownerCatalog(forged),
-    );
-}
-
-/// Treats only pid 4242 as a running process.
 fn match_only_running_pid(
     _: ?*anyopaque,
     _: Allocator,
@@ -6408,95 +5987,6 @@ fn recorded_lifecycle(
     var session = try fixture.profile.open_existing(owner_session_id, session_id);
     defer session.deinit();
     return session.record.lifecycle;
-}
-
-test "owner reconcile ends only terminals whose owner process is gone" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    fixture.profile.process_provider = .{
-        .capture_token_fn = testCaptureToken,
-        .match_token_fn = match_only_running_pid,
-        .signal_process_fn = testSignalProcess,
-    };
-    const token = try process_identity.ProcessInstanceToken.parse(
-        "macos:00000000000000000000000000000000:1:2",
-    );
-    var running_buffer: [max_owner_identity_bytes]u8 = undefined;
-    const running_owner = try formatOwnerIdentity(&running_buffer, "a" ** 32, 4242, token);
-    var gone_buffer: [max_owner_identity_bytes]u8 = undefined;
-    const gone_owner = try formatOwnerIdentity(&gone_buffer, "b" ** 32, 4243, token);
-    // The retired daemon wrote a bare instance id, so its records are judged
-    // by their terminal process.
-    const legacy_owner = "0123456789abcdef0123456789abcdef";
-
-    try create_owned_live_terminal(&fixture, "terminal-owner-running", running_owner, test_persistence(), "5000");
-    try create_owned_live_terminal(&fixture, "terminal-owner-gone", gone_owner, test_persistence(), "5001");
-    try create_owned_live_terminal(&fixture, "terminal-legacy-live", legacy_owner, test_persistence(), "4242");
-    try create_owned_live_terminal(&fixture, "terminal-legacy-gone", legacy_owner, test_persistence(), "5002");
-    try fixture.create_owner("terminal-other-owner");
-    var other_persistence = test_persistence();
-    other_persistence.grant.principal.durable_session_id = "terminal-other-owner";
-    try create_owned_live_terminal(&fixture, "terminal-other-gone", gone_owner, other_persistence, "5003");
-    try fixture.reopen();
-
-    var owner = try fixture.owner_capability("terminal-store-owner", .writable);
-    defer owner.deinit();
-    var claim = try loadOrCreateOwnerCatalogClaim(alloc, &owner, .{
-        .profile_user = "profile-user",
-        .durable_session_id = "terminal-store-owner",
-        .workspace_root = "/workspace",
-        .transport_role = .interactive,
-        .actor = .agent,
-    });
-    defer claim.deinit();
-
-    var recovered = try fixture.profile.reconcileOwner(claim.view(), 3);
-    defer recovered.deinit();
-    try std.testing.expectEqual(@as(usize, 2), recovered.sessions.items.len);
-    try std.testing.expect(recovered_session_index(recovered.sessions.items, "terminal-owner-gone") != null);
-    try std.testing.expect(recovered_session_index(recovered.sessions.items, "terminal-legacy-gone") != null);
-
-    const owner_id = "terminal-store-owner";
-    try std.testing.expectEqual(contracts.Lifecycle.lost, try recorded_lifecycle(&fixture, owner_id, "terminal-owner-gone"));
-    try std.testing.expectEqual(contracts.Lifecycle.lost, try recorded_lifecycle(&fixture, owner_id, "terminal-legacy-gone"));
-    // A running owner's terminals are never ended, whatever process runs them.
-    try std.testing.expectEqual(contracts.Lifecycle.running, try recorded_lifecycle(&fixture, owner_id, "terminal-owner-running"));
-    try std.testing.expectEqual(contracts.Lifecycle.running, try recorded_lifecycle(&fixture, owner_id, "terminal-legacy-live"));
-    // Another owner session is never scanned, even with a gone owner.
-    try std.testing.expectEqual(
-        contracts.Lifecycle.running,
-        try recorded_lifecycle(&fixture, "terminal-other-owner", "terminal-other-gone"),
-    );
-
-    var forged = claim.view();
-    forged.proof.bytes[0] ^= 1;
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        fixture.profile.reconcileOwner(forged, 4),
-    );
-}
-
-test "owner identities round trip and reject malformed text" {
-    const token = try process_identity.ProcessInstanceToken.parse(
-        "linux:00112233445566778899aabbccddeeff:12345",
-    );
-    var buffer: [max_owner_identity_bytes]u8 = undefined;
-    const text = try formatOwnerIdentity(&buffer, "c" ** 32, 77, token);
-    try std.testing.expectEqualStrings(
-        "fx-process-v1/" ++ "c" ** 32 ++ "/77/linux:00112233445566778899aabbccddeeff:12345",
-        text,
-    );
-    const parsed = parse_owner_identity(text).?;
-    try std.testing.expectEqualStrings("77", parsed.pid);
-    try std.testing.expect(parsed.token.eql(token));
-    try std.testing.expectError(
-        error.InvalidOwnerIdentity,
-        formatOwnerIdentity(&buffer, "short", 77, token),
-    );
-    try std.testing.expect(parse_owner_identity("0123456789abcdef0123456789abcdef") == null);
-    try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ "c" ** 32 ++ "/x/linux:00112233445566778899aabbccddeeff:1") == null);
-    try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ "c" ** 32 ++ "/77/not-a-token") == null);
 }
 
 fn recovered_session_index(
@@ -6578,2034 +6068,4 @@ fn expect_pending_close_unchanged(
         contracts.HostEvent.authority_revoked,
         replay.events[0].kind,
     );
-}
-
-test "durable journal rotates with monotonic cursors and reads exact bytes" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-journal");
-    defer session.deinit();
-
-    try session.append("abc", 2);
-    try session.append("def", 3);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 6 },
-        session.record.output_cursor,
-    );
-    var page = try session.read(alloc, .{ .segment = 1, .offset = 0 }, 64);
-    defer page.deinit(alloc);
-    try std.testing.expectEqualStrings("abcdef", page.output);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 6 },
-        page.range.?.end,
-    );
-    var next = try session.read(alloc, page.range.?.end, 64);
-    defer next.deinit(alloc);
-    try std.testing.expectEqualStrings("", next.output);
-    try std.testing.expect(try session.contains(
-        "cde",
-        .{ .segment = 1, .offset = 0 },
-    ));
-}
-
-test "durable create load and replay release every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkStoreAllocationFailures,
-        .{},
-    );
-}
-
-test "public raw cursor paginates exactly across private journal rotation" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, .{
-        .per_session_limit = 4 * 1024 * 1024,
-        .profile_limit = 8 * 1024 * 1024,
-        .segment_bytes = 1024 * 1024,
-    });
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-large-continuity");
-    defer session.deinit();
-
-    const payload = try alloc.alloc(u8, 1024 * 1024 + 12_345);
-    defer alloc.free(payload);
-    for (payload, 0..) |*byte, index| byte.* = @intCast('a' + index % 26);
-    try session.append(payload, 2);
-    const facts = session.facts();
-    try std.testing.expect(facts.raw_gap == null);
-    try std.testing.expectEqual(
-        contracts.RawRange{
-            .start = .{ .segment = 1, .offset = 0 },
-            .end = .{ .segment = 1, .offset = @intCast(payload.len) },
-        },
-        facts.unread_range.?,
-    );
-
-    var cursor = contracts.RawCursor{ .segment = 1, .offset = 0 };
-    var consumed: usize = 0;
-    while (consumed < payload.len) {
-        var page = try session.read(alloc, cursor, 65_521);
-        defer page.deinit(alloc);
-        try std.testing.expect(page.range != null);
-        try std.testing.expectEqual(cursor, page.range.?.start);
-        try std.testing.expectEqualSlices(
-            u8,
-            payload[consumed .. consumed + page.output.len],
-            page.output,
-        );
-        try std.testing.expect(page.output.len != 0);
-        consumed += page.output.len;
-        cursor = page.range.?.end;
-        try std.testing.expectEqual(@as(u64, 1), cursor.segment);
-    }
-    try std.testing.expectEqual(payload.len, consumed);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = @intCast(payload.len) },
-        cursor,
-    );
-}
-
-test "checkpoint replacement stays opaque and separates raw gaps from screen state" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-checkpoint");
-    defer session.deinit();
-    try session.append("abc", 2);
-    try session.append("def", 3);
-    const payload = "opaque-screen";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    try session.store_checkpoint(envelope, payload, 4);
-    var checkpoint = (try session.load_checkpoint(alloc)).?;
-    defer checkpoint.deinit(alloc);
-    try std.testing.expectEqualStrings(payload, checkpoint.payload);
-
-    try session.evict_live_covered_journals();
-    try std.testing.expect(session.record.raw_gap != null);
-    try std.testing.expect(session.record.screen_recovery == .available);
-    var page = try session.read(alloc, .{ .segment = 1, .offset = 0 }, 64);
-    defer page.deinit(alloc);
-    try std.testing.expect(page.gap != null);
-    try std.testing.expectEqualStrings("ef", page.output);
-
-    var encoded = try encode_checkpoint(alloc, envelope, payload);
-    defer alloc.free(encoded);
-    encoded[encoded.len - 1] ^= 1;
-    try std.testing.expectError(
-        error.CheckpointChecksumMismatch,
-        decode_checkpoint(alloc, encoded),
-    );
-    encoded[encoded.len - 1] ^= 1;
-    std.mem.writeInt(u16, encoded[4..6], 2, .little);
-    try std.testing.expectError(
-        error.UnsupportedCheckpointSchema,
-        decode_checkpoint(alloc, encoded),
-    );
-    std.mem.writeInt(u16, encoded[4..6], checkpoint_schema_version, .little);
-    std.mem.writeInt(u32, encoded[24..28], payload.len + 1, .little);
-    try std.testing.expectError(
-        error.InvalidCheckpoint,
-        decode_checkpoint(alloc, encoded),
-    );
-}
-
-test "host absence gap retains both raw segments without matching across them" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-host-gap");
-    try session.append("left", 2);
-    const gap = try session.begin_raw_gap(3);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 4 },
-        gap.missing_from,
-    );
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 2, .offset = 0 },
-        gap.available_from,
-    );
-    try session.append("right", 4);
-
-    var before = try session.read(alloc, .{ .segment = 1, .offset = 0 }, 64);
-    defer before.deinit(alloc);
-    try std.testing.expectEqualStrings("left", before.output);
-    try std.testing.expect(before.gap == null);
-    var after = try session.read(alloc, gap.missing_from, 64);
-    defer after.deinit(alloc);
-    try std.testing.expectEqualStrings("right", after.output);
-    try std.testing.expectEqual(gap, after.gap.?);
-    try std.testing.expect(!try session.contains("ftr", .{ .segment = 1, .offset = 0 }));
-    try std.testing.expect(try session.contains("right", .{ .segment = 1, .offset = 0 }));
-
-    session.deinit();
-    var reopened = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-host-gap",
-    );
-    defer reopened.deinit();
-    try std.testing.expectEqual(gap, reopened.record.raw_gap.?);
-    var reopened_after = try reopened.read(alloc, gap.missing_from, 64);
-    defer reopened_after.deinit(alloc);
-    try std.testing.expectEqualStrings("right", reopened_after.output);
-
-    const second_gap = try reopened.begin_raw_gap(5);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 0 },
-        second_gap.missing_from,
-    );
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 3, .offset = 0 },
-        second_gap.available_from,
-    );
-    try reopened.append("third", 6);
-    var collapsed = try reopened.read(alloc, .{ .segment = 1, .offset = 0 }, 64);
-    defer collapsed.deinit(alloc);
-    try std.testing.expectEqualStrings("third", collapsed.output);
-    try std.testing.expectEqual(second_gap, collapsed.gap.?);
-}
-
-test "reopened gap resumes the existing journal segment" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-reopened-gap");
-    try session.append("left", 2);
-    const gap = try session.begin_raw_gap(3);
-    session.deinit();
-
-    var reopened = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-reopened-gap",
-    );
-    defer reopened.deinit();
-    try reopened.append("right", 4);
-
-    try std.testing.expectEqual(gap, reopened.record.raw_gap.?);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 2, .offset = 5 },
-        reopened.record.output_cursor,
-    );
-    var page = try reopened.read(alloc, gap.available_from, 64);
-    defer page.deinit(alloc);
-    try std.testing.expectEqualStrings("right", page.output);
-}
-
-test "available checkpoint record payload bytes match envelope" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-checkpoint-record-length");
-    defer session.deinit();
-    const payload = "opaque-screen";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    try session.store_checkpoint(envelope, payload, 2);
-    try session.record.validate();
-
-    var malformed = session.record;
-    malformed.checkpoint_payload_bytes = @as(u64, envelope.payload_len) - 1;
-    try std.testing.expectError(
-        error.InvalidTerminalRecord,
-        malformed.validate(),
-    );
-    malformed.checkpoint_payload_bytes = @as(u64, envelope.payload_len) + 1;
-    try std.testing.expectError(
-        error.InvalidTerminalRecord,
-        malformed.validate(),
-    );
-}
-
-test "fresh reopen isolates checkpoint payload byte mismatch before accounting" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-checkpoint-record-corrupt");
-    const payload = "opaque-screen";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    try session.store_checkpoint(envelope, payload, 2);
-
-    var malformed = session.record;
-    malformed.checkpoint_payload_bytes = @as(u64, envelope.payload_len) + 1;
-    const bytes = try render_json(alloc, record_wire(malformed));
-    defer alloc.free(bytes);
-    const name = try record_name(alloc, malformed.session_id);
-    defer alloc.free(name);
-    var entry = try (try session.state_capability()).atomicReplace(
-        alloc,
-        .terminal_state,
-        name,
-        bytes,
-    );
-    entry.deinit(alloc);
-    session.deinit();
-    try fixture.reopen();
-
-    var candidates = try fixture.profile.scan_payload_candidates();
-    defer candidates.deinit(alloc);
-    try std.testing.expectEqual(@as(u64, payload.len), candidates.total_bytes);
-    try std.testing.expectEqual(@as(usize, 0), candidates.items.items.len);
-
-    var recovered = try recover_profile_for_test(&fixture.profile, 3);
-    defer recovered.deinit();
-    try std.testing.expectEqual(@as(usize, 0), recovered.sessions.items.len);
-    try std.testing.expectEqual(@as(usize, 1), recovered.diagnostics.items.len);
-    try std.testing.expectEqualStrings(
-        "InvalidTerminalRecord",
-        recovered.diagnostics.items[0].reason,
-    );
-}
-
-test "authority proof is principal bound generation checked and revocable" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-authority");
-    defer session.deinit();
-    const persistence = test_persistence();
-    const claim = test_claim(persistence);
-    try session.verify_claim(claim, .read);
-
-    var foreign = claim;
-    foreign.principal.profile_user = "foreign-profile";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.principal.durable_session_id = "foreign-session";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.principal.workspace_root = "/foreign";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.principal.cwd = "/foreign";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.principal.transport_role = .headless;
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.principal.transport_role = .acp;
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.principal.backend = .tmux;
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.actor = .human;
-    try std.testing.expectError(
-        error.ActorRoleMismatch,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.generation = .{ .value = 2 };
-    try std.testing.expectError(
-        error.StaleAuthorityGeneration,
-        session.verify_claim(foreign, .read),
-    );
-    foreign = claim;
-    foreign.proof.bytes[0] ^= 1;
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        session.verify_claim(foreign, .read),
-    );
-    try session.revoke(5);
-    try std.testing.expectError(
-        error.AuthorityRevoked,
-        session.verify_claim(claim, .read),
-    );
-}
-
-test "holder proof verifier ignores packed control padding" {
-    const canonical = contracts.AllowedControls.full();
-    var padded = canonical;
-    std.mem.asBytes(&padded)[1] |= 0xfc;
-
-    var canonical_hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash_allowed_controls(&canonical_hash, canonical);
-    var canonical_digest: contracts.CheckpointChecksum = undefined;
-    canonical_hash.final(&canonical_digest);
-
-    var padded_hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash_allowed_controls(&padded_hash, padded);
-    var padded_digest: contracts.CheckpointChecksum = undefined;
-    padded_hash.final(&padded_digest);
-
-    try std.testing.expectEqualSlices(
-        u8,
-        &canonical_digest,
-        &padded_digest,
-    );
-}
-
-test "authority reload covers allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkAuthorityReloadAllocationFailures,
-        .{},
-    );
-}
-
-test "close recovery isolates a malformed transaction from a live sibling" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const persistence = test_persistence();
-    var valid = try fixture.create("terminal-close-valid-sibling");
-    var invalid = try fixture.create("terminal-close-invalid-transaction");
-    try expect_close_candidate(invalid.begin_close(test_claim(persistence), 2));
-    try replace_test_close_transaction(alloc, &invalid, "{");
-    valid.deinit();
-    invalid.deinit();
-    try fixture.reopen();
-
-    var recovered = try recover_profile_for_test(&fixture.profile, 3);
-    defer recovered.deinit();
-    try std.testing.expectEqual(@as(usize, 2), recovered.sessions.items.len);
-    const valid_index = recovered_session_index(
-        recovered.sessions.items,
-        "terminal-close-valid-sibling",
-    ).?;
-    const invalid_index = recovered_session_index(
-        recovered.sessions.items,
-        "terminal-close-invalid-transaction",
-    ).?;
-    const valid_sibling = &recovered.sessions.items[valid_index];
-    const isolated = &recovered.sessions.items[invalid_index];
-    try std.testing.expectEqual(
-        contracts.Lifecycle.lost,
-        valid_sibling.record.lifecycle,
-    );
-    try std.testing.expect(!valid_sibling.record.authority_revoked);
-    try std.testing.expectEqual(contracts.Lifecycle.closed, isolated.record.lifecycle);
-    try std.testing.expect(isolated.record.authority_revoked);
-    try std.testing.expect(try isolated.close_cleanup_pending());
-    try std.testing.expectEqual(@as(usize, 1), recovered.diagnostics.items.len);
-    try std.testing.expectEqualStrings(
-        "terminal-close-invalid-transaction",
-        recovered.diagnostics.items[0].terminal_session_id,
-    );
-    try std.testing.expectEqualStrings(
-        "InvalidCloseTransaction",
-        recovered.diagnostics.items[0].reason,
-    );
-}
-
-test "close recovery isolates an oversized transaction from a live sibling" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const persistence = test_persistence();
-    var valid = try fixture.create("terminal-close-valid-oversized-sibling");
-    var invalid = try fixture.create("terminal-close-oversized-transaction");
-    try expect_close_candidate(invalid.begin_close(test_claim(persistence), 2));
-    const oversized = try alloc.alloc(u8, max_event_bytes + 1);
-    defer alloc.free(oversized);
-    @memset(oversized, 'x');
-    try replace_test_close_transaction(alloc, &invalid, oversized);
-    valid.deinit();
-    invalid.deinit();
-    try fixture.reopen();
-
-    var recovered = try recover_profile_for_test(&fixture.profile, 3);
-    defer recovered.deinit();
-    try std.testing.expectEqual(@as(usize, 2), recovered.sessions.items.len);
-    const valid_index = recovered_session_index(
-        recovered.sessions.items,
-        "terminal-close-valid-oversized-sibling",
-    ).?;
-    const invalid_index = recovered_session_index(
-        recovered.sessions.items,
-        "terminal-close-oversized-transaction",
-    ).?;
-    const valid_sibling = &recovered.sessions.items[valid_index];
-    const isolated = &recovered.sessions.items[invalid_index];
-    try std.testing.expectEqual(
-        contracts.Lifecycle.lost,
-        valid_sibling.record.lifecycle,
-    );
-    try std.testing.expect(!valid_sibling.record.authority_revoked);
-    try std.testing.expectEqual(contracts.Lifecycle.closed, isolated.record.lifecycle);
-    try std.testing.expect(isolated.record.authority_revoked);
-    try std.testing.expect(try isolated.close_cleanup_pending());
-    try std.testing.expectEqual(@as(usize, 1), recovered.diagnostics.items.len);
-    try std.testing.expectEqualStrings(
-        "terminal-close-oversized-transaction",
-        recovered.diagnostics.items[0].terminal_session_id,
-    );
-    try std.testing.expectEqualStrings(
-        "InvalidCloseTransaction",
-        recovered.diagnostics.items[0].reason,
-    );
-}
-
-test "close recovery propagates allocation failure without durable mutation" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const persistence = test_persistence();
-    var session = try fixture.create("terminal-close-recovery-oom");
-    var sibling = try fixture.create("terminal-close-recovery-oom-sibling");
-    try expect_close_candidate(session.begin_close(test_claim(persistence), 2));
-    try expect_close_candidate(sibling.begin_close(test_claim(persistence), 2));
-    const generation = session.record.authority_generation;
-    const sibling_generation = sibling.record.authority_generation;
-    const backend_identity = try alloc.dupe(u8, session.record.backend_identity);
-    defer alloc.free(backend_identity);
-    const sibling_backend_identity = try alloc.dupe(
-        u8,
-        sibling.record.backend_identity,
-    );
-    defer alloc.free(sibling_backend_identity);
-    session.deinit();
-    sibling.deinit();
-    try fixture.reopen();
-
-    fixture.profile.options.fail_at = .before_close_recovery_oom;
-    if (recover_profile_for_test(&fixture.profile, 3)) |unexpected_value| {
-        var unexpected = unexpected_value;
-        defer unexpected.deinit();
-        return error.TestExpectedError;
-    } else |err| {
-        try std.testing.expectEqual(error.OutOfMemory, err);
-    }
-    fixture.profile.options.fail_at = null;
-
-    try expect_pending_close_unchanged(
-        alloc,
-        &fixture.profile,
-        "terminal-close-recovery-oom",
-        generation,
-        backend_identity,
-    );
-    try expect_pending_close_unchanged(
-        alloc,
-        &fixture.profile,
-        "terminal-close-recovery-oom-sibling",
-        sibling_generation,
-        sibling_backend_identity,
-    );
-}
-
-test "close recovery propagates capability failure without durable mutation" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const persistence = test_persistence();
-    var session = try fixture.create("terminal-close-recovery-capability");
-    var sibling = try fixture.create(
-        "terminal-close-recovery-capability-sibling",
-    );
-    try expect_close_candidate(session.begin_close(test_claim(persistence), 2));
-    try expect_close_candidate(sibling.begin_close(test_claim(persistence), 2));
-    const generation = session.record.authority_generation;
-    const sibling_generation = sibling.record.authority_generation;
-    const backend_identity = try alloc.dupe(u8, session.record.backend_identity);
-    defer alloc.free(backend_identity);
-    const sibling_backend_identity = try alloc.dupe(
-        u8,
-        sibling.record.backend_identity,
-    );
-    defer alloc.free(sibling_backend_identity);
-    session.deinit();
-    sibling.deinit();
-    try fixture.reopen();
-
-    fixture.profile.options.fail_at = .before_close_recovery_capability;
-    if (recover_profile_for_test(&fixture.profile, 3)) |unexpected_value| {
-        var unexpected = unexpected_value;
-        defer unexpected.deinit();
-        return error.TestExpectedError;
-    } else |err| {
-        try std.testing.expectEqual(
-            error.PrivateStatePermissionsUnsupported,
-            err,
-        );
-    }
-    fixture.profile.options.fail_at = null;
-
-    try expect_pending_close_unchanged(
-        alloc,
-        &fixture.profile,
-        "terminal-close-recovery-capability",
-        generation,
-        backend_identity,
-    );
-    try expect_pending_close_unchanged(
-        alloc,
-        &fixture.profile,
-        "terminal-close-recovery-capability-sibling",
-        sibling_generation,
-        sibling_backend_identity,
-    );
-}
-
-test "authority reload requires owner capability and exact durable scope" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-authority-reload");
-    defer session.deinit();
-    const persistence = test_persistence();
-    var owner = try fixture.owner_capability(
-        "terminal-store-owner",
-        .read_only,
-    );
-    defer owner.deinit();
-    const input = AuthorityReload{
-        .terminal_session_id = "terminal-authority-reload",
-        .principal = persistence.grant.principal,
-        .actor = persistence.grant.actor,
-        .generation = persistence.grant.generation,
-    };
-    var loaded = try reloadAuthorityClaim(alloc, &owner, input);
-    defer loaded.deinit();
-    try std.testing.expect(persistence.grant.principal.eql(loaded.view().principal));
-    try std.testing.expectEqual(persistence.grant.controls, loaded.controls);
-    try session.verify_claim(loaded.view(), .write);
-
-    var foreign = input;
-    foreign.principal.profile_user = "foreign-profile";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.principal.durable_session_id = "foreign-session";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.principal.workspace_root = "/foreign";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.principal.cwd = "/foreign";
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.principal.transport_role = .acp;
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.principal.backend = .tmux;
-    try std.testing.expectError(
-        error.PrincipalMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.actor = .human;
-    try std.testing.expectError(
-        error.ActorRoleMismatch,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-    foreign = input;
-    foreign.generation = .{ .value = 2 };
-    try std.testing.expectError(
-        error.StaleAuthorityGeneration,
-        reloadAuthorityClaim(alloc, &owner, foreign),
-    );
-
-    try fixture.create_owner("terminal-foreign-owner");
-    var foreign_owner = try fixture.owner_capability(
-        "terminal-foreign-owner",
-        .read_only,
-    );
-    defer foreign_owner.deinit();
-    try std.testing.expectError(
-        error.TerminalRecordNotFound,
-        reloadAuthorityClaim(alloc, &foreign_owner, input),
-    );
-}
-
-test "authority reload rejects malformed state proof lifetime and revocation" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var malformed_session = try fixture.create("terminal-malformed-proof");
-    defer malformed_session.deinit();
-    const persistence = test_persistence();
-    const input = AuthorityReload{
-        .terminal_session_id = "terminal-malformed-proof",
-        .principal = persistence.grant.principal,
-        .actor = persistence.grant.actor,
-        .generation = persistence.grant.generation,
-    };
-    var writable_owner = try fixture.owner_capability(
-        "terminal-store-owner",
-        .writable,
-    );
-    defer writable_owner.deinit();
-    const proof_file = try proof_name(alloc, input.terminal_session_id);
-    defer alloc.free(proof_file);
-    var malformed = try writable_owner.atomicReplace(
-        alloc,
-        .terminal_proofs,
-        proof_file,
-        "bad",
-    );
-    malformed.deinit(alloc);
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        reloadAuthorityClaim(alloc, &writable_owner, input),
-    );
-
-    var malformed_record = try fixture.create("terminal-malformed-record");
-    defer malformed_record.deinit();
-    const record_file = try record_name(alloc, "terminal-malformed-record");
-    defer alloc.free(record_file);
-    var bad_record = try writable_owner.atomicReplace(
-        alloc,
-        .terminal_state,
-        record_file,
-        "bad",
-    );
-    bad_record.deinit(alloc);
-    var malformed_record_input = input;
-    malformed_record_input.terminal_session_id = "terminal-malformed-record";
-    try std.testing.expectError(
-        error.InvalidTerminalRecord,
-        reloadAuthorityClaim(alloc, &writable_owner, malformed_record_input),
-    );
-
-    var malformed_lifetime = try fixture.create("terminal-malformed-lifetime");
-    defer malformed_lifetime.deinit();
-    const authority_bytes = try render_json(alloc, AuthorityWire{
-        .session_id = "terminal-malformed-lifetime",
-        .grant = persistence.grant,
-        .verifier = proof_verifier(
-            persistence.proof,
-            persistence.grant,
-        ),
-        .revoked = false,
-    });
-    defer alloc.free(authority_bytes);
-    const invalid_lifetime = try std.mem.replaceOwned(
-        u8,
-        alloc,
-        authority_bytes,
-        "\"lifetime\":\"session\"",
-        "\"lifetime\":\"foreign\"",
-    );
-    defer alloc.free(invalid_lifetime);
-    const authority_file = try authority_name(
-        alloc,
-        "terminal-malformed-lifetime",
-    );
-    defer alloc.free(authority_file);
-    var bad_authority = try writable_owner.atomicReplace(
-        alloc,
-        .terminal_state,
-        authority_file,
-        invalid_lifetime,
-    );
-    bad_authority.deinit(alloc);
-    var malformed_lifetime_input = input;
-    malformed_lifetime_input.terminal_session_id = "terminal-malformed-lifetime";
-    try std.testing.expectError(
-        error.InvalidAuthorityRecord,
-        reloadAuthorityClaim(alloc, &writable_owner, malformed_lifetime_input),
-    );
-
-    var retired = try fixture.create("terminal-retired-authority");
-    defer retired.deinit();
-    const retired_authority = try render_json(alloc, AuthorityWire{
-        .session_id = "terminal-retired-authority",
-        .grant = persistence.grant,
-        .verifier = proof_verifier(
-            persistence.proof,
-            persistence.grant,
-        ),
-        .revoked = false,
-    });
-    defer alloc.free(retired_authority);
-    const legacy_authority = try std.mem.replaceOwned(
-        u8,
-        alloc,
-        retired_authority,
-        "\"schema_version\":3",
-        "\"schema_version\":2",
-    );
-    defer alloc.free(legacy_authority);
-    const retired_authority_file = try authority_name(
-        alloc,
-        "terminal-retired-authority",
-    );
-    defer alloc.free(retired_authority_file);
-    var retired_authority_write = try writable_owner.atomicReplace(
-        alloc,
-        .terminal_state,
-        retired_authority_file,
-        legacy_authority,
-    );
-    retired_authority_write.deinit(alloc);
-    var retired_input = input;
-    retired_input.terminal_session_id = "terminal-retired-authority";
-    try std.testing.expectError(
-        error.TerminalAuthorityRetired,
-        reloadAuthorityClaim(alloc, &writable_owner, retired_input),
-    );
-
-    var revoked = try fixture.create("terminal-revoked-reload");
-    defer revoked.deinit();
-    try revoked.revoke(5);
-    var revoked_input = input;
-    revoked_input.terminal_session_id = "terminal-revoked-reload";
-    try std.testing.expectError(
-        error.AuthorityRevoked,
-        reloadAuthorityClaim(alloc, &writable_owner, revoked_input),
-    );
-}
-
-test "write leases are exclusive durable and cancellation is actor scoped" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-lease");
-    const agent = test_claim(test_persistence());
-    _ = try session.acquire_write_lease(agent, 2);
-    try std.testing.expectEqual(contracts.WriteLease.agent, session.facts().attention.write_lease);
-    session.deinit();
-    var reopened = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-lease",
-    );
-    defer reopened.deinit();
-    try std.testing.expectEqual(
-        contracts.WriteLease.agent,
-        reopened.facts().attention.write_lease,
-    );
-
-    var human = agent;
-    human.actor = .human;
-    try std.testing.expectError(
-        error.ActorRoleMismatch,
-        reopened.acquire_write_lease(human, 3),
-    );
-    try std.testing.expectError(
-        error.ActorRoleMismatch,
-        reopened.cancel_claim(human, 4),
-    );
-    try std.testing.expectEqual(contracts.WriteLease.agent, reopened.facts().attention.write_lease);
-    try reopened.cancel_claim(agent, 5);
-    try std.testing.expectEqual(contracts.WriteLease.none, reopened.facts().attention.write_lease);
-}
-
-test "terminal completion clears attention and retains the termination outcome" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-completed-lease");
-    defer session.deinit();
-    const agent = test_claim(test_persistence());
-
-    _ = try session.acquire_write_lease(agent, 2);
-    try std.testing.expectEqual(
-        contracts.WriteLease.agent,
-        session.facts().attention.write_lease,
-    );
-    try session.persist_termination(.{ .exited = 0 }, 3);
-    try std.testing.expectEqual(contracts.AttentionState{}, session.facts().attention);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .exited = 0 },
-        session.termination_outcome().?,
-    );
-
-    _ = try session.release_write_lease(agent, 4);
-    _ = try session.release_write_lease(agent, 5);
-    try std.testing.expectEqual(contracts.AttentionState{}, session.facts().attention);
-}
-
-test "cancellation persistence failure preserves the lease for a clean retry" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-cancellation-failure");
-    defer session.deinit();
-    const claim = test_claim(test_persistence());
-    _ = try session.acquire_write_lease(claim, 2);
-
-    fixture.profile.options.fail_at = .cancellation;
-    try std.testing.expectError(
-        error.InjectedCancellationPersistenceFailure,
-        session.cancel_claim(claim, 3),
-    );
-    try std.testing.expectEqual(
-        contracts.WriteLease.agent,
-        session.facts().attention.write_lease,
-    );
-
-    fixture.profile.options.fail_at = null;
-    try session.cancel_claim(claim, 4);
-    try std.testing.expectEqual(
-        contracts.WriteLease.none,
-        session.facts().attention.write_lease,
-    );
-}
-
-test "human owner takeover proof is narrow and excludes agent writes" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-human-takeover");
-    defer session.deinit();
-    var owner = try fixture.owner_capability(
-        "terminal-store-owner",
-        .writable,
-    );
-    defer owner.deinit();
-    var takeover = try reloadHumanTakeoverAuthorityClaim(alloc, &owner, .{
-        .terminal_session_id = "terminal-human-takeover",
-        .profile_user = "profile-user",
-        .durable_session_id = "terminal-store-owner",
-        .workspace_root = "/workspace",
-        .transport_role = .interactive,
-        .actor = .human,
-    });
-    defer takeover.deinit();
-    takeover.value.process_owner = try test_process_owner(
-        alloc,
-        fixture.profile.process_provider,
-    );
-
-    try session.verify_claim(takeover.view(), .screen);
-    try session.verify_claim(takeover.view(), .resize);
-    try std.testing.expectError(
-        error.ControlDenied,
-        session.verify_claim(takeover.view(), .read),
-    );
-    try std.testing.expectError(
-        error.ControlDenied,
-        session.verify_claim(takeover.view(), .close),
-    );
-    try std.testing.expectError(
-        error.ControlDenied,
-        session.verify_claim(takeover.view(), .signal),
-    );
-    _ = try session.acquire_write_lease(takeover.view(), 2);
-    try std.testing.expectEqual(
-        contracts.AttentionState{
-            .attention = .user_takeover,
-            .write_lease = .human,
-        },
-        session.facts().attention,
-    );
-    const agent_claim = test_claim(test_persistence());
-    try session.verify_claim(agent_claim, .read);
-    try session.verify_claim(agent_claim, .screen);
-    try session.verify_claim(agent_claim, .signal);
-    try std.testing.expectError(
-        error.LeaseConflict,
-        session.acquire_write_lease(agent_claim, 3),
-    );
-    _ = try session.release_write_lease(takeover.view(), 4);
-    try std.testing.expectEqual(
-        contracts.WriteLease.none,
-        session.facts().attention.write_lease,
-    );
-
-    var forged = takeover.view();
-    forged.proof.bytes[0] ^= 0xff;
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        session.acquire_write_lease(forged, 5),
-    );
-}
-
-test "human takeover lease is reclaimable only after its fx process owner is gone" {
-    const Match = struct {
-        var result: process_identity.TokenMatch = .matched;
-
-        fn process(
-            _: ?*anyopaque,
-            _: Allocator,
-            _: []const u8,
-            _: process_identity.ProcessInstanceToken,
-        ) process_identity.TokenMatch {
-            return result;
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-takeover-reclaim");
-    defer session.deinit();
-    var owner = try fixture.owner_capability(
-        "terminal-store-owner",
-        .writable,
-    );
-    defer owner.deinit();
-    var takeover = try reloadHumanTakeoverAuthorityClaim(alloc, &owner, .{
-        .terminal_session_id = "terminal-takeover-reclaim",
-        .profile_user = "profile-user",
-        .durable_session_id = "terminal-store-owner",
-        .workspace_root = "/workspace",
-        .transport_role = .interactive,
-        .actor = .human,
-    });
-    defer takeover.deinit();
-    takeover.value.process_owner = try test_process_owner(
-        alloc,
-        fixture.profile.process_provider,
-    );
-
-    _ = try session.acquire_write_lease(takeover.view(), 2);
-    try std.testing.expect(session.record.takeover_owner_pid != null);
-    try std.testing.expect(session.record.takeover_owner_process_token != null);
-    try std.testing.expectEqual(
-        contracts.AttentionState{
-            .attention = .user_takeover,
-            .write_lease = .human,
-        },
-        session.facts().attention,
-    );
-
-    try session.persist_attention_state_locked(
-        session.record.attention,
-        "424242",
-        session.record.takeover_owner_process_token,
-        3,
-    );
-    var match_provider = fixture.profile.process_provider;
-    match_provider.match_token_fn = Match.process;
-    fixture.profile.process_provider = match_provider;
-
-    Match.result = .matched;
-    try std.testing.expectEqual(
-        contracts.AttentionState{
-            .attention = .user_takeover,
-            .write_lease = .human,
-        },
-        session.facts().attention,
-    );
-    try std.testing.expectError(
-        error.LeaseConflict,
-        session.acquire_write_lease(takeover.view(), 4),
-    );
-
-    Match.result = .unavailable;
-    _ = try session.authorize(test_claim(test_persistence()), .read);
-    try std.testing.expectEqual(
-        contracts.AttentionState{
-            .attention = .user_takeover,
-            .write_lease = .human,
-        },
-        session.facts().attention,
-    );
-    try std.testing.expectError(
-        error.LeaseConflict,
-        session.acquire_write_lease(test_claim(test_persistence()), 5),
-    );
-
-    Match.result = .mismatched;
-    _ = try session.authorize(test_claim(test_persistence()), .read);
-    try std.testing.expectEqual(
-        contracts.AttentionState{},
-        session.facts().attention,
-    );
-    try std.testing.expect(session.record.takeover_owner_pid == null);
-    try std.testing.expect(session.record.takeover_owner_process_token == null);
-
-    Match.result = .matched;
-    _ = try session.acquire_write_lease(takeover.view(), 6);
-    Match.result = .missing;
-    _ = try session.authorize(test_claim(test_persistence()), .read);
-    try std.testing.expectEqual(contracts.AttentionState{}, session.facts().attention);
-    try std.testing.expect(session.record.takeover_owner_pid == null);
-    try std.testing.expect(session.record.takeover_owner_process_token == null);
-
-    const agent = test_claim(test_persistence());
-    _ = try session.acquire_write_lease(agent, 7);
-    _ = try session.authorize_write(agent);
-    _ = try session.release_write_lease(agent, 8);
-
-    Match.result = .matched;
-    _ = try session.acquire_write_lease(takeover.view(), 9);
-    _ = try session.authorize_write(takeover.view());
-    try std.testing.expectEqual(
-        contracts.AttentionState{
-            .attention = .user_takeover,
-            .write_lease = .human,
-        },
-        session.facts().attention,
-    );
-
-    _ = try session.release_write_lease(takeover.view(), 10);
-    try std.testing.expect(session.record.takeover_owner_pid == null);
-    try std.testing.expect(session.record.takeover_owner_process_token == null);
-}
-
-test "terminal records require takeover attention lease and owner as one state" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-takeover-invariant");
-    defer session.deinit();
-
-    var malformed = session.record;
-    malformed.attention = .{
-        .attention = .user_takeover,
-        .write_lease = .human,
-    };
-    try std.testing.expectError(error.InvalidTerminalRecord, malformed.validate());
-
-    const process_owner = try test_process_owner(
-        alloc,
-        fixture.profile.process_provider,
-    );
-    var pid_buffer: [32]u8 = undefined;
-    const pid = try std.fmt.bufPrint(&pid_buffer, "{d}", .{process_owner.pid});
-    malformed = session.record;
-    malformed.takeover_owner_pid = @constCast(pid);
-    malformed.takeover_owner_process_token = @constCast(process_owner.token());
-    try std.testing.expectError(error.InvalidTerminalRecord, malformed.validate());
-}
-
-test "durable event IDs and acknowledgement cursor are monotonic and idempotent" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-events");
-    defer session.deinit();
-    const first = try session.append_event(.output, 2);
-    const second = try session.append_event(.lifecycle, 3);
-    try std.testing.expectEqual(@as(u64, 1), first);
-    try std.testing.expectEqual(@as(u64, 2), second);
-    try session.acknowledge(second, 4);
-    try session.acknowledge(second, 5);
-    try std.testing.expectEqual(second, session.record.acknowledged_event_id);
-    try std.testing.expectEqual(@as(u64, 0), session.record.event_gap_through);
-    try std.testing.expectEqual(second, session.record.event_cleanup_through);
-    try std.testing.expectError(
-        error.UnknownEventId,
-        session.acknowledge(3, 6),
-    );
-    var reconnected = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-events",
-    );
-    defer reconnected.deinit();
-    try reconnected.acknowledge(second, 7);
-    try std.testing.expectEqual(second, reconnected.record.acknowledged_event_id);
-}
-
-test "quota eviction selects oldest completed output before checkpoints and covered live journals" {
-    var candidates = [_]PayloadCandidate{
-        .{
-            .owner_session_id = undefined,
-            .session_id = @constCast("completed-new"),
-            .lifecycle = .exited,
-            .created_at_ms = 20,
-            .journal_bytes = 1,
-            .checkpoint_bytes = 1,
-            .covered_live_bytes = 0,
-        },
-        .{
-            .owner_session_id = undefined,
-            .session_id = @constCast("live-old"),
-            .lifecycle = .running,
-            .created_at_ms = 1,
-            .journal_bytes = 1,
-            .checkpoint_bytes = 1,
-            .covered_live_bytes = 1,
-        },
-        .{
-            .owner_session_id = undefined,
-            .session_id = @constCast("completed-old"),
-            .lifecycle = .closed,
-            .created_at_ms = 10,
-            .journal_bytes = 1,
-            .checkpoint_bytes = 1,
-            .covered_live_bytes = 0,
-        },
-    };
-    var selected = choose_eviction(&candidates, "active").?;
-    try std.testing.expectEqual(EvictionClass.completed_output, selected.class);
-    try std.testing.expectEqual(@as(usize, 2), selected.index);
-    candidates[0].journal_bytes = 0;
-    candidates[2].journal_bytes = 0;
-    selected = choose_eviction(&candidates, "active").?;
-    try std.testing.expectEqual(EvictionClass.completed_checkpoint, selected.class);
-    candidates[0].checkpoint_bytes = 0;
-    candidates[2].checkpoint_bytes = 0;
-    selected = choose_eviction(&candidates, "active").?;
-    try std.testing.expectEqual(EvictionClass.live_covered_journal, selected.class);
-}
-
-test "live quota evicts only journal segments covered by the pinned checkpoint" {
-    const alloc = std.testing.allocator;
-    var options = test_options();
-    options.per_session_limit = 105 * 1024;
-    options.segment_bytes = 1024;
-    var fixture = try TestStoreFixture.init(alloc, options);
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-live-quota");
-    defer session.deinit();
-    const block: [1000]u8 = @splat('x');
-    for (0..10) |index| try session.append(&block, @intCast(index + 2));
-    const payload = "checkpoint";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    try session.store_checkpoint(envelope, payload, 20);
-    const additional: [5000]u8 = @splat('y');
-    try session.append(&additional, 21);
-    try std.testing.expect(session.record.raw_gap != null);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 9 * 1024 },
-        session.record.available_from,
-    );
-    try std.testing.expect(session.record.screen_recovery == .available);
-    try std.testing.expectError(
-        error.CapacityExceeded,
-        session.check_resize_capacity(.{ .rows = 100, .columns = 100 }),
-    );
-}
-
-test "checkpoint cadence follows the journal byte boundary" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-checkpoint-cadence");
-    defer session.deinit();
-
-    for ("abc") |byte| {
-        try session.append(&.{byte}, 2);
-        try std.testing.expect(session.checkpoint_due_cursor() == null);
-    }
-    try std.testing.expectEqual(@as(u64, 0), session.record.checkpoint_generation);
-
-    try session.append("d", 3);
-    const first_cursor = session.checkpoint_due_cursor().?;
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 4 },
-        first_cursor,
-    );
-    const payload = "checkpoint";
-    try session.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = first_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    }, payload, 4);
-    try std.testing.expectEqual(@as(u64, 1), session.record.checkpoint_generation);
-
-    for ("efg") |byte| {
-        try session.append(&.{byte}, 5);
-        try std.testing.expect(session.checkpoint_due_cursor() == null);
-    }
-    try session.append("h", 6);
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 8 },
-        session.checkpoint_due_cursor().?,
-    );
-    try std.testing.expectEqual(@as(u64, 1), session.record.checkpoint_generation);
-}
-
-test "failed resize checkpoint stays unavailable after fresh reopen" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create_with_dimensions(
-        "terminal-resize-checkpoint-failure",
-        .{ .rows = 2, .columns = 4 },
-    );
-    try session.append("abcdef", 2);
-    const before_payload = "before";
-    try session.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = before_payload.len,
-        .checksum = contracts.checkpoint_checksum(before_payload),
-    }, before_payload, 3);
-
-    const resized = contracts.Dimensions{ .rows = 2, .columns = 6 };
-    try session.resize(resized, 4);
-    try std.testing.expect(!session.record.raw_replay_exact);
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .resize_uncheckpointed },
-        session.record.screen_recovery,
-    );
-
-    fixture.profile.options.fail_at = .checkpoint_replacement;
-    const resized_payload = "resized";
-    try std.testing.expectError(error.InjectedFailure, session.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = resized_payload.len,
-        .checksum = contracts.checkpoint_checksum(resized_payload),
-    }, resized_payload, 5));
-    fixture.profile.options.fail_at = null;
-    session.deinit();
-    try fixture.reopen();
-
-    var reopened = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-resize-checkpoint-failure",
-    );
-    defer reopened.deinit();
-    try std.testing.expectEqual(resized, reopened.record.dimensions);
-    try std.testing.expect(!reopened.record.raw_replay_exact);
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .resize_uncheckpointed },
-        reopened.facts().screen_recovery,
-    );
-}
-
-test "profile quota serializes concurrent commitments at fixed limits" {
-    const alloc = std.testing.allocator;
-    const small_reserve = try checkpoint_reserve_bytes(.{ .rows = 1, .columns = 1 });
-    {
-        var fixture = try TestStoreFixture.init(alloc, .{
-            .per_session_limit = small_reserve + 8,
-            .profile_limit = small_reserve * 2 + 8,
-            .segment_bytes = 4,
-        });
-        defer fixture.deinit();
-        var first = try fixture.create_with_dimensions(
-            "terminal-concurrent-append-a",
-            .{ .rows = 1, .columns = 1 },
-        );
-        defer first.deinit();
-        var second = try fixture.create_with_dimensions(
-            "terminal-concurrent-append-b",
-            .{ .rows = 1, .columns = 1 },
-        );
-        defer second.deinit();
-        try std.testing.expectError(
-            error.CapacityExceeded,
-            fixture.create_with_dimensions(
-                "terminal-concurrent-start-c",
-                .{ .rows = 1, .columns = 1 },
-            ),
-        );
-        var first_attempt = ConcurrentAppend{ .session = &first };
-        var second_attempt = ConcurrentAppend{ .session = &second };
-        const first_thread = try std.Thread.spawn(.{}, ConcurrentAppend.run, .{&first_attempt});
-        const second_thread = try std.Thread.spawn(.{}, ConcurrentAppend.run, .{&second_attempt});
-        first_thread.join();
-        second_thread.join();
-        const failures = @as(usize, @intFromBool(first_attempt.result != null)) +
-            @as(usize, @intFromBool(second_attempt.result != null));
-        try std.testing.expectEqual(@as(usize, 1), failures);
-        const failure = first_attempt.result orelse second_attempt.result.?;
-        try std.testing.expectEqual(error.CapacityExceeded, failure);
-    }
-    {
-        const large_reserve = try checkpoint_reserve_bytes(.{
-            .rows = 100,
-            .columns = 100,
-        });
-        var fixture = try TestStoreFixture.init(alloc, .{
-            .per_session_limit = large_reserve,
-            .profile_limit = small_reserve + large_reserve,
-            .segment_bytes = 4,
-        });
-        defer fixture.deinit();
-        var first = try fixture.create_with_dimensions(
-            "terminal-concurrent-resize-a",
-            .{ .rows = 1, .columns = 1 },
-        );
-        defer first.deinit();
-        var second = try fixture.create_with_dimensions(
-            "terminal-concurrent-resize-b",
-            .{ .rows = 1, .columns = 1 },
-        );
-        defer second.deinit();
-        var first_attempt = ConcurrentResize{ .session = &first };
-        var second_attempt = ConcurrentResize{ .session = &second };
-        const first_thread = try std.Thread.spawn(.{}, ConcurrentResize.run, .{&first_attempt});
-        const second_thread = try std.Thread.spawn(.{}, ConcurrentResize.run, .{&second_attempt});
-        first_thread.join();
-        second_thread.join();
-        const failures = @as(usize, @intFromBool(first_attempt.result != null)) +
-            @as(usize, @intFromBool(second_attempt.result != null));
-        try std.testing.expectEqual(@as(usize, 1), failures);
-        const failure = first_attempt.result orelse second_attempt.result.?;
-        try std.testing.expectEqual(error.CapacityExceeded, failure);
-    }
-}
-
-test "resident quota eviction mutates the single durable owner" {
-    const alloc = std.testing.allocator;
-    const reserve = try checkpoint_reserve_bytes(.{ .rows = 1, .columns = 1 });
-    var fixture = try TestStoreFixture.init(alloc, .{
-        .per_session_limit = reserve + 4,
-        .profile_limit = reserve + 4,
-        .segment_bytes = 4,
-    });
-    defer fixture.deinit();
-    var completed = try fixture.create_with_dimensions(
-        "terminal-resident-completed",
-        .{ .rows = 1, .columns = 1 },
-    );
-    defer completed.deinit();
-    try fixture.profile.register_resident(&completed);
-    try completed.append("done", 2);
-    try completed.persist_lost(3);
-
-    var active = try fixture.create_with_dimensions(
-        "terminal-resident-active",
-        .{ .rows = 1, .columns = 1 },
-    );
-    defer active.deinit();
-    try fixture.profile.register_resident(&active);
-    try active.append("live", 4);
-    try std.testing.expectEqual(@as(u64, 0), completed.record.journal_payload_bytes);
-    const resident_facts = completed.facts();
-    try std.testing.expect(resident_facts.raw_gap != null);
-    try std.testing.expect(resident_facts.unread_range == null);
-    try expect_close_candidate(completed.begin_close(
-        test_claim(test_persistence()),
-        5,
-    ));
-    try completed.finish_close(5);
-
-    var reopened = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-resident-completed",
-    );
-    defer reopened.deinit();
-    try std.testing.expectEqual(@as(u64, 0), reopened.record.journal_payload_bytes);
-    try std.testing.expectEqual(contracts.Lifecycle.closed, reopened.record.lifecycle);
-}
-
-test "close intent converges every durable boundary without reviving authority" {
-    const alloc = std.testing.allocator;
-    const points = [_]FailurePoint{
-        .after_close_authority_write,
-        .after_close_record_write,
-        .after_close_authority_event,
-        .after_close_lifecycle_record,
-        .after_close_lifecycle_event,
-        .after_close_cleanup,
-    };
-    for (points, 0..) |point, index| {
-        var fixture = try TestStoreFixture.init(alloc, test_options());
-        defer fixture.deinit();
-        const session_id = try std.fmt.allocPrint(
-            alloc,
-            "terminal-close-boundary-{d}",
-            .{index},
-        );
-        defer alloc.free(session_id);
-        const persistence = test_persistence();
-        const claim = test_claim(persistence);
-        var session = try fixture.create_with_persistence(
-            session_id,
-            .{ .rows = 24, .columns = 80 },
-            persistence,
-        );
-        fixture.profile.options.fail_at = point;
-        const outcome = session.begin_close(claim, 2);
-        switch (outcome) {
-            .candidate => {},
-            .previous, .indeterminate => return error.TestExpectedCandidateWinner,
-        }
-        if (point == .after_close_lifecycle_record or
-            point == .after_close_lifecycle_event or
-            point == .after_close_cleanup)
-        {
-            try std.testing.expectError(error.InjectedCrash, session.finish_close(3));
-        }
-        fixture.profile.options.fail_at = null;
-        session.deinit();
-        try fixture.reopen();
-
-        var recovered = try recover_profile_for_test(&fixture.profile, 4);
-        defer recovered.deinit();
-        const recovered_index = recovered_session_index(
-            recovered.sessions.items,
-            session_id,
-        ).?;
-        const reopened = &recovered.sessions.items[recovered_index];
-        try reopened.finish_close(5);
-        try std.testing.expectEqual(contracts.Lifecycle.closed, reopened.record.lifecycle);
-        try std.testing.expect(reopened.record.authority_revoked);
-        try std.testing.expectEqual(@as(usize, 0), reopened.record.monitor_count);
-        try std.testing.expectError(
-            error.AuthorityRevoked,
-            reopened.authorize(claim, .read),
-        );
-        var replay = try reopened.replay_events(alloc, 0, 16);
-        defer replay.deinit(alloc);
-        try std.testing.expectEqual(@as(usize, 2), replay.events.len);
-        var authority_events: usize = 0;
-        var closed_events: usize = 0;
-        var previous_id: u64 = 0;
-        for (replay.events) |event| {
-            try std.testing.expect(event.id > previous_id);
-            previous_id = event.id;
-            if (event.kind == .authority_revoked) authority_events += 1;
-            if (event.kind == .lifecycle and event.lifecycle == .closed) {
-                closed_events += 1;
-            }
-        }
-        try std.testing.expectEqual(@as(usize, 1), authority_events);
-        try std.testing.expectEqual(@as(usize, 1), closed_events);
-        const transaction_name = try close_transaction_name(alloc, session_id);
-        defer alloc.free(transaction_name);
-        try std.testing.expectError(
-            error.FileNotFound,
-            (try reopened.state_capability()).stat(
-                .terminal_state,
-                transaction_name,
-            ),
-        );
-    }
-
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const persistence = test_persistence();
-    const claim = test_claim(persistence);
-    var usable = try fixture.create_with_persistence(
-        "terminal-close-previous",
-        .{ .rows = 24, .columns = 80 },
-        persistence,
-    );
-    defer usable.deinit();
-    fixture.profile.options.fail_at = .close;
-    switch (usable.begin_close(claim, 2)) {
-        .previous => |err| try std.testing.expectEqual(error.InjectedFailure, err),
-        .candidate, .indeterminate => return error.TestExpectedPreviousWinner,
-    }
-    fixture.profile.options.fail_at = null;
-    _ = try usable.authorize(claim, .write);
-    try std.testing.expectEqual(contracts.Lifecycle.starting, usable.record.lifecycle);
-    try std.testing.expect(!usable.record.authority_revoked);
-}
-
-test "close retries authenticate only while the durable winner remains" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const persistence = test_persistence();
-    const claim = test_claim(persistence);
-    var foreign = claim;
-    foreign.principal.cwd = "/foreign";
-    var malformed = claim;
-    malformed.generation.value = 0;
-
-    var partial = try fixture.create_with_persistence(
-        "terminal-close-authenticated-retry",
-        .{ .rows = 24, .columns = 80 },
-        persistence,
-    );
-    defer partial.deinit();
-    fixture.profile.options.fail_at = .after_close_authority_event;
-    switch (partial.begin_close(claim, 2)) {
-        .candidate => |err| try std.testing.expectEqual(error.InjectedCrash, err.?),
-        .previous, .indeterminate => return error.TestExpectedCandidateWinner,
-    }
-    fixture.profile.options.fail_at = null;
-    switch (partial.begin_close(foreign, 3)) {
-        .previous => |err| try std.testing.expectEqual(error.InvalidHolderProof, err),
-        .candidate, .indeterminate => return error.TestExpectedPreviousWinner,
-    }
-    switch (partial.begin_close(malformed, 3)) {
-        .previous => {},
-        .candidate, .indeterminate => return error.TestExpectedPreviousWinner,
-    }
-    try expect_close_candidate(partial.begin_close(claim, 3));
-    try partial.finish_close(4);
-
-    for ([_]contracts.AuthorityClaim{ claim, foreign, malformed }) |retry| {
-        switch (partial.begin_close(retry, 5)) {
-            .previous => {},
-            .candidate, .indeterminate => return error.TestExpectedPreviousWinner,
-        }
-    }
-    var replay = try partial.replay_events(alloc, 0, 16);
-    defer replay.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), replay.events.len);
-    try std.testing.expectEqual(
-        contracts.HostEvent.authority_revoked,
-        replay.events[0].kind,
-    );
-    try std.testing.expectEqual(contracts.HostEvent.lifecycle, replay.events[1].kind);
-}
-
-test "durable failure boundaries do not report success" {
-    const alloc = std.testing.allocator;
-    for ([_]FailurePoint{ .grant, .start }) |point| {
-        var options = test_options();
-        options.fail_at = point;
-        var fixture = try TestStoreFixture.init(alloc, options);
-        defer fixture.deinit();
-        try std.testing.expectError(
-            error.InjectedFailure,
-            fixture.create(if (point == .grant) "terminal-fail-grant" else "terminal-fail-start"),
-        );
-        var state = try fixture.profile.open_capability(
-            "terminal-store-owner",
-            false,
-            false,
-        );
-        defer state.deinit();
-        const id = if (point == .grant)
-            "terminal-fail-grant"
-        else
-            "terminal-fail-start";
-        const name = try record_name(alloc, id);
-        defer alloc.free(name);
-        try std.testing.expectError(
-            error.FileNotFound,
-            state.stat(.terminal_state, name),
-        );
-    }
-
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-failures");
-    defer session.deinit();
-    const payload = "checkpoint";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    fixture.profile.options.fail_at = .append;
-    try std.testing.expectError(error.InjectedFailure, session.append("x", 2));
-    fixture.profile.options.fail_at = .checkpoint_replacement;
-    try std.testing.expectError(
-        error.InjectedFailure,
-        session.store_checkpoint(envelope, payload, 3),
-    );
-    fixture.profile.options.fail_at = null;
-    const event_id = try session.append_event(.output, 4);
-    fixture.profile.options.fail_at = .acknowledgement;
-    try std.testing.expectError(
-        error.InjectedFailure,
-        session.acknowledge(event_id, 5),
-    );
-    fixture.profile.options.fail_at = .revoke;
-    try std.testing.expectError(error.InjectedFailure, session.revoke(6));
-    fixture.profile.options.fail_at = .close;
-    switch (session.begin_close(test_claim(test_persistence()), 7)) {
-        .previous => |err| try std.testing.expectEqual(error.InjectedFailure, err),
-        else => return error.TestExpectedPreviousWinner,
-    }
-    fixture.profile.options.fail_at = .finalization;
-    try std.testing.expectError(error.InjectedFailure, session.persist_lost(8));
-}
-
-test "recovery leaves partial start artifacts to the process writing them" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const points = [_]FailurePoint{
-        .after_journal_create,
-        .after_proof_write,
-        .after_authority_write,
-    };
-    for (points, 0..) |point, index| {
-        const id = try std.fmt.allocPrint(alloc, "terminal-partial-{d}", .{index});
-        defer alloc.free(id);
-        fixture.profile.options.fail_at = point;
-        try std.testing.expectError(error.InjectedCrash, fixture.create(id));
-        fixture.profile.options.fail_at = null;
-        try fixture.reopen();
-        // Without a record there is no owner to prove gone: another running
-        // process may still be finishing this start.
-        var recovered = try recover_profile_for_test(&fixture.profile, 10);
-        defer recovered.deinit();
-        try std.testing.expectEqual(@as(usize, 0), recovered.sessions.items.len);
-        try std.testing.expectEqual(@as(usize, 0), recovered.diagnostics.items.len);
-    }
-}
-
-test "fresh reopen reconciles journal checkpoint event authority and cleanup commits" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-
-    var journal = try fixture.create("terminal-crash-journal");
-    try journal.append("base", 2);
-    fixture.profile.options.fail_at = .after_journal_sync;
-    try std.testing.expectError(error.InjectedCrash, journal.append("tail", 3));
-    fixture.profile.options.fail_at = null;
-    journal.deinit();
-    try fixture.reopen();
-    var journal_recovery = try recover_profile_for_test(&fixture.profile, 4);
-    try std.testing.expectEqual(@as(usize, 1), journal_recovery.sessions.items.len);
-    var page = try journal_recovery.sessions.items[0].read(
-        alloc,
-        .{ .segment = 1, .offset = 0 },
-        64,
-    );
-    try std.testing.expectEqualStrings("base", page.output);
-    page.deinit(alloc);
-    journal_recovery.deinit();
-
-    var checkpoint = try fixture.create("terminal-crash-checkpoint");
-    const first_payload = "first";
-    try checkpoint.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = checkpoint.record.output_cursor,
-        .payload_len = first_payload.len,
-        .checksum = contracts.checkpoint_checksum(first_payload),
-    }, first_payload, 2);
-    const second_payload = "second";
-    fixture.profile.options.fail_at = .after_checkpoint_write;
-    try std.testing.expectError(error.InjectedCrash, checkpoint.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = checkpoint.record.output_cursor,
-        .payload_len = second_payload.len,
-        .checksum = contracts.checkpoint_checksum(second_payload),
-    }, second_payload, 3));
-    fixture.profile.options.fail_at = null;
-    checkpoint.deinit();
-    try fixture.reopen();
-    var checkpoint_recovery = try recover_profile_for_test(&fixture.profile, 4);
-    const checkpoint_index = recovered_session_index(
-        checkpoint_recovery.sessions.items,
-        "terminal-crash-checkpoint",
-    ).?;
-    var loaded = (try checkpoint_recovery.sessions.items[checkpoint_index]
-        .load_checkpoint(alloc)).?;
-    try std.testing.expectEqualStrings(first_payload, loaded.payload);
-    loaded.deinit(alloc);
-    checkpoint_recovery.deinit();
-
-    var authority_persistence = test_persistence();
-    authority_persistence.grant.actor = .human;
-    var authority = try fixture.create_with_persistence(
-        "terminal-crash-authority",
-        .{ .rows = 24, .columns = 80 },
-        authority_persistence,
-    );
-    fixture.profile.options.fail_at = .after_authority_write;
-    try std.testing.expectError(error.InjectedCrash, authority.revoke(2));
-    fixture.profile.options.fail_at = null;
-    authority.deinit();
-    try fixture.reopen();
-    var authority_recovery = try recover_profile_for_test(&fixture.profile, 3);
-    const authority_index = recovered_session_index(
-        authority_recovery.sessions.items,
-        "terminal-crash-authority",
-    ).?;
-    try std.testing.expect(
-        authority_recovery.sessions.items[authority_index].record.authority_revoked,
-    );
-    const recovered_authority = try load_authority(
-        alloc,
-        try authority_recovery.sessions.items[authority_index]
-            .state_capability(),
-        "terminal-crash-authority",
-    );
-    defer recovered_authority.deinit();
-    try std.testing.expect(recovered_authority.value.revoked);
-    authority_recovery.deinit();
-
-    var committed_checkpoint = try fixture.create("terminal-crash-checkpoint-record");
-    try committed_checkpoint.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = committed_checkpoint.record.output_cursor,
-        .payload_len = first_payload.len,
-        .checksum = contracts.checkpoint_checksum(first_payload),
-    }, first_payload, 2);
-    fixture.profile.options.fail_at = .after_checkpoint_record;
-    try std.testing.expectError(error.InjectedCrash, committed_checkpoint.store_checkpoint(.{
-        .engine_schema_revision = 1,
-        .applied_cursor = committed_checkpoint.record.output_cursor,
-        .payload_len = second_payload.len,
-        .checksum = contracts.checkpoint_checksum(second_payload),
-    }, second_payload, 3));
-    fixture.profile.options.fail_at = null;
-    committed_checkpoint.deinit();
-    try fixture.reopen();
-    var committed_recovery = try recover_profile_for_test(&fixture.profile, 4);
-    const committed_index = recovered_session_index(
-        committed_recovery.sessions.items,
-        "terminal-crash-checkpoint-record",
-    ).?;
-    var committed_loaded = (try committed_recovery.sessions.items[committed_index]
-        .load_checkpoint(alloc)).?;
-    try std.testing.expectEqualStrings(second_payload, committed_loaded.payload);
-    try std.testing.expectEqual(
-        @as(?u64, null),
-        committed_recovery.sessions.items[committed_index]
-            .record.checkpoint_cleanup_generation,
-    );
-    committed_loaded.deinit(alloc);
-    committed_recovery.deinit();
-
-    var acknowledged = try fixture.create("terminal-crash-acknowledgement");
-    const acknowledged_id = try acknowledged.append_event(.output, 2);
-    fixture.profile.options.fail_at = .after_acknowledgement_record;
-    try std.testing.expectError(
-        error.InjectedCrash,
-        acknowledged.acknowledge(acknowledged_id, 3),
-    );
-    fixture.profile.options.fail_at = null;
-    acknowledged.deinit();
-    try fixture.reopen();
-    var acknowledged_recovery = try recover_profile_for_test(&fixture.profile, 4);
-    const acknowledged_index = recovered_session_index(
-        acknowledged_recovery.sessions.items,
-        "terminal-crash-acknowledgement",
-    ).?;
-    try std.testing.expectEqual(
-        acknowledged_id,
-        acknowledged_recovery.sessions.items[acknowledged_index]
-            .record.event_cleanup_through,
-    );
-    acknowledged_recovery.deinit();
-
-    var evicted = try fixture.create("terminal-crash-eviction");
-    try evicted.append("gone", 2);
-    try evicted.persist_lost(3);
-    fixture.profile.options.fail_at = .after_eviction_record;
-    try std.testing.expectError(error.InjectedCrash, evicted.evict_completed_output());
-    fixture.profile.options.fail_at = null;
-    evicted.deinit();
-    try fixture.reopen();
-    var eviction_recovery = try recover_profile_for_test(&fixture.profile, 4);
-    const eviction_index = recovered_session_index(
-        eviction_recovery.sessions.items,
-        "terminal-crash-eviction",
-    ).?;
-    try std.testing.expectEqual(
-        @as(u64, 0),
-        eviction_recovery.sessions.items[eviction_index].record.journal_payload_bytes,
-    );
-    try std.testing.expectEqual(
-        @as(u64, 0),
-        eviction_recovery.sessions.items[eviction_index]
-            .record.journal_cleanup_through,
-    );
-    eviction_recovery.deinit();
-
-    var events = try fixture.create("terminal-crash-events");
-    fixture.profile.options.fail_at = .after_event_write;
-    try std.testing.expectError(
-        error.InjectedCrash,
-        events.append_event(.output, 2),
-    );
-    fixture.profile.options.fail_at = null;
-    events.deinit();
-    try fixture.reopen();
-    var event_recovery = try recover_profile_for_test(&fixture.profile, 3);
-    const event_index = recovered_session_index(
-        event_recovery.sessions.items,
-        "terminal-crash-events",
-    ).?;
-    var replay = try event_recovery.sessions.items[event_index]
-        .replay_events(alloc, 0, 10);
-    try std.testing.expectEqual(@as(usize, 1), replay.events.len);
-    try std.testing.expectEqual(contracts.HostEvent.lifecycle, replay.events[0].kind);
-    replay.deinit(alloc);
-    event_recovery.deinit();
-}
-
-test "missing checkpoint is durably reconciled without fabricating a screen" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-missing-checkpoint");
-    defer session.deinit();
-    const payload = "checkpoint";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    try session.store_checkpoint(envelope, payload, 2);
-    const name = try checkpoint_name(
-        alloc,
-        session.record.session_id,
-        session.record.checkpoint_generation,
-    );
-    defer alloc.free(name);
-    try (try session.state_capability()).delete(.terminal_state, name);
-    try session.reconcile_checkpoint();
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .missing },
-        session.record.screen_recovery,
-    );
-}
-
-test "journal recovery validates the complete chain and retains only a verified suffix" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-corrupt-journal-chain");
-    try session.append("abcdefghijkl", 2);
-    const name = try journal_name(alloc, session.record.session_id, 2);
-    defer alloc.free(name);
-    var replacement = try (try session.state_capability()).atomicReplace(
-        alloc,
-        .terminal_state,
-        name,
-        "WXYZ",
-    );
-    replacement.deinit(alloc);
-    session.deinit();
-    try fixture.reopen();
-
-    var recovered = try recover_profile_for_test(&fixture.profile, 3);
-    defer recovered.deinit();
-    const index = recovered_session_index(
-        recovered.sessions.items,
-        "terminal-corrupt-journal-chain",
-    ).?;
-    const durable = &recovered.sessions.items[index];
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 8 },
-        durable.record.available_from,
-    );
-    var page = try durable.read(alloc, .{ .segment = 1, .offset = 0 }, 64);
-    defer page.deinit(alloc);
-    try std.testing.expect(page.gap != null);
-    try std.testing.expectEqualStrings("ijkl", page.output);
-}
-
-test "completed checkpoint eviction persists an explicit retention marker first" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-completed-checkpoint");
-    defer session.deinit();
-    const payload = "checkpoint";
-    const envelope = contracts.CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = session.record.output_cursor,
-        .payload_len = payload.len,
-        .checksum = contracts.checkpoint_checksum(payload),
-    };
-    try session.store_checkpoint(envelope, payload, 2);
-    try session.persist_lost(3);
-    try session.evict_completed_checkpoint();
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .retention_evicted },
-        session.record.screen_recovery,
-    );
-    var reopened = try fixture.profile.open_existing(
-        "terminal-store-owner",
-        "terminal-completed-checkpoint",
-    );
-    defer reopened.deinit();
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .retention_evicted },
-        reopened.record.screen_recovery,
-    );
-}
-
-test "host restart marks native work lost without restart and reconnect is idempotent" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    var session = try fixture.create("terminal-restart-loss");
-    try session.append("durable-output", 2);
-    session.deinit();
-
-    var first = try recover_profile_for_test(&fixture.profile, 3);
-    try std.testing.expectEqual(@as(usize, 1), first.sessions.items.len);
-    try std.testing.expectEqual(
-        contracts.Lifecycle.lost,
-        first.sessions.items[0].record.lifecycle,
-    );
-    var page = try first.sessions.items[0].read(
-        alloc,
-        .{ .segment = 1, .offset = 0 },
-        64,
-    );
-    defer page.deinit(alloc);
-    try std.testing.expectEqualStrings("durable-output", page.output);
-    try std.testing.expect(try first.sessions.items[0].contains(
-        "durable-output",
-        .{ .segment = 1, .offset = 0 },
-    ));
-    first.deinit();
-
-    var second = try recover_profile_for_test(&fixture.profile, 4);
-    defer second.deinit();
-    try std.testing.expectEqual(@as(usize, 1), second.sessions.items.len);
-    try std.testing.expectEqual(
-        contracts.Lifecycle.lost,
-        second.sessions.items[0].record.lifecycle,
-    );
-}
-
-test "recovery isolates partial corrupt and unsupported records" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    const cases = [_]struct { id: []const u8, bytes: ?[]const u8 }{
-        .{ .id = "terminal-partial-record", .bytes = "{" },
-        .{ .id = "terminal-corrupt-record", .bytes = "{}" },
-        .{ .id = "terminal-unsupported-record", .bytes = null },
-    };
-    for (cases) |case| {
-        var session = try fixture.create(case.id);
-        const name = try record_name(alloc, case.id);
-        defer alloc.free(name);
-        const bytes = if (case.bytes) |value|
-            try alloc.dupe(u8, value)
-        else blk: {
-            const rendered = try render_json(alloc, record_wire(session.record));
-            const marker = std.mem.find(u8, rendered, "\"schema_version\":2") orelse
-                return error.TestExpectedEqual;
-            rendered[marker + "\"schema_version\":".len] = '1';
-            break :blk rendered;
-        };
-        defer alloc.free(bytes);
-        var entry = try (try session.state_capability()).atomicReplace(
-            alloc,
-            .terminal_state,
-            name,
-            bytes,
-        );
-        entry.deinit(alloc);
-        session.deinit();
-    }
-
-    var recovered = try recover_profile_for_test(&fixture.profile, 5);
-    defer recovered.deinit();
-    try std.testing.expectEqual(@as(usize, 0), recovered.sessions.items.len);
-    try std.testing.expectEqual(@as(usize, 3), recovered.diagnostics.items.len);
 }

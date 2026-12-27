@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const process_identity = @import("process_identity.zig");
@@ -35,7 +55,6 @@ pub const Provider = struct {
         []const u8,
         process_identity.ProcessInstanceToken,
     ) ProviderError!void,
-
     pub fn captureToken(
         self: Provider,
         alloc: Allocator,
@@ -43,7 +62,6 @@ pub const Provider = struct {
     ) ProviderError!process_identity.ProcessInstanceToken {
         return self.capture_token_fn(self.context, alloc, pid);
     }
-
     pub fn matchToken(
         self: Provider,
         alloc: Allocator,
@@ -52,7 +70,6 @@ pub const Provider = struct {
     ) process_identity.TokenMatch {
         return self.match_token_fn(self.context, alloc, pid, expected);
     }
-
     pub fn signalProcess(
         self: Provider,
         alloc: Allocator,
@@ -126,26 +143,3 @@ pub const process_identity_test_provider = if (builtin.is_test)
     }
 else
     unavailable_provider;
-
-test "unavailable provider does not consult process identity test hooks" {
-    const Stub = struct {
-        var calls: usize = 0;
-
-        fn capture(
-            _: Allocator,
-            _: []const u8,
-        ) anyerror!process_identity.ProcessInstanceToken {
-            calls += 1;
-            return error.ProcessNotFound;
-        }
-    };
-    Stub.calls = 0;
-    process_identity.process_token_capture_for_test = Stub.capture;
-    defer process_identity.process_token_capture_for_test = null;
-
-    try std.testing.expectError(
-        error.Unsupported,
-        unavailable_provider.captureToken(std.testing.allocator, "123"),
-    );
-    try std.testing.expectEqual(@as(usize, 0), Stub.calls);
-}

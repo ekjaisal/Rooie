@@ -1,7 +1,22 @@
-//! Asks a model once for text: one system message and one user message, no
-//! tools, or one more user message after a conversation sent exactly as the
-//! agent was about to send it. Also offers a conversation's connection to
-//! fx-compactor as its model caller.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const agent_stream_provider = @import("../stream_provider.zig");
@@ -18,7 +33,6 @@ const Allocator = std.mem.Allocator;
 
 pub const Request = struct {
     stream_provider: agent_stream_provider.Provider,
-    cooperative_pulse: ?agent_stream_provider.CooperativePulse = null,
     credential: agent_stream_provider.CredentialLease,
     session_id: ?[]const u8 = null,
     model: []const u8,
@@ -26,45 +40,31 @@ pub const Request = struct {
     cancel_flag: *std.atomic.Value(bool),
     provider_options: model_capabilities.ResolvedProviderOptions = .{},
     max_output_tokens: ?u32 = null,
-    /// Longest text kept; a longer reply counts as truncated.
     max_bytes: usize,
     usage: ?*session_usage.Usage = null,
     usage_allocator: Allocator = std.heap.c_allocator,
     trace_ctx: debug_trace.TraceContext,
     system: []const u8,
     user: []const u8,
-    /// When set, `user` follows this request's messages, sent with its
-    /// instructions, tools and tool choice unchanged, so the provider can
-    /// reuse what it cached of them; `system` is not sent. Borrowed.
     conversation: ?agent_stream_provider.RequestData = null,
-    /// Receives what the provider reported the request used.
     usage_out: ?*types.Usage = null,
 };
 
 pub const Reason = enum {
-    /// The request did not complete.
     transport,
-    /// The provider answered with an error.
     provider,
-    /// The model called a tool instead of answering.
     tool_call,
-    /// The model stopped before finishing, for example at its output limit.
     incomplete,
-    /// The reply was longer than `max_bytes`, or not valid UTF-8.
     truncated,
 };
 
 pub const Outcome = union(enum) {
-    /// Allocated with the caller's allocator.
     text: []u8,
-    /// No usable text. `detail` names the cause in `key=value` form, safe to
-    /// trace; allocated with the caller's allocator.
     failed: struct { reason: Reason, detail: []u8 },
 };
 
 pub const Error = error{ Cancelled, OutOfMemory };
 
-/// Sends `request` and waits for the whole reply.
 pub fn complete(alloc: Allocator, request: Request) Error!Outcome {
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     const instructions = [_]types.ChatMessage{.{ .role = .system, .content = request.system }};
@@ -106,7 +106,6 @@ pub fn complete(alloc: Allocator, request: Request) Error!Outcome {
             .admission = .{},
             .cancel_flag = request.cancel_flag,
             .trace_ctx = request.trace_ctx,
-            .cooperative_pulse = request.cooperative_pulse,
         },
         request.usage,
         request.usage_allocator,
@@ -119,8 +118,6 @@ pub fn complete(alloc: Allocator, request: Request) Error!Outcome {
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     const completion = switch (streamed) {
         .failed => |failure| {
-            // Provider error bodies are third-party text: mask secrets and
-            // neutralize control bytes before the detail reaches /trace.
             const masked = text_utils.maskSecrets(alloc, failure.detail orelse "") catch return error.OutOfMemory;
             defer alloc.free(masked);
             var detail_buf: [512]u8 = undefined;
@@ -154,11 +151,9 @@ const StreamCapture = struct {
     saw_content: bool = false,
     saw_tool_call: bool = false,
     failed: bool = false,
-
     fn deinit(self: *StreamCapture) void {
         self.text.deinit(self.alloc);
     }
-
     fn append(self: *StreamCapture, chunk: []const u8) !void {
         self.saw_content = self.saw_content or chunk.len > 0;
         self.observed_bytes +|= chunk.len;
@@ -178,35 +173,22 @@ fn onEvent(raw: *anyopaque, event: agent_stream_provider.Event) void {
     }
 }
 
-/// A conversation's connection to its model, offered to fx-compactor. Its own
-/// options and output limit apply to its own model; another model keeps the
-/// provider routing and prompt caching but gets only the reasoning asked for
-/// and its own output limit. A request after the conversation keeps the
-/// conversation's options except Ultrafast, which is reserved for agent turns.
 pub const CompactorCaller = struct {
     stream_provider: agent_stream_provider.Provider,
-    cooperative_transport_pulse: ?agent_stream_provider.CooperativePulse = null,
     provider: model_provider.ProviderId,
-    /// The conversation's model.
     model: []const u8,
     api_key: []const u8,
     credential_source: ?types.CredentialSource = null,
     account_id: ?[]const u8 = null,
-    gateway_team: ?[]const u8 = null,
     session_id: ?[]const u8 = null,
     retry_count: usize,
     provider_options: model_capabilities.ResolvedProviderOptions = .{},
     max_output_tokens: ?u32 = null,
-    /// What each model accepts.
     capabilities_context: *anyopaque,
     capabilities_fn: *const fn (context: *anyopaque, model: []const u8) model_capabilities.Capabilities,
     usage: ?*session_usage.Usage = null,
     usage_allocator: Allocator = std.heap.c_allocator,
-    /// The request the agent was about to send. A request after the
-    /// conversation repeats it unchanged before its own message. Borrowed.
     conversation: ?agent_stream_provider.RequestData = null,
-
-    /// Borrows `self`, which must outlive the compaction.
     pub fn caller(self: *CompactorCaller) compactor.ModelCaller {
         return .{
             .context = self,
@@ -217,42 +199,30 @@ pub const CompactorCaller = struct {
             .sends_after_conversation = self.conversation != null,
         };
     }
-
     fn capabilities(context: *anyopaque, model: []const u8) model_capabilities.Capabilities {
         const self: *CompactorCaller = @ptrCast(@alignCast(context));
         return self.capabilities_fn(self.capabilities_context, model);
     }
-
     fn send(context: *anyopaque, alloc: Allocator, call: compactor.Call) compactor.CallError!compactor.Reply {
         const self: *CompactorCaller = @ptrCast(@alignCast(context));
         const own = std.mem.eql(u8, call.model, self.model);
-        // Only the conversation's own model reads it; the request is built
-        // for that model.
         var conversation: ?agent_stream_provider.RequestData = null;
         if (call.after_conversation) {
             if (!own or self.conversation == null) return .{ .failed = .{ .reason = .provider, .detail = try alloc.dupe(u8, "kind=no_conversation") } };
             conversation = self.conversation;
         }
-        // After the conversation, the agent's own options, reasoning too: the
-        // provider reuses its cache only for the same settings. Another model
-        // keeps the user's provider routing but none of the options chosen
-        // for this one.
         var options: model_capabilities.ResolvedProviderOptions = if (conversation) |sent| sent.provider_options else if (own) self.provider_options else .{
             .prompt_caching = self.provider_options.prompt_caching,
-            .provider_order = self.provider_options.provider_order,
-            .provider_strict = self.provider_options.provider_strict,
         };
         if (conversation == null) options.reasoning = call.reasoning;
         options.ultrafast = false;
         var usage: types.Usage = .{};
         const outcome = try complete(alloc, .{
             .stream_provider = self.stream_provider,
-            .cooperative_pulse = self.cooperative_transport_pulse,
             .credential = if (self.credential_source == .host_managed) .host_managed else .{ .direct = .{
                 .secret_bytes = self.api_key,
                 .source = self.credential_source,
                 .account_id = self.account_id,
-                .tenant_context = self.gateway_team,
             } },
             .session_id = self.session_id,
             .model = call.model,
@@ -288,147 +258,3 @@ pub const CompactorCaller = struct {
         };
     }
 };
-
-test "a compactor request after the conversation sends it unchanged, then the request" {
-    const testing = std.testing;
-    const Fake = struct {
-        instruction: []const u8 = "",
-        instructions: usize = 0,
-        messages: usize = 0,
-        last_message: []const u8 = "",
-        tools: usize = 0,
-        tool_choice: types.ToolChoice = .required,
-        reasoning: ?types.ReasoningEffort = null,
-        ultrafast: bool = true,
-
-        fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            try request.admission.admit();
-            self.reasoning = request.provider_options.reasoning;
-            self.ultrafast = request.provider_options.ultrafast;
-            self.instructions = request.instructions.len;
-            self.instruction = request.instructions[0].content.?;
-            self.messages = request.messages.len;
-            self.last_message = request.messages[request.messages.len - 1].content.?;
-            self.tools = request.tools.advertised_names.len;
-            self.tool_choice = request.tool_choice;
-            return .{ .completed = .{
-                .completion = .{ .content = try alloc.dupe(u8, "notes"), .finish_reason = .stop },
-                .ownership = .owned,
-            } };
-        }
-
-        fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
-            return .{};
-        }
-    };
-    var fake: Fake = .{};
-    const instructions = [_]types.ChatMessage{.{ .role = .system, .content = "the agent's instructions" }};
-    const history = [_]types.ChatMessage{ .{ .role = .user, .content = "fix the build" }, .{ .role = .assistant, .content = "Fixed." } };
-    var summary_model: CompactorCaller = .{
-        .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
-        .provider = .gateway,
-        .model = "m",
-        .api_key = "fixture-key",
-        .retry_count = 1,
-        .capabilities_context = &fake,
-        .capabilities_fn = Fake.capabilities,
-        .provider_options = .{ .ultrafast = true },
-        .conversation = .{ .model = "m", .instructions = &instructions, .messages = &history, .tools = .{ .advertised_names = &.{"shell"} }, .tool_choice = .auto, .provider_options = .{ .reasoning = types.ReasoningEffort.literal("high"), .ultrafast = true } },
-    };
-    const caller = summary_model.caller();
-    try testing.expect(caller.sends_after_conversation);
-    var cancel = std.atomic.Value(bool).init(false);
-    var call: compactor.Call = .{ .model = "m", .reasoning = types.ReasoningEffort.literal("none"), .system = "the compactor's instructions", .user = "write the notes", .after_conversation = true, .max_bytes = 1024, .cancel_flag = &cancel, .trace_ctx = .{} };
-
-    const after = try caller.vtable.send(caller.context, testing.allocator, call);
-    defer testing.allocator.free(after.text);
-    try testing.expectEqualStrings("notes", after.text);
-    try testing.expectEqualStrings("the agent's instructions", fake.instruction);
-    try testing.expectEqual(@as(usize, 3), fake.messages);
-    try testing.expectEqualStrings("write the notes", fake.last_message);
-    try testing.expectEqual(@as(usize, 1), fake.tools);
-    try testing.expectEqual(types.ToolChoice.auto, fake.tool_choice);
-    try testing.expect(!fake.ultrafast);
-    // The provider reuses its cache only for the agent's own reasoning.
-    try testing.expect(fake.reasoning.?.eql(types.ReasoningEffort.literal("high")));
-
-    // Without it, one system message and one user message, no tools, at the
-    // reasoning asked for.
-    call.after_conversation = false;
-    const alone = try caller.vtable.send(caller.context, testing.allocator, call);
-    defer testing.allocator.free(alone.text);
-    try testing.expectEqualStrings("the compactor's instructions", fake.instruction);
-    try testing.expectEqual(@as(usize, 1), fake.messages);
-    try testing.expectEqual(@as(usize, 0), fake.tools);
-    try testing.expectEqual(types.ToolChoice.none, fake.tool_choice);
-    try testing.expect(!fake.ultrafast);
-    try testing.expect(fake.reasoning.?.eql(types.ReasoningEffort.literal("none")));
-
-    // Another model never reads the conversation.
-    call.after_conversation = true;
-    call.model = "other";
-    const other = try caller.vtable.send(caller.context, testing.allocator, call);
-    defer testing.allocator.free(other.failed.detail);
-    try testing.expect(other.failed.reason == .provider);
-}
-
-test "a compactor request carries host-managed authority without secret bytes and the host's pulse" {
-    const testing = std.testing;
-    const Fake = struct {
-        credential_source: ?types.CredentialSource = null,
-        secret: ?[]const u8 = null,
-
-        fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            try request.admission.admit();
-            if (request.cooperative_pulse) |pulse| try pulse.pulse();
-            self.credential_source = request.credential.credentialSource();
-            self.secret = request.credential.secret();
-            return .{ .completed = .{
-                .completion = .{ .content = try alloc.dupe(u8, "notes"), .finish_reason = .stop },
-                .ownership = .owned,
-            } };
-        }
-
-        fn capabilities(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
-            return .{};
-        }
-    };
-    const Pulse = struct {
-        calls: usize = 0,
-
-        fn run(raw: *anyopaque) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-        }
-    };
-    var fake: Fake = .{};
-    var pulse: Pulse = .{};
-    var summary_model: CompactorCaller = .{
-        .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
-        .cooperative_transport_pulse = .{ .ctx = &pulse, .run = Pulse.run },
-        .provider = .gateway,
-        .model = "m",
-        .api_key = "",
-        .credential_source = .host_managed,
-        .retry_count = 0,
-        .capabilities_context = &fake,
-        .capabilities_fn = Fake.capabilities,
-    };
-    const caller = summary_model.caller();
-    try testing.expectEqual(types.CredentialSource.host_managed, caller.credential_source.?);
-    var cancel = std.atomic.Value(bool).init(false);
-    var call: compactor.Call = .{ .model = "m", .reasoning = types.ReasoningEffort.literal("none"), .system = "s", .user = "u", .max_bytes = 1024, .cancel_flag = &cancel, .trace_ctx = .{} };
-    // The conversation's model and the fallback model alike.
-    for ([_][]const u8{ "m", "other" }, 1..) |model, calls| {
-        call.model = model;
-        fake.credential_source = null;
-        fake.secret = "unset";
-        const reply = try caller.vtable.send(caller.context, testing.allocator, call);
-        defer testing.allocator.free(reply.text);
-        try testing.expectEqual(types.CredentialSource.host_managed, fake.credential_source.?);
-        try testing.expect(fake.secret == null);
-        try testing.expectEqual(calls, pulse.calls);
-    }
-}

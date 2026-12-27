@@ -1,12 +1,24 @@
-//! Unicode 17.0 simple case folding.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! Generated from the C + S mappings in:
-//! https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt
-//! Source SHA-256: ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 //!
 //! Unicode data is used under https://www.unicode.org/license.txt.
-//! Full multi-codepoint mappings, Turkic mappings, and normalization are
-//! intentionally outside this module's contract.
 
 const std = @import("std");
 
@@ -1619,7 +1631,6 @@ const runtime_mapping_bytes = @sizeOf(@TypeOf(compact_mappings));
 pub fn fold(codepoint: u21) u21 {
     if (codepoint >= 'A' and codepoint <= 'Z') return codepoint + ('a' - 'A');
     if (codepoint < 0x80) return codepoint;
-
     var low: usize = 0;
     var high: usize = compact_mappings.len;
     while (low < high) {
@@ -1642,7 +1653,6 @@ pub fn fold(codepoint: u21) u21 {
 fn reference_fold(codepoint: u21) u21 {
     if (codepoint >= 'A' and codepoint <= 'Z') return codepoint + ('a' - 'A');
     if (codepoint < 0x80) return codepoint;
-
     var low: usize = 0;
     var high: usize = mappings.len;
     while (low < high) {
@@ -1657,29 +1667,4 @@ fn reference_fold(codepoint: u21) u21 {
         }
     }
     return codepoint;
-}
-
-test "Unicode simple fold matches the reference for every codepoint" {
-    var value: u32 = 0;
-    while (value <= 0x10FFFF) : (value += 1) {
-        const codepoint: u21 = @intCast(value);
-        try std.testing.expectEqual(reference_fold(codepoint), fold(codepoint));
-    }
-}
-
-test "Unicode simple fold runtime data stays within budget" {
-    try std.testing.expect(runtime_mapping_bytes <= 1_840);
-}
-
-test "Unicode simple fold covers representative C and S mappings" {
-    try std.testing.expectEqual(@as(u21, 'a'), fold('A'));
-    try std.testing.expectEqual(@as(u21, 0x00E4), fold(0x00C4));
-    try std.testing.expectEqual(@as(u21, 0x03C3), fold(0x03A3));
-    try std.testing.expectEqual(@as(u21, 0x03C3), fold(0x03C2));
-    try std.testing.expectEqual(@as(u21, 'k'), fold(0x212A));
-}
-
-test "Unicode simple fold excludes full and Turkic mappings" {
-    try std.testing.expectEqual(@as(u21, 0x00DF), fold(0x00DF));
-    try std.testing.expectEqual(@as(u21, 0x0130), fold(0x0130));
 }

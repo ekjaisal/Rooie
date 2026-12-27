@@ -1,31 +1,42 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 
 const Allocator = std.mem.Allocator;
-const session_id_random_bytes: usize = 9;
-const session_id_encoded_bytes = std.base64.url_safe_no_pad.Encoder.calcSize(session_id_random_bytes);
-const terminal_session_id_prefix = "shell-";
-const terminal_session_id_random_bytes: usize = 16;
+
+const session_id_random_bytes: usize = 16;
+const session_id_encoded_bytes: usize = 26;
+
+const session_id_alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 pub fn sessionDirPath(alloc: Allocator, sessions_dir: []const u8, session_id: []const u8) ![]u8 {
     try validateSessionId(session_id);
     return std.fs.path.join(alloc, &.{ sessions_dir, session_id });
 }
 
-/// The sessions v2 root inside the v1 sessions folder. No v1 id can take
-/// this name in any case (macOS folders are case-insensitive by default),
-/// so every scan of the v1 folder skips it and no v1 path reaches it.
-pub const sessions_v2_dir = "v2";
-
 pub fn validateSessionId(session_id: []const u8) !void {
-    if (session_id.len == 0 or session_id.len > 255 or
-        std.mem.eql(u8, session_id, ".") or std.mem.eql(u8, session_id, "..") or
-        std.ascii.eqlIgnoreCase(session_id, sessions_v2_dir))
-    {
-        return error.InvalidSessionId;
-    }
+    if (session_id.len != session_id_encoded_bytes) return error.InvalidSessionId;
     for (session_id) |byte| {
-        if (!std.ascii.isAlphanumeric(byte) and byte != '.' and byte != '_' and byte != '-') {
+        if (std.mem.indexOfScalar(u8, session_id_alphabet, byte) == null) {
             return error.InvalidSessionId;
         }
     }
@@ -35,92 +46,66 @@ pub fn generateSessionId(alloc: Allocator) ![]u8 {
     var random_bytes: [session_id_random_bytes]u8 = undefined;
     io_mod.getIo().random(&random_bytes);
     const id = try alloc.alloc(u8, session_id_encoded_bytes);
-    _ = std.base64.url_safe_no_pad.Encoder.encode(id, &random_bytes);
+    encodeCrockfordBase32(id, &random_bytes);
     return id;
+}
+
+fn encodeCrockfordBase32(out: []u8, bytes: *const [session_id_random_bytes]u8) void {
+    std.debug.assert(out.len == session_id_encoded_bytes);
+    for (0..session_id_encoded_bytes) |index| {
+        var value: u8 = 0;
+        for (0..5) |offset| {
+            const bit_index = index * 5 + offset;
+            value <<= 1;
+            if (bit_index < session_id_random_bytes * 8) {
+                const byte = bytes[bit_index / 8];
+                const shift: u3 = @intCast(7 - (bit_index % 8));
+                value |= (byte >> shift) & 1;
+            }
+        }
+        out[index] = session_id_alphabet[value];
+    }
 }
 
 pub fn generateTerminalSessionId(alloc: Allocator) ![]u8 {
-    var random_bytes: [terminal_session_id_random_bytes]u8 = undefined;
-    io_mod.getIo().random(&random_bytes);
-    const encoded_len = std.base64.url_safe_no_pad.Encoder.calcSize(random_bytes.len);
-    const id = try alloc.alloc(u8, terminal_session_id_prefix.len + encoded_len);
-    @memcpy(id[0..terminal_session_id_prefix.len], terminal_session_id_prefix);
-    _ = std.base64.url_safe_no_pad.Encoder.encode(
-        id[terminal_session_id_prefix.len..],
-        &random_bytes,
-    );
-    return id;
+    return generateSessionId(alloc);
 }
 
-test "generated session id is a compact url-safe token" {
-    const id = try generateSessionId(std.testing.allocator);
-    defer std.testing.allocator.free(id);
-
-    try std.testing.expectEqual(@as(usize, 12), id.len);
-    try validateSessionId(id);
-    for (id) |byte| {
-        try std.testing.expect(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '_');
+test "session ids are 128-bit uppercase crockford base32" {
+    const testing = std.testing;
+    var previous: [session_id_encoded_bytes]u8 = undefined;
+    var has_previous = false;
+    for (0..32) |_| {
+        const id = try generateSessionId(testing.allocator);
+        defer testing.allocator.free(id);
+        try testing.expectEqual(session_id_encoded_bytes, id.len);
+        try validateSessionId(id);
+        for (id) |byte| {
+            try testing.expect(std.mem.indexOfScalar(u8, session_id_alphabet, byte) != null);
+        }
+        if (has_previous) {
+            try testing.expect(!std.mem.eql(u8, &previous, id));
+        }
+        @memcpy(&previous, id);
+        has_previous = true;
     }
-
-    try validateSessionId("1786460757753-1786460757753277000-ef75d8fd94fdab1");
+    try testing.expectError(error.InvalidSessionId, validateSessionId("2XIE9tMLD1dx"));
+    try testing.expectError(error.InvalidSessionId, validateSessionId("0000000000000000000000000I"));
 }
 
-test "generated terminal session id is compact and path safe" {
-    const id = try generateTerminalSessionId(std.testing.allocator);
-    defer std.testing.allocator.free(id);
-
-    try std.testing.expectEqual(terminal_session_id_prefix.len + 22, id.len);
-    try std.testing.expect(std.mem.startsWith(u8, id, terminal_session_id_prefix));
-    try validateSessionId(id);
-}
-
-test "session directory path rejects unsafe ids" {
-    const alloc = std.testing.allocator;
-    inline for (.{ "", ".", "..", "../outside", "/tmp/outside", "nested/session", "nested\\session" }) |id| {
-        try std.testing.expectError(error.InvalidSessionId, sessionDirPath(alloc, "/tmp/sessions", id));
-    }
-
-    const unsupported = [_]u8{ 0xff, 'a' };
-    try std.testing.expectError(
-        error.InvalidSessionId,
-        sessionDirPath(alloc, "/tmp/sessions", &unsupported),
-    );
-
-    var too_long: [256]u8 = undefined;
-    @memset(&too_long, 'a');
-    try std.testing.expectError(
-        error.InvalidSessionId,
-        sessionDirPath(alloc, "/tmp/sessions", &too_long),
-    );
-
-    const dotted = try sessionDirPath(alloc, "/tmp/sessions", "session.v3");
-    defer alloc.free(dotted);
-    try std.testing.expectEqualStrings("/tmp/sessions/session.v3", dotted);
-    inline for (.{
-        ".hidden-session",
-        "session..branch",
-        "last",
-        "resume",
-    }) |id| {
-        const valid = try sessionDirPath(alloc, "/tmp/sessions", id);
-        alloc.free(valid);
-    }
-
-    const nul_id = [_]u8{ 'a', 0, 'b' };
-    try std.testing.expectError(
-        error.InvalidSessionId,
-        sessionDirPath(alloc, "/tmp/sessions", &nul_id),
-    );
-
-    var max_id: [255]u8 = undefined;
-    @memset(&max_id, 'a');
-    const maximum = try sessionDirPath(alloc, "/tmp/sessions", &max_id);
-    defer alloc.free(maximum);
-    try std.testing.expect(std.mem.endsWith(u8, maximum, &max_id));
-}
-
-test "the sessions v2 root is never a v1 session id" {
-    try std.testing.expectError(error.InvalidSessionId, validateSessionId(sessions_v2_dir));
-    try std.testing.expectError(error.InvalidSessionId, validateSessionId("V2"));
-    try validateSessionId("v2x");
+test "crockford encoding preserves bits and pads the final character" {
+    const testing = std.testing;
+    var zeroes: [session_id_random_bytes]u8 = @splat(0);
+    var out: [session_id_encoded_bytes]u8 = undefined;
+    encodeCrockfordBase32(&out, &zeroes);
+    try testing.expectEqualStrings("00000000000000000000000000", &out);
+    var ones: [session_id_random_bytes]u8 = @splat(0xff);
+    encodeCrockfordBase32(&out, &ones);
+    var expected: [session_id_encoded_bytes]u8 = @splat('Z');
+    expected[session_id_encoded_bytes - 1] = 'W';
+    try testing.expectEqualStrings(&expected, &out);
+    var bytes: [session_id_random_bytes]u8 = @splat(0);
+    bytes[0] = 0x80;
+    encodeCrockfordBase32(&out, &bytes);
+    try testing.expectEqual(@as(u8, 'G'), out[0]);
 }

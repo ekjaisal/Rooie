@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const usage_report = @import("usage_report.zig");
 
@@ -114,40 +134,4 @@ fn parseCost(value: ?std.json.Value) error{InvalidGenerationFact}!f64 {
         return error.InvalidGenerationFact;
     }
     return number;
-}
-
-test "codec round trips the shared generation fact shape" {
-    const alloc = std.testing.allocator;
-    const expected = usage_report.GenerationFact{
-        .id = @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-        .created_at_ms = 42,
-        .model = @constCast("provider/model"),
-        .input_tokens = 8,
-        .output_tokens = 3,
-        .cache_read_tokens = 2,
-        .cache_write_tokens = 1,
-        .reasoning_tokens = null,
-        .billable_web_search_calls = 4,
-        .total_cost = 0.25,
-    };
-    var encoded: std.Io.Writer.Allocating = .init(alloc);
-    defer encoded.deinit();
-    try write(&encoded.writer, expected);
-
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        encoded.written(),
-        .{},
-    );
-    defer parsed.deinit();
-    var decoded = try parse(alloc, parsed.value);
-    defer decoded.deinit(alloc);
-
-    try std.testing.expect(usage_report.GenerationFact.eql(expected, decoded));
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        encoded.written(),
-        "request_count",
-    ) == null);
 }

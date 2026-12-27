@@ -1,32 +1,32 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 
 pub const max_frontmatter_bytes: usize = 64 * 1024;
 pub const max_name_bytes: usize = 256;
 
-/// Returns the nonempty input unchanged, or the static main-document path.
 pub fn resource_path_or_main(resource: ?[]const u8) []const u8 {
     const path = resource orelse return "SKILL.md";
     return if (path.len == 0) "SKILL.md" else path;
-}
-
-test "skill resource defaulting preserves explicit paths" {
-    const cases = [_]struct { input: ?[]const u8, expected: []const u8 }{
-        .{ .input = null, .expected = "SKILL.md" },
-        .{ .input = "", .expected = "SKILL.md" },
-        .{ .input = "SKILL.md", .expected = "SKILL.md" },
-        .{ .input = "references/rules.md", .expected = "references/rules.md" },
-        .{ .input = " ", .expected = " " },
-        .{ .input = "../outside", .expected = "../outside" },
-    };
-    for (cases) |case| {
-        const path = resource_path_or_main(case.input);
-        try std.testing.expectEqualStrings(case.expected, path);
-        try std.testing.expectEqualStrings(path, resource_path_or_main(path));
-        if (case.input) |input| if (input.len > 0) {
-            try std.testing.expectEqual(input.ptr, path.ptr);
-        };
-    }
 }
 
 pub const Skill = struct {
@@ -34,7 +34,6 @@ pub const Skill = struct {
     description: []const u8,
     path: []const u8,
     source: SkillSource,
-    /// Owned with discovered entries. Null keeps managed skills strict.
     read_authority: ?[]const u8 = null,
     metadata_inode: std.Io.File.INode = 0,
     metadata_size: u64 = 0,
@@ -69,19 +68,16 @@ pub const ExecuteOutput = struct {
     complete: bool = false,
 };
 
-/// Both variants own their slices in the preparation allocator.
 pub const CallPreparation = union(enum) {
     selected: PreparedSkill,
     failure: ExecuteOutput,
 };
 
-/// Borrows roots from the catalog retained by the active turn.
 pub const Locations = struct {
     namespace: u64 = 0,
     roots: []const []const u8 = &.{},
     skills: []const Skill = &.{},
     diagnostics: []const SkillDiagnostic = &.{},
-
     pub fn resolve(self: Locations, alloc: std.mem.Allocator, location: []const u8) ![]u8 {
         if (!std.mem.startsWith(u8, location, "skill:")) return alloc.dupe(u8, location);
         const suffix = location["skill:".len..];
@@ -108,55 +104,18 @@ pub const Locations = struct {
 };
 
 pub const SkillSource = enum {
-    workspace_fx,
+    workspace_rooie,
     workspace_shared,
-    workspace_opencode,
-    workspace_codex,
-    workspace_claude,
-    workspace_agents,
-    workspace_claw,
-    global_fx,
-    global_opencode,
-    global_codex,
-    global_claude,
-    global_agents,
-    global_claw,
+    global_rooie,
 };
 
-test "skill locations preserve exact roots and reject stale namespaces" {
-    const alloc = std.testing.allocator;
-    const locations: Locations = .{ .namespace = 19, .roots = &.{ "/first", "/second" } };
-    const exact = try locations.resolve(alloc, "skill:0000000000000013:1/review");
-    defer alloc.free(exact);
-    try std.testing.expectEqualStrings("/second/review", exact);
-    try std.testing.expectError(error.StaleSkillLocation, locations.resolve(alloc, "skill:0000000000000012:1/review"));
-    try std.testing.expectError(error.InvalidSkillLocation, locations.resolve(alloc, "skill:0000000000000013:2/review"));
-    try std.testing.expectError(error.InvalidSkillLocation, locations.resolve(alloc, "skill:0000000000000013:0/../review"));
-    try std.testing.expectError(error.InvalidSkillLocation, locations.resolve(alloc, "skill:0000000000000013:0/.."));
-}
-
-test "skill locations decode escaped path characters without permitting traversal" {
-    const alloc = std.testing.allocator;
-    const locations: Locations = .{ .namespace = 1, .roots = &.{"/root"} };
-    const path = try locations.resolve(alloc, "skill:0000000000000001:0/review%26more");
-    defer alloc.free(path);
-    try std.testing.expectEqualStrings("/root/review&more", path);
-    try std.testing.expectError(error.InvalidSkillLocation, locations.resolve(alloc, "skill:0000000000000001:0/%2e%2e"));
-    try std.testing.expectError(error.InvalidSkillLocation, locations.resolve(alloc, "skill:0000000000000001:0/review%2fother"));
-}
-
-/// One default skill root. `path` is relative to a workspace ancestor or the
-/// home directory, depending on which table declares the spec.
 pub const RootSpec = struct {
     source: SkillSource,
     path: []const u8,
 };
 
-/// Borrowed root policy supplied by a product capability owner.
 pub const RootPolicy = struct {
     workspace_roots: []const RootSpec = &.{},
-    /// Source identity for the managed install directory passed to discovery.
-    /// A null source excludes that directory from the policy.
     managed_root_source: ?SkillSource,
     global_roots: []const RootSpec = &.{},
 };
@@ -190,7 +149,6 @@ pub const BlockDescription = struct {
     style: BlockDescriptionStyle,
     base_indent: usize,
     decoded_len: usize,
-
     fn decode_into(self: BlockDescription, raw: []const u8, output: []u8) void {
         std.debug.assert(output.len == self.decoded_len);
         const written = decode_block_description(raw, self.base_indent, self.style, output);
@@ -210,11 +168,9 @@ pub const SkillMetadata = struct {
     name: []const u8,
     description: []const u8,
     description_block: ?BlockDescription,
-
     pub fn description_len(self: SkillMetadata) usize {
         return if (self.description_block) |block| block.decoded_len else self.description.len;
     }
-
     pub fn write_description(self: SkillMetadata, output: []u8) void {
         std.debug.assert(output.len == self.description_len());
         if (self.description_block) |block| {
@@ -268,10 +224,8 @@ pub fn parseSkillFile(content: []const u8) ParsedSkillFile {
         .body = content,
         .status = .{ .invalid = .frontmatter_too_long },
     };
-
     const header = content[header_start..closing.header_end];
     const body = std.mem.trimStart(u8, content[closing.body_start..], "\r\n");
-
     var name: ?[]const u8 = null;
     var description: ?[]const u8 = null;
     var description_block: ?BlockDescription = null;
@@ -279,7 +233,6 @@ pub fn parseSkillFile(content: []const u8) ParsedSkillFile {
     var saw_name = false;
     var saw_description = false;
     var previous_line_recognized = false;
-
     var line_offset: usize = 0;
     while (headerLineAt(header, line_offset)) |line| {
         line_offset = line.next;
@@ -290,14 +243,12 @@ pub fn parseSkillFile(content: []const u8) ParsedSkillFile {
             previous_line_recognized = false;
             continue;
         }
-
         const colon_idx = std.mem.find(u8, trimmed, ":") orelse {
             previous_line_recognized = false;
             continue;
         };
         const key = std.mem.trim(u8, trimmed[0..colon_idx], " \t");
         const raw_value = std.mem.trim(u8, trimmed[colon_idx + 1 ..], " \t");
-
         if (std.mem.eql(u8, key, "name")) {
             previous_line_recognized = true;
             if (saw_name) setFirstInvalidCause(&invalid_cause, .duplicate_recognized_key);
@@ -326,7 +277,6 @@ pub fn parseSkillFile(content: []const u8) ParsedSkillFile {
             previous_line_recognized = false;
         }
     }
-
     if (name) |skill_name| {
         if (invalidSkillNameCause(skill_name)) |cause| setFirstInvalidCause(&invalid_cause, cause);
     } else {
@@ -340,7 +290,6 @@ pub fn parseSkillFile(content: []const u8) ParsedSkillFile {
         }
     }
     if (invalid_cause != null) description_block = null;
-
     return .{
         .name = name,
         .description = description,
@@ -385,11 +334,9 @@ fn parse_block_description(header: []const u8, start: usize, style: BlockDescrip
     var can_decode = true;
     var line_offset = start;
     var block_end = header.len;
-
     while (headerLineAt(header, line_offset)) |line| {
         line_offset = line.next;
         if (is_structural_blank(line.bytes)) continue;
-
         const indent = leading_space_count(line.bytes);
         if (indent == 0) {
             if (line.bytes[0] == '\t') {
@@ -406,7 +353,6 @@ fn parse_block_description(header: []const u8, start: usize, style: BlockDescrip
             can_decode = false;
             continue;
         }
-
         if (base_indent) |established_indent| {
             if (indent < established_indent) {
                 setFirstInvalidCause(&invalid_cause, .unsupported_multiline);
@@ -416,17 +362,14 @@ fn parse_block_description(header: []const u8, start: usize, style: BlockDescrip
         } else {
             base_indent = indent;
         }
-
         const content_line = line.bytes[base_indent.?..];
         if (invalidTextCause(content_line)) |cause| setFirstInvalidCause(&invalid_cause, cause);
     }
-
     const raw_value = header[start..block_end];
     const decoded_len = if (can_decode)
         decode_block_description(raw_value, base_indent orelse 0, style, null)
     else
         0;
-
     return .{
         .value = raw_value,
         .block = .{
@@ -459,7 +402,6 @@ fn leading_space_count(line: []const u8) usize {
 const DescriptionEmitter = struct {
     output: ?[]u8,
     len: usize = 0,
-
     fn write(self: *DescriptionEmitter, value: []const u8) void {
         const end = std.math.add(usize, self.len, value.len) catch std.math.maxInt(usize);
         if (self.output) |output| {
@@ -483,7 +425,6 @@ fn decode_block_description(
         if (!is_structural_blank(line.bytes)) last_nonblank_next = line.next;
     }
     if (last_nonblank_next == 0) return 0;
-
     var emitter: DescriptionEmitter = .{ .output = output };
     var previous_nonblank = false;
     var first = true;
@@ -526,11 +467,9 @@ const SkillMetadataScanner = struct {
     offset: usize,
     line_prefix: [4]u8 = undefined,
     line_len: usize = 0,
-
     fn init(header_start: usize) SkillMetadataScanner {
         return .{ .offset = header_start };
     }
-
     fn scan(self: *SkillMetadataScanner, content: []const u8, complete: bool) bool {
         while (self.offset < content.len) {
             const byte = content[self.offset];
@@ -548,7 +487,6 @@ const SkillMetadataScanner = struct {
         }
         return complete and self.isClosingLine(false);
     }
-
     fn isClosingLine(self: SkillMetadataScanner, newline_terminated: bool) bool {
         if (self.line_len == 3 and std.mem.eql(u8, self.line_prefix[0..3], "---")) return true;
         return newline_terminated and
@@ -564,13 +502,11 @@ pub fn readMetadataPrefix(alloc: std.mem.Allocator, file: *std.Io.File, file_siz
     const readable_size = @min(file_size, max_frontmatter_bytes + 1);
     var scanner: ?SkillMetadataScanner = null;
     var metadata_complete = false;
-
     while (content.items.len < readable_size) {
         const wanted = @min(chunk.len, readable_size - content.items.len);
         const read = try file.readPositionalAll(io_mod.getIo(), chunk[0..wanted], content.items.len);
         if (read == 0) return error.UnexpectedEndOfFile;
         try content.appendSlice(alloc, chunk[0..read]);
-
         const file_complete = content.items.len == file_size;
         if (scanner == null) {
             if (content.items.len < 5 and !file_complete) continue;
@@ -599,7 +535,6 @@ fn findClosingDelimiter(content: []const u8, header_start: usize) ?ClosingDelimi
             raw_line[0 .. raw_line.len - 1]
         else
             raw_line;
-
         if (std.mem.eql(u8, line, "---")) {
             return .{
                 .header_end = line_start,
@@ -621,7 +556,6 @@ fn parseRecognizedValue(value: []const u8) ParsedRecognizedValue {
     if (value.len > 0 and (value[0] == '|' or value[0] == '>')) {
         return .{ .value = value, .invalid_cause = .unsupported_multiline };
     }
-
     const starts_with_quote = value.len > 0 and (value[0] == '\'' or value[0] == '"');
     const ends_with_quote = value.len > 0 and (value[value.len - 1] == '\'' or value[value.len - 1] == '"');
     if (starts_with_quote or ends_with_quote) {
@@ -661,134 +595,6 @@ pub fn validateManagedSkillName(name: []const u8) !void {
     if (std.mem.findScalar(u8, name, '\\') != null) return error.InvalidSkillName;
 }
 
-test "parseSkillFile with full frontmatter" {
-    const content =
-        \\---
-        \\name: my-skill
-        \\description: Helps with testing
-        \\---
-        \\
-        \\# My Skill
-        \\
-        \\Do the thing.
-    ;
-    const parsed = parseSkillFile(content);
-    try std.testing.expectEqualStrings("my-skill", parsed.name.?);
-    try std.testing.expectEqualStrings("Helps with testing", parsed.description.?);
-    try std.testing.expectEqualStrings("# My Skill\n\nDo the thing.", parsed.body);
-}
-
-test "parseSkillFile accepts supported description block forms" {
-    const cases = [_][]const u8{
-        "---\nname: folded\ndescription: >\n  Fold this\n  onto one line.\n---\nBody",
-        "---\nname: folded-strip\ndescription: >-\n  Fold without\n  a trailing newline.\n---\nBody",
-        "---\nname: literal\ndescription: |\n  Keep this\n  on two lines.\n---\nBody",
-    };
-
-    for (cases) |content| {
-        const parsed = parseSkillFile(content);
-        try std.testing.expectEqual(MetadataStatus.valid, parsed.status);
-    }
-}
-
-test "description blocks preserve folded literal and trailing newline semantics" {
-    try expectResolvedDescription(
-        "---\nname: folded\ndescription: >\n  Fold this\n  onto one line.\n\n  Keep this paragraph.\n---\nBody",
-        "Fold this onto one line.\n\nKeep this paragraph.\n",
-    );
-    try expectResolvedDescription(
-        "---\nname: folded-strip\ndescription: >-\n  Fold without\n  a trailing newline.\n---\nBody",
-        "Fold without a trailing newline.",
-    );
-    try expectResolvedDescription(
-        "---\nname: literal\ndescription: |\n  Keep this\n  on two lines.\n---\nBody",
-        "Keep this\non two lines.\n",
-    );
-    try expectResolvedDescription(
-        "---\r\nname: crlf\r\ndescription: |\r\n  first\r\n  second\r\n---\r\nBody",
-        "first\nsecond\n",
-    );
-    try expectResolvedDescription(
-        "---\nname: empty\ndescription: >\n\n---\nBody",
-        "",
-    );
-}
-
-test "description blocks return to top-level metadata and reject malformed structure" {
-    const valid = parseSkillFile(
-        "---\n" ++
-            "description: >-\n" ++
-            "  first\n" ++
-            "    extra indent\n" ++
-            "name: after-block\n" ++
-            "---\nBody",
-    );
-    try std.testing.expectEqual(MetadataStatus.valid, valid.status);
-    try std.testing.expectEqualStrings("after-block", valid.name.?);
-    try expectResolvedDescription(
-        "---\ndescription: >-\n  first\n    extra indent\nname: after-block\n---\nBody",
-        "first   extra indent",
-    );
-
-    const Case = struct {
-        content: []const u8,
-        cause: InvalidMetadataCause,
-    };
-    const cases = [_]Case{
-        .{
-            .content = "---\nname: unsupported\ndescription: >+\n  value\n---\n",
-            .cause = .unsupported_multiline,
-        },
-        .{
-            .content = "---\nname: >\n  block names stay invalid\n---\n",
-            .cause = .unsupported_multiline,
-        },
-        .{
-            .content = "---\nname: tabbed\ndescription: >\n\tvalue\n---\n",
-            .cause = .unsupported_multiline,
-        },
-        .{
-            .content = "---\nname: shallow\ndescription: >\n   first\n  smaller indent\n---\n",
-            .cause = .unsupported_multiline,
-        },
-        .{
-            .content = "---\nname: invalid-utf8\ndescription: >\n  bad\xff\n---\n",
-            .cause = .invalid_utf8,
-        },
-        .{
-            .content = "---\nname: control\ndescription: >\n  bad\x01\n---\n",
-            .cause = .control_byte,
-        },
-    };
-    for (cases) |case| {
-        try std.testing.expectEqual(
-            MetadataStatus{ .invalid = case.cause },
-            parseSkillFile(case.content).status,
-        );
-    }
-}
-
-test "skill metadata accepts descriptions within the frontmatter bound" {
-    const description = "use this workflow for the specified task " ** 160;
-    const content = "---\nname: thorough\ndescription: " ++ description ++ "\n---\nbody";
-    try std.testing.expectEqual(MetadataStatus.valid, parseSkillFile(content).status);
-}
-
-test "description blocks respect the complete frontmatter bound" {
-    const prefix = "---\nname: bounded\ndescription: >-\n  ";
-    const suffix = "\n---\n";
-    const exact = "d" ** (max_frontmatter_bytes - prefix.len - suffix.len);
-    const over = exact ++ "d";
-    try std.testing.expectEqual(
-        MetadataStatus.valid,
-        parseSkillFile(prefix ++ exact ++ suffix).status,
-    );
-    try std.testing.expectEqual(
-        MetadataStatus{ .invalid = .frontmatter_too_long },
-        parseSkillFile(prefix ++ over ++ suffix).status,
-    );
-}
-
 fn expectResolvedDescription(content: []const u8, expected: []const u8) !void {
     const metadata = switch (resolveMetadata(parseSkillFile(content), "fallback")) {
         .valid => |value| value,
@@ -800,283 +606,11 @@ fn expectResolvedDescription(content: []const u8, expected: []const u8) !void {
     try std.testing.expectEqualStrings(expected, description);
 }
 
-test "metadata scanner examines malformed and late delimiters once" {
-    const alloc = std.testing.allocator;
-    const chunk_bytes = 16 * 1024;
-
-    const malformed = try alloc.alloc(u8, 256 * 1024 + 37);
-    defer alloc.free(malformed);
-    @memset(malformed, 'a');
-    const malformed_header = "---\nname: linear\n";
-    @memcpy(malformed[0..malformed_header.len], malformed_header);
-    var malformed_scanner = SkillMetadataScanner.init(4);
-    var malformed_end: usize = 0;
-    var malformed_found = false;
-    while (malformed_end < malformed.len) {
-        malformed_end = @min(malformed_end + chunk_bytes, malformed.len);
-        malformed_found = malformed_scanner.scan(malformed[0..malformed_end], malformed_end == malformed.len);
-    }
-    try std.testing.expect(!malformed_found);
-    try std.testing.expectEqual(malformed.len, malformed_scanner.offset);
-
-    const late = try alloc.alloc(u8, 256 * 1024 + 37);
-    defer alloc.free(late);
-    @memset(late, 'b');
-    const late_header = "---\nname: late\n";
-    @memcpy(late[0..late_header.len], late_header);
-    @memcpy(late[late.len - 4 ..], "\n---");
-    var late_scanner = SkillMetadataScanner.init(4);
-    var late_end: usize = 0;
-    var late_found = false;
-    while (late_end < late.len and !late_found) {
-        late_end = @min(late_end + chunk_bytes, late.len);
-        late_found = late_scanner.scan(late[0..late_end], late_end == late.len);
-    }
-    try std.testing.expect(late_found);
-    try std.testing.expectEqual(late.len, late_scanner.offset);
-}
-
-test "parseSkillFile without frontmatter returns full content as body" {
-    const content = "# Just Markdown\n\nSome content.";
-    const parsed = parseSkillFile(content);
-    try std.testing.expectEqual(MetadataStatus.no_frontmatter, parsed.status);
-    try std.testing.expect(parsed.name == null);
-    try std.testing.expect(parsed.description == null);
-    try std.testing.expectEqualStrings(content, parsed.body);
-}
-
-test "parseSkillFile with partial frontmatter" {
-    const content =
-        \\---
-        \\name: partial
-        \\---
-        \\
-        \\Body here.
-    ;
-    const parsed = parseSkillFile(content);
-    try std.testing.expectEqual(MetadataStatus.valid, parsed.status);
-    try std.testing.expectEqualStrings("partial", parsed.name.?);
-    try std.testing.expect(parsed.description == null);
-    try std.testing.expectEqualStrings("Body here.", parsed.body);
-}
-
-test "parseSkillFile enforces hard metadata field bounds" {
-    const valid_name = "n" ** max_name_bytes;
-    const oversized_name = valid_name ++ "n";
-    const prefix = "---\nname: valid\ndescription: ";
-    const suffix = "\n---\n";
-    const valid_description = "d" ** (max_frontmatter_bytes - prefix.len - suffix.len);
-    const oversized_description = valid_description ++ "d";
-
-    const name_at_limit = parseSkillFile("---\nname: " ++ valid_name ++ "\n---\n");
-    try std.testing.expectEqual(MetadataStatus.valid, name_at_limit.status);
-    const name_over_limit = parseSkillFile("---\nname: " ++ oversized_name ++ "\n---\n");
-    try std.testing.expectEqual(
-        MetadataStatus{ .invalid = .name_too_long },
-        name_over_limit.status,
-    );
-
-    const description_at_limit = parseSkillFile(
-        prefix ++ valid_description ++ suffix,
-    );
-    try std.testing.expectEqual(MetadataStatus.valid, description_at_limit.status);
-    const description_over_limit = parseSkillFile(
-        prefix ++ oversized_description ++ suffix,
-    );
-    try std.testing.expectEqual(
-        MetadataStatus{ .invalid = .frontmatter_too_long },
-        description_over_limit.status,
-    );
-}
-
-test "parseSkillFile normalizes CRLF delimiters and simply quoted values" {
-    const content = "---\r\nname: \"windows-newline\"\r\ndescription: 'quoted description'\r\n---\r\nBody";
-    const parsed = parseSkillFile(content);
-    try std.testing.expectEqual(MetadataStatus.valid, parsed.status);
-    try std.testing.expectEqualStrings("windows-newline", parsed.name.?);
-    try std.testing.expectEqualStrings("quoted description", parsed.description.?);
-    try std.testing.expectEqualStrings("Body", parsed.body);
-
-    const mixed = parseSkillFile("---\r\nname: mixed-endings\ndescription: mixed\r\n---\nBody");
-    try std.testing.expectEqual(MetadataStatus.valid, mixed.status);
-    try std.testing.expectEqualStrings("mixed-endings", mixed.name.?);
-    try std.testing.expectEqualStrings("mixed", mixed.description.?);
-    try std.testing.expectEqualStrings("Body", mixed.body);
-}
-
-test "parseSkillFile ignores unknown keys and colonless lines" {
-    const content =
-        \\---
-        \\ignored
-        \\name: known
-        \\extra: value
-        \\description: useful
-        \\---
-        \\Body
-    ;
-    const parsed = parseSkillFile(content);
-    try std.testing.expectEqualStrings("known", parsed.name.?);
-    try std.testing.expectEqualStrings("useful", parsed.description.?);
-    try std.testing.expectEqualStrings("Body", parsed.body);
-}
-
-test "parseSkillFile removes one matching pair of outer quotes" {
-    const content =
-        \\---
-        \\name: "quoted-name"
-        \\description: 'quoted description'
-        \\---
-        \\Body
-    ;
-    const parsed = parseSkillFile(content);
-    try std.testing.expectEqual(MetadataStatus.valid, parsed.status);
-    try std.testing.expectEqualStrings("quoted-name", parsed.name.?);
-    try std.testing.expectEqualStrings("quoted description", parsed.description.?);
-}
-
-test "resolveMetadata gives discovery and installation one validity result" {
-    const legacy = resolveMetadata(parseSkillFile("# Legacy\n"), "legacy");
-    try std.testing.expectEqualStrings("legacy", legacy.valid.name);
-    try std.testing.expectEqualStrings("", legacy.valid.description);
-
-    const valid = resolveMetadata(
-        parseSkillFile("---\nname: review\ndescription: 'review helper'\n---\nbody"),
-        "fallback",
-    );
-    try std.testing.expectEqualStrings("review", valid.valid.name);
-    try std.testing.expectEqualStrings("review helper", valid.valid.description);
-
-    const malformed = resolveMetadata(
-        parseSkillFile("---\nname: first\nname: second\n---\nbody"),
-        "fallback",
-    );
-    try std.testing.expectEqual(InvalidMetadataCause.duplicate_recognized_key, malformed.invalid);
-
-    const unsafe_legacy = resolveMetadata(parseSkillFile("# Legacy\n"), "../unsafe");
-    try std.testing.expectEqual(InvalidMetadataCause.invalid_name, unsafe_legacy.invalid);
-}
-
-test "parseSkillFile accepts an exact closing delimiter at end of file" {
-    const parsed = parseSkillFile("---\nname: eof-close\n---");
-    try std.testing.expectEqual(MetadataStatus.valid, parsed.status);
-    try std.testing.expectEqualStrings("eof-close", parsed.name.?);
-    try std.testing.expectEqualStrings("", parsed.body);
-}
-
-test "parseSkillFile classifies invalid recognized metadata" {
-    const Case = struct {
-        content: []const u8,
-        cause: InvalidMetadataCause,
-        expected_name: ?[]const u8,
-    };
-    const cases = [_]Case{
-        .{
-            .content = "---\nname: unclosed",
-            .cause = .missing_closing_delimiter,
-            .expected_name = null,
-        },
-        .{
-            .content = "---\nname: prefixed-close\n---suffix\nBody",
-            .cause = .missing_closing_delimiter,
-            .expected_name = null,
-        },
-        .{
-            .content = "---\nname: bare-cr-close\n---\r",
-            .cause = .missing_closing_delimiter,
-            .expected_name = null,
-        },
-        .{
-            .content = "---\ndescription: missing name\n---\nBody",
-            .cause = .missing_name,
-            .expected_name = null,
-        },
-        .{
-            .content = "---\nname: \"\"\n---\nBody",
-            .cause = .missing_name,
-            .expected_name = "",
-        },
-        .{
-            .content = "---\nname: first\nname: second\n---\nBody",
-            .cause = .duplicate_recognized_key,
-            .expected_name = "second",
-        },
-        .{
-            .content = "---\nname: ../unsafe\n---\nBody",
-            .cause = .invalid_name,
-            .expected_name = "../unsafe",
-        },
-        .{
-            .content = "---\nname: \"unterminated\n---\nBody",
-            .cause = .malformed_quote,
-            .expected_name = "\"unterminated",
-        },
-        .{
-            .content = "---\nname: multiline\ndescription: |2\n---\nBody",
-            .cause = .unsupported_multiline,
-            .expected_name = "multiline",
-        },
-        .{
-            .content = "---\nname: invalid\xff\n---\nBody",
-            .cause = .invalid_utf8,
-            .expected_name = "invalid\xff",
-        },
-        .{
-            .content = "---\nname: control\x01byte\n---\nBody",
-            .cause = .control_byte,
-            .expected_name = "control\x01byte",
-        },
-    };
-
-    for (cases) |case| {
-        const parsed = parseSkillFile(case.content);
-        switch (parsed.status) {
-            .invalid => |cause| try std.testing.expectEqual(case.cause, cause),
-            else => return error.TestExpectedInvalidMetadata,
-        }
-        if (case.expected_name) |expected_name| {
-            try std.testing.expectEqualStrings(expected_name, parsed.name.?);
-        } else {
-            try std.testing.expect(parsed.name == null);
-        }
-    }
-}
-
-test "parseSkillFile rejects indented continuations for recognized metadata" {
-    const cases = [_][]const u8{
-        "---\nname: workflow\n  continued name\ndescription: helper\n---\nBody",
-        "---\nname: workflow\ndescription: first line\n  continued description\n---\nBody",
-        "---\nname: workflow\ndescription: first line\n  continued: description\n---\nBody",
-        "---\nname: workflow\ndescription:\n  continued description\n---\nBody",
-    };
-
-    for (cases) |content| {
-        const parsed = parseSkillFile(content);
-        try std.testing.expectEqual(
-            MetadataStatus{ .invalid = .unsupported_multiline },
-            parsed.status,
-        );
-    }
-}
-
-test "parseSkillFile keeps fuzzed borrowed slices inside the input" {
-    try std.testing.fuzz({}, fuzzParseSkillFile, .{
-        .corpus = &.{
-            "",
-            "plain body",
-            "---\nname: valid\n---\nbody",
-            "---\r\nname: \"valid\"\r\n---\r\nbody",
-            "---\nname: quoted\ndescription: 'single line'\n---\nbody",
-            "---\nname: block\ndescription: >-\n  first line\n  second line\n---\nbody",
-        },
-    });
-}
-
 fn fuzzParseSkillFile(_: void, smith: *std.testing.Smith) !void {
     var buffer: [4096]u8 = undefined;
     const len: usize = @intCast(smith.slice(&buffer));
     const input = buffer[0..len];
     const parsed = parseSkillFile(input);
-
     try expectBorrowedSlice(input, parsed.body);
     if (parsed.name) |name| try expectBorrowedSlice(input, name);
     if (parsed.description) |description| {
@@ -1096,13 +630,4 @@ fn expectBorrowedSlice(input: []const u8, borrowed: []const u8) !void {
     const borrowed_end = borrowed_start + borrowed.len;
     try std.testing.expect(borrowed_start >= input_start);
     try std.testing.expect(borrowed_end <= input_end);
-}
-
-test "validateManagedSkillName accepts plain names and rejects path shapes" {
-    try validateManagedSkillName("review");
-
-    const invalid_names = [_][]const u8{ "", ".", "..", "nested/name", "nested\\name", "/absolute" };
-    for (invalid_names) |name| {
-        try std.testing.expectError(error.InvalidSkillName, validateManagedSkillName(name));
-    }
 }

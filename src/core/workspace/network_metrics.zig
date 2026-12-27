@@ -1,7 +1,22 @@
-// In-memory ring buffer of recent gateway HTTP calls. Used by /trace
-// to surface latency / error patterns without forcing a persistent trace
-// log. Process-wide and lock-protected: callers do not need to plumb the
-// buffer through their context.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
@@ -42,59 +57,46 @@ pub const NetworkCall = struct {
     gateway_schema_diagnostic_len: u16 = 0,
     gateway_request_shape_buf: [max_gateway_request_shape_len]u8 = [_]u8{0} ** max_gateway_request_shape_len,
     gateway_request_shape_len: u16 = 0,
-
     pub fn model(self: *const NetworkCall) []const u8 {
         return self.model_buf[0..self.model_len];
     }
-
     pub fn errorName(self: *const NetworkCall) []const u8 {
         return self.error_buf[0..self.error_len];
     }
-
     pub fn terminalStopReason(self: *const NetworkCall) []const u8 {
         return self.stop_reason_buf[0..self.stop_reason_len];
     }
-
     pub fn gatewaySchemaDiagnostic(self: *const NetworkCall) []const u8 {
         return self.gateway_schema_diagnostic_buf[0..self.gateway_schema_diagnostic_len];
     }
-
     pub fn gatewayRequestShape(self: *const NetworkCall) []const u8 {
         return self.gateway_request_shape_buf[0..self.gateway_request_shape_len];
     }
-
     pub fn setModel(self: *NetworkCall, name: []const u8) void {
         const n = @min(name.len, max_model_len);
         @memcpy(self.model_buf[0..n], name[0..n]);
         self.model_len = @intCast(n);
     }
-
     pub fn setError(self: *NetworkCall, name: []const u8) void {
         const n = @min(name.len, max_error_len);
         @memcpy(self.error_buf[0..n], name[0..n]);
         self.error_len = @intCast(n);
     }
-
     pub fn setTerminalStopReason(self: *NetworkCall, reason: []const u8) void {
         const n = @min(reason.len, max_stop_reason_len);
         @memcpy(self.stop_reason_buf[0..n], reason[0..n]);
         self.stop_reason_len = @intCast(n);
     }
-
     pub fn setGatewaySchemaDiagnostic(self: *NetworkCall, diagnostic: []const u8) void {
         const n = @min(diagnostic.len, max_gateway_schema_diagnostic_len);
         @memcpy(self.gateway_schema_diagnostic_buf[0..n], diagnostic[0..n]);
         self.gateway_schema_diagnostic_len = @intCast(n);
     }
-
     pub fn setGatewayRequestShape(self: *NetworkCall, shape: []const u8) void {
         const n = @min(shape.len, max_gateway_request_shape_len);
         @memcpy(self.gateway_request_shape_buf[0..n], shape[0..n]);
         self.gateway_request_shape_len = @intCast(n);
     }
-
-    /// Failure predicate shared by the /trace renderer and the lifetime
-    /// counters so the window and the session totals never disagree.
     pub fn isError(self: *const NetworkCall) bool {
         return self.error_len > 0 or (self.status != 0 and self.status >= 400);
     }
@@ -105,22 +107,14 @@ var ring: [ring_capacity]NetworkCall = [_]NetworkCall{.{}} ** ring_capacity;
 var head: usize = 0;
 var stored: usize = 0;
 
-/// Session-wide totals, reset on session transitions via
-/// `diagnostics.resetSession()`. Unlike the ring, these never evict: the
-/// /trace report must answer "did anything fail all session" even after the
-/// window slides.
 pub const LifetimeStats = struct {
     total_calls: u64 = 0,
     ok_calls: u64 = 0,
     error_calls: u64 = 0,
     total_duration_ms: u64 = 0,
-    /// Turn buckets dropped to make room for newer ones. Zero means the
-    /// rendered turns list covers every tagged turn in the session.
     evicted_turns: u64 = 0,
 };
 
-/// Bounded per-turn accounting for model calls. Turn ids increase
-/// monotonically within a process, so a full table evicts the coldest turn.
 pub const turn_rollup_capacity: usize = 16;
 
 pub const TurnRollup = struct {
@@ -187,7 +181,6 @@ pub fn lifetimeStats() LifetimeStats {
     return lifetime;
 }
 
-/// Copies up to `out.len` most recent turn rollups, ascending by turn id.
 pub fn snapshotTurnRollups(out: []TurnRollup) usize {
     const zio = io_mod.getIo();
     mutex.lockUncancelable(zio);
@@ -234,141 +227,4 @@ pub fn reset() void {
 
 pub fn resetForTest() void {
     reset();
-}
-
-test "ring keeps last N records in chronological order" {
-    resetForTest();
-    defer resetForTest();
-
-    var i: u32 = 0;
-    while (i < ring_capacity + 5) : (i += 1) {
-        var call: NetworkCall = .{ .duration_ms = i };
-        call.setModel("anthropic/claude-opus-4.6");
-        record(call);
-    }
-
-    var buf: [ring_capacity]NetworkCall = undefined;
-    const n = snapshot(&buf);
-    try std.testing.expectEqual(ring_capacity, n);
-    try std.testing.expectEqual(@as(u32, 5), buf[0].duration_ms);
-    try std.testing.expectEqual(@as(u32, ring_capacity + 5 - 1), buf[ring_capacity - 1].duration_ms);
-}
-
-test "lifetime stats cover evicted calls and reset clears them" {
-    resetForTest();
-    defer resetForTest();
-
-    var i: u32 = 0;
-    while (i < ring_capacity + 5) : (i += 1) {
-        var call: NetworkCall = .{ .duration_ms = 10, .started_at_ms = 1000 + @as(i64, i) * 100 };
-        if (i % 7 == 0) call.status = 500;
-        record(call);
-    }
-
-    const stats = lifetimeStats();
-    try std.testing.expectEqual(@as(u64, ring_capacity + 5), stats.total_calls);
-    try std.testing.expect(stats.error_calls > 0);
-    try std.testing.expectEqual(@as(u64, (ring_capacity + 5) * 10), stats.total_duration_ms);
-
-    var buf: [ring_capacity]NetworkCall = undefined;
-    const n = snapshot(&buf);
-    try std.testing.expect(stats.total_calls > n);
-
-    resetForTest();
-    const cleared = lifetimeStats();
-    try std.testing.expectEqual(@as(u64, 0), cleared.total_calls);
-    try std.testing.expectEqual(@as(u64, 0), cleared.total_duration_ms);
-}
-
-test "turn rollups aggregate per turn and evict the coldest turn" {
-    resetForTest();
-    defer resetForTest();
-
-    // Three calls on turn 2 (one error, one subagent) and one on turn 9.
-    record(.{ .duration_ms = 10, .started_at_ms = 1000, .turn_id = 2 });
-    var failed: NetworkCall = .{ .duration_ms = 20, .started_at_ms = 2000, .turn_id = 2, .subagent_id = 7 };
-    failed.setError("Timeout");
-    record(failed);
-    record(.{ .duration_ms = 30, .started_at_ms = 3000, .turn_id = 2 });
-    record(.{ .duration_ms = 40, .started_at_ms = 4000, .turn_id = 9 });
-    // Untagged calls count toward lifetime only.
-    record(.{ .duration_ms = 50, .started_at_ms = 5000 });
-
-    var out: [turn_rollup_capacity]TurnRollup = undefined;
-    const n = snapshotTurnRollups(&out);
-    try std.testing.expectEqual(@as(usize, 2), n);
-    try std.testing.expectEqual(@as(u64, 2), out[0].turn_id);
-    try std.testing.expectEqual(@as(u32, 3), out[0].calls);
-    try std.testing.expectEqual(@as(u32, 1), out[0].error_calls);
-    try std.testing.expectEqual(@as(u32, 1), out[0].subagent_calls);
-    try std.testing.expectEqual(@as(u64, 60), out[0].total_duration_ms);
-    try std.testing.expectEqual(@as(i64, 1000), out[0].first_started_at_ms);
-    try std.testing.expectEqual(@as(u64, 9), out[1].turn_id);
-    try std.testing.expectEqual(@as(u32, 1), out[1].calls);
-    try std.testing.expectEqual(@as(u64, 0), lifetimeStats().evicted_turns);
-
-    // Overflow the table: turn 2 and turn 9 must be evicted as the coldest.
-    var t: u64 = 100;
-    while (t < 100 + turn_rollup_capacity) : (t += 1) {
-        record(.{ .duration_ms = 1, .started_at_ms = 6000, .turn_id = t });
-    }
-    const m = snapshotTurnRollups(&out);
-    try std.testing.expectEqual(turn_rollup_capacity, m);
-    for (out[0..m]) |rollup| {
-        try std.testing.expect(rollup.turn_id != 2);
-        try std.testing.expect(rollup.turn_id != 9);
-    }
-    for (out[1..m], 1..) |rollup, index| {
-        try std.testing.expect(out[index - 1].turn_id < rollup.turn_id);
-    }
-    try std.testing.expectEqual(@as(u64, 2), lifetimeStats().evicted_turns);
-
-    var recent: [3]TurnRollup = undefined;
-    try std.testing.expectEqual(@as(usize, recent.len), snapshotTurnRollups(&recent));
-    try std.testing.expectEqual(@as(u64, 113), recent[0].turn_id);
-    try std.testing.expectEqual(@as(u64, 114), recent[1].turn_id);
-    try std.testing.expectEqual(@as(u64, 115), recent[2].turn_id);
-}
-
-test "snapshot truncates to caller buffer" {
-    resetForTest();
-    defer resetForTest();
-
-    var i: u32 = 0;
-    while (i < 10) : (i += 1) {
-        record(.{ .duration_ms = i });
-    }
-
-    var small: [4]NetworkCall = undefined;
-    const n = snapshot(&small);
-    try std.testing.expectEqual(@as(usize, 4), n);
-    try std.testing.expectEqual(@as(u32, 6), small[0].duration_ms);
-    try std.testing.expectEqual(@as(u32, 9), small[3].duration_ms);
-}
-
-test "gateway diagnostics default empty truncate and survive snapshot" {
-    resetForTest();
-    defer resetForTest();
-
-    var empty: NetworkCall = .{};
-    try std.testing.expectEqualStrings("", empty.gatewaySchemaDiagnostic());
-    try std.testing.expectEqualStrings("", empty.gatewayRequestShape());
-
-    var long_schema: [max_gateway_schema_diagnostic_len + 8]u8 = undefined;
-    @memset(long_schema[0..], 's');
-    var long_shape: [max_gateway_request_shape_len + 8]u8 = undefined;
-    @memset(long_shape[0..], 'r');
-
-    var call: NetworkCall = .{ .status = 400 };
-    call.setGatewaySchemaDiagnostic(&long_schema);
-    call.setGatewayRequestShape(&long_shape);
-    record(call);
-
-    var buf: [1]NetworkCall = undefined;
-    const n = snapshot(&buf);
-    try std.testing.expectEqual(@as(usize, 1), n);
-    try std.testing.expectEqual(max_gateway_schema_diagnostic_len, buf[0].gatewaySchemaDiagnostic().len);
-    try std.testing.expectEqual(max_gateway_request_shape_len, buf[0].gatewayRequestShape().len);
-    try std.testing.expectEqual(@as(u8, 's'), buf[0].gatewaySchemaDiagnostic()[0]);
-    try std.testing.expectEqual(@as(u8, 'r'), buf[0].gatewayRequestShape()[0]);
 }

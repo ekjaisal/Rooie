@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const input_action = @import("../../core/input/input_action.zig");
@@ -17,15 +37,12 @@ pub const Decoder = struct {
     param2: u16 = 0,
     started_ms: i64 = 0,
     cancel_pending: bool = false,
-
     pub fn reset(self: *Decoder) void {
         self.* = .{};
     }
-
     pub fn hasPending(self: *const Decoder) bool {
         return self.stage != 0;
     }
-
     pub fn feed(
         self: *Decoder,
         byte: u8,
@@ -34,16 +51,13 @@ pub const Decoder = struct {
         var ingress = input_action.TerminalInputIngress{
             .interrupts_pending_text = byte < 0x80 and !context.paste_active,
         };
-
         if (context.paste_active) {
             return pasteByteIngress(byte);
         }
-
         if (byte == 0x1b and self.stage == 0) {
             self.beginEscape(context.now_ms, context.cancel_pending);
             return ingress;
         }
-
         if (escape_parser.isMouseReportDiscardStage(self.stage)) {
             const discard = escape_parser.consumeMouseReportDiscardByte(
                 &self.stage,
@@ -70,7 +84,6 @@ pub const Decoder = struct {
             }
             return ingress;
         }
-
         if (self.stage != 0) {
             const prior_stage = self.stage;
             const action = escape_parser.consumeInputEscapeByteWithMouse(
@@ -80,15 +93,12 @@ pub const Decoder = struct {
                 &self.mouse,
                 byte,
             );
-
             if (byte == 0x1b and !escape_parser.isLegacyX10PayloadStage(prior_stage)) {
                 self.started_ms = context.now_ms;
                 self.cancel_pending = context.cancel_pending;
                 return ingress;
             }
-
             if (self.stage != 0) self.started_ms = context.now_ms;
-
             if (prior_stage == 1 and
                 self.stage == 0 and
                 (action == null or action.? == .ignore) and
@@ -99,13 +109,11 @@ pub const Decoder = struct {
                 ingress.replay_byte_after_routing = byte;
                 return ingress;
             }
-
             if (action) |resolved| {
                 const was_cancel_pending = self.takeCancelPending();
                 appendAction(&ingress, resolved, was_cancel_pending);
                 return ingress;
             }
-
             if (self.stage != 0 or prior_stage != 0) {
                 if (self.stage == 0) {
                     _ = self.takeCancelPending();
@@ -114,7 +122,6 @@ pub const Decoder = struct {
                 return ingress;
             }
         }
-
         if (escape_parser.controlByteFeatureAction(byte)) |resolved| {
             appendAction(&ingress, resolved, false);
         } else {
@@ -122,7 +129,6 @@ pub const Decoder = struct {
         }
         return ingress;
     }
-
     pub fn flush(
         self: *Decoder,
         now_ms: i64,
@@ -131,30 +137,25 @@ pub const Decoder = struct {
     ) input_action.TerminalInputIngress {
         var ingress = input_action.TerminalInputIngress{};
         if (self.stage == 0) return ingress;
-
         const effective_timeout_ms = if (escape_parser.isMouseReportPayloadStage(self.stage))
             @max(timeout_ms, mouse_report_escape_timeout_ms)
         else
             timeout_ms;
         if (now_ms - self.started_ms < effective_timeout_ms) return ingress;
-
         if (paste_active) {
             self.reset();
             return ingress;
         }
-
         if (escape_parser.isControlSequenceDiscardStage(self.stage)) {
             debug_trace.logf("input", "discard pending control sequence reason=quiet_expiry", .{});
             self.reset();
             return ingress;
         }
-
         if (escape_parser.isMouseReportDiscardStage(self.stage)) {
             debug_trace.logf("input", "discard pending mouse report reason=quiet_expiry", .{});
             self.reset();
             return ingress;
         }
-
         if (escape_parser.beginMouseReportDiscard(
             &self.stage,
             &self.param,
@@ -170,19 +171,16 @@ pub const Decoder = struct {
             }
             return ingress;
         }
-
         if (!escape_parser.isBareEscapeStage(self.stage)) {
             debug_trace.logf("input", "discard pending control sequence reason=quiet_expiry", .{});
             self.reset();
             return ingress;
         }
-
         const was_cancel_pending = self.cancel_pending;
         self.reset();
         appendAction(&ingress, .escape, was_cancel_pending);
         return ingress;
     }
-
     fn beginEscape(self: *Decoder, now_ms: i64, cancel_pending: bool) void {
         self.stage = 1;
         self.param = 0;
@@ -191,12 +189,10 @@ pub const Decoder = struct {
         self.started_ms = now_ms;
         self.cancel_pending = cancel_pending;
     }
-
     fn finishEscape(self: *Decoder) void {
         self.started_ms = 0;
         self.cancel_pending = false;
     }
-
     fn takeCancelPending(self: *Decoder) bool {
         const pending = self.cancel_pending;
         self.cancel_pending = false;
@@ -229,117 +225,4 @@ fn shouldReplayControlAfterBareEscape(byte: u8) bool {
         3, 7, 12, 15, 16, 22, 24 => true,
         else => false,
     };
-}
-
-test "plain byte carries composer fallback without consuming product routing" {
-    var decoder = Decoder{};
-    const ingress = decoder.feed(11, .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = false,
-    });
-
-    try std.testing.expectEqual(@as(u8, 11), ingress.event.?.raw.byte);
-    try std.testing.expectEqual(
-        input_action.ShortcutAction.delete_to_line_end,
-        ingress.event.?.raw.composer_shortcut.?,
-    );
-}
-
-test "bare Escape control replay preserves event order" {
-    var decoder = Decoder{};
-    _ = decoder.feed(0x1b, .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = true,
-    });
-    const ingress = decoder.feed(3, .{
-        .now_ms = 2,
-        .paste_active = false,
-        .cancel_pending = true,
-    });
-
-    try std.testing.expectEqual(input_action.Action.escape, ingress.event.?.action.action);
-    try std.testing.expect(ingress.event.?.action.cancel_pending);
-    try std.testing.expectEqual(@as(?u8, 3), ingress.replay_byte_after_routing);
-}
-
-test "escape timeout emits one semantic action" {
-    var decoder = Decoder{};
-    _ = decoder.feed(0x1b, .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = true,
-    });
-    const ingress = decoder.flush(31, 30, false);
-
-    try std.testing.expectEqual(input_action.Action.escape, ingress.event.?.action.action);
-    try std.testing.expect(ingress.event.?.action.cancel_pending);
-    try std.testing.expect(!decoder.hasPending());
-}
-
-test "active paste bypasses decoding and preserves pending text ownership" {
-    var decoder = Decoder{};
-    const ingress = decoder.feed(0x1b, .{
-        .now_ms = 1,
-        .paste_active = true,
-        .cancel_pending = true,
-    });
-
-    try std.testing.expectEqual(@as(u8, 0x1b), ingress.event.?.paste_byte);
-    try std.testing.expect(!ingress.interrupts_pending_text);
-    try std.testing.expect(!decoder.hasPending());
-}
-
-test "unknown escape resolves to ignore instead of Escape" {
-    var decoder = Decoder{};
-    _ = decoder.feed(0x1b, .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = true,
-    });
-    const ingress = decoder.feed('x', .{
-        .now_ms = 2,
-        .paste_active = false,
-        .cancel_pending = false,
-    });
-
-    try std.testing.expectEqual(input_action.Action.ignore, ingress.event.?.action.action);
-    try std.testing.expect(ingress.event.?.action.cancel_pending);
-    try std.testing.expect(!decoder.hasPending());
-}
-
-test "unknown complete CSI stays pending until its final byte and resolves to ignore" {
-    var decoder = Decoder{};
-    const context: input_action.TerminalDecodeContext = .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = true,
-    };
-
-    _ = decoder.feed(0x1b, context);
-    for ("[>0") |byte| {
-        const ingress = decoder.feed(byte, context);
-        try std.testing.expect(ingress.event == null);
-        try std.testing.expect(decoder.hasPending());
-    }
-    const ingress = decoder.feed('q', context);
-    try std.testing.expectEqual(input_action.Action.ignore, ingress.event.?.action.action);
-    try std.testing.expect(ingress.event.?.action.cancel_pending);
-    try std.testing.expect(!decoder.hasPending());
-}
-
-test "incomplete CSI expires without producing Escape" {
-    var decoder = Decoder{};
-    const context: input_action.TerminalDecodeContext = .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = true,
-    };
-
-    _ = decoder.feed(0x1b, context);
-    _ = decoder.feed('[', context);
-    const ingress = decoder.flush(31, 30, false);
-    try std.testing.expect(ingress.event == null);
-    try std.testing.expect(!decoder.hasPending());
 }

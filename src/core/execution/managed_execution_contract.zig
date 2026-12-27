@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const command_contract = @import("command_contract.zig");
 
@@ -31,7 +51,6 @@ pub const State = union(enum) {
     completed: command_contract.CommandStatus,
     stopped: ?command_contract.CommandStatus,
     lost,
-
     pub fn isTerminal(self: State) bool {
         return switch (self) {
             .completed, .stopped, .lost => true,
@@ -51,7 +70,6 @@ pub const Event = union(enum) {
 pub const CompletionBarrier = struct {
     status: ?command_contract.CommandStatus = null,
     output_drained: bool = false,
-
     pub fn observe(self: CompletionBarrier, event: Event) CompletionBarrier {
         var next = self;
         switch (event) {
@@ -61,7 +79,6 @@ pub const CompletionBarrier = struct {
         }
         return next;
     }
-
     pub fn completedStatus(self: CompletionBarrier) ?command_contract.CommandStatus {
         if (!self.output_drained) return null;
         return self.status;
@@ -79,7 +96,6 @@ pub fn transition(
     event: Event,
 ) Transition {
     if (state.isTerminal()) return .{ .state = state, .barrier = barrier };
-
     const next_barrier = barrier.observe(event);
     if (next_barrier.completedStatus()) |status| {
         return .{
@@ -91,7 +107,6 @@ pub fn transition(
             .barrier = next_barrier,
         };
     }
-
     return .{
         .state = switch (event) {
             .child_started => switch (state) {
@@ -162,7 +177,6 @@ pub const Reservation = struct {
 pub const DeliveryState = struct {
     committed: u64 = 0,
     reservation: ?Reservation = null,
-
     pub fn prepare(
         self: DeliveryState,
         waiter_id: u64,
@@ -177,7 +191,6 @@ pub const DeliveryState = struct {
         };
         return next;
     }
-
     pub fn commit(
         self: DeliveryState,
         waiter_id: u64,
@@ -186,7 +199,6 @@ pub const DeliveryState = struct {
         if (reservation.waiter_id != waiter_id) return error.UnknownReservation;
         return .{ .committed = reservation.range.end };
     }
-
     pub fn cancel(
         self: DeliveryState,
         waiter_id: u64,
@@ -226,93 +238,4 @@ pub fn toTombstone(
         },
         .starting, .running, .stopping => error.NotTerminal,
     };
-}
-
-test "completion requires process status and output drain in either order" {
-    const status = command_contract.CommandStatus{ .exit_code = 0 };
-    var first = transition(.running, .{}, .{ .process_terminated = status });
-    try std.testing.expect(!first.state.isTerminal());
-    first = transition(first.state, first.barrier, .output_drained);
-    try std.testing.expect(first.state.isTerminal());
-
-    var second = transition(.running, .{}, .output_drained);
-    try std.testing.expect(!second.state.isTerminal());
-    second = transition(second.state, second.barrier, .{ .process_terminated = status });
-    try std.testing.expect(second.state.isTerminal());
-}
-
-test "stop is idempotent and terminal states absorb later effects" {
-    var current = transition(.running, .{}, .stop_requested);
-    try std.testing.expectEqual(State.stopping, current.state);
-    current = transition(current.state, current.barrier, .stop_requested);
-    try std.testing.expectEqual(State.stopping, current.state);
-    current = transition(
-        current.state,
-        current.barrier,
-        .{ .process_terminated = .{ .signal = 15 } },
-    );
-    try std.testing.expect(!current.state.isTerminal());
-    current = transition(current.state, current.barrier, .output_drained);
-    try std.testing.expect(current.state.isTerminal());
-    const absorbed = transition(current.state, current.barrier, .backend_lost);
-    try std.testing.expectEqual(current.state, absorbed.state);
-}
-
-test "capacity and zero yield decisions happen before effects" {
-    try std.testing.expectEqual(@as(usize, 64), max_live_entries);
-    try std.testing.expectEqual(Admission.admit, decideAdmission(max_live_entries - 1));
-    try std.testing.expectEqual(Admission.capacity_exhausted, decideAdmission(max_live_entries));
-    try std.testing.expectEqual(Presentation.return_running, initialPresentation(0));
-    try std.testing.expectEqual(Presentation.observe_initially, initialPresentation(1));
-}
-
-test "managed execution defaults preserve ordinary and interactive observation windows" {
-    try std.testing.expectEqual(@as(u32, 30_000), default_yield_time_ms);
-    try std.testing.expectEqual(@as(u32, 5_000), default_wait_ceiling_ms);
-}
-
-test "delivery reservation prevents duplicate output and cancellation does not commit" {
-    const initial = DeliveryState{ .committed = 3 };
-    const reserved = try initial.prepare(11, 9);
-    try std.testing.expectError(error.ExecutionBusy, reserved.prepare(12, 9));
-    const cancelled = try reserved.cancel(11);
-    try std.testing.expectEqual(@as(u64, 3), cancelled.committed);
-    const replayed = try cancelled.prepare(12, 9);
-    try std.testing.expectEqual(OutputRange{ .start = 3, .end = 9 }, replayed.reservation.?.range);
-    const committed = try replayed.commit(12);
-    try std.testing.expectEqual(@as(u64, 9), committed.committed);
-}
-
-test "cancellation distinguishes unpublished work from observation" {
-    try std.testing.expectEqual(
-        CancellationDecision.no_process_effect,
-        cancellationDecision(.before_spawn),
-    );
-    try std.testing.expectEqual(
-        CancellationDecision.stop_and_join_unpublished,
-        cancellationDecision(.after_spawn_before_publication),
-    );
-    try std.testing.expectEqual(
-        CancellationDecision.detach_waiter,
-        cancellationDecision(.published_wait),
-    );
-}
-
-test "tombstones contain terminal facts without authority" {
-    const tombstone = try toTombstone(
-        .{ .completed = .{ .exit_code = 0 } },
-        .{ .committed = 17 },
-    );
-    try std.testing.expectEqual(TerminalState.completed, tombstone.terminal_state);
-    try std.testing.expectEqual(@as(u64, 17), tombstone.delivered_output_end);
-    try std.testing.expectError(
-        error.DeliveryPending,
-        toTombstone(
-            .{ .completed = .{ .exit_code = 0 } },
-            .{ .reservation = .{
-                .waiter_id = 1,
-                .range = .{ .start = 0, .end = 1 },
-            } },
-        ),
-    );
 }

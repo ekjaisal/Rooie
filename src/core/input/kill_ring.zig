@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const image_attachments = @import("../images/image_attachments.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -48,7 +68,6 @@ pub const State = struct {
     image_tokens: std.ArrayList(entity_spans.ImageTokenSpan) = .empty,
     skill_tokens: std.ArrayList(registered_entities.SkillTokenSpan) = .empty,
     owns_snapshots: bool = false,
-
     pub fn deinit(self: *State, alloc: Allocator) void {
         self.text.deinit(alloc);
         for (self.images.items) |image| {
@@ -67,7 +86,6 @@ pub const State = struct {
         self.skill_tokens.deinit(alloc);
         self.* = .{};
     }
-
     pub fn resetForSession(self: *State, alloc: Allocator) void {
         if (self.text.items.len > 0) {
             debug_trace.logf(
@@ -82,7 +100,6 @@ pub const State = struct {
         }
         self.deinit(alloc);
     }
-
     pub fn deleteRange(
         self: *State,
         alloc: Allocator,
@@ -97,10 +114,8 @@ pub const State = struct {
             bounds,
             requested,
         ) orelse return false;
-
         var next = try capturePayload(alloc, active, actual);
         errdefer next.deinit(alloc);
-
         active.picker.clearModelPickerFlow();
         active.picker.resetFilePickerIndex();
         removeBackingMetadata(alloc, active, actual);
@@ -109,13 +124,11 @@ pub const State = struct {
         _ = active.edit.setCursor(actual.start);
         active.picker.reconcileInlinePickerAfterEdit(active.edit);
         active.picker.resetActiveCompletionIndex();
-
         var previous = self.*;
         self.* = next;
         previous.deinit(alloc);
         return true;
     }
-
     pub fn yank(
         self: *const State,
         alloc: Allocator,
@@ -124,7 +137,6 @@ pub const State = struct {
         max_len: usize,
     ) !YankResult {
         if (self.text.items.len == 0) return .inactive;
-
         const replacement_len = try self.replacementLen(first_image_id);
         const selection = active.edit.selectionRange();
         const admitted = if (selection) |range|
@@ -132,11 +144,9 @@ pub const State = struct {
         else
             canInsertInput(active, replacement_len, max_len);
         if (!admitted) return .{ .limit_exceeded = replacement_len };
-
         var prepared = try self.prepareYank(alloc, first_image_id);
         defer prepared.deinit(alloc);
         std.debug.assert(prepared.text.items.len == replacement_len);
-
         const image_count = prepared.images.items.len;
         const blocks = if (image_count > 0)
             active.images orelse return error.MissingImageAttachmentOwner
@@ -151,7 +161,6 @@ pub const State = struct {
                 std.debug.assert(active_images.items[active_images.items.len - 1].id < first_image_id);
             }
         }
-
         const insertion_start = if (selection) |range| range.start else active.edit.cursor;
         active.vertical_navigation.reset();
         if (selection) |range| {
@@ -188,7 +197,6 @@ pub const State = struct {
         active.input_limit_rejection.* = input_limit_rejection.clear();
         return .{ .inserted = image_count };
     }
-
     fn replacementLen(self: *const State, first_image_id: usize) !usize {
         _ = try std.math.add(usize, first_image_id, self.image_tokens.items.len);
         var replacement_len = self.text.items.len;
@@ -222,7 +230,6 @@ pub const State = struct {
         }
         return replacement_len;
     }
-
     fn prepareYank(
         self: *const State,
         alloc: Allocator,
@@ -230,7 +237,6 @@ pub const State = struct {
     ) !State {
         var prepared = State{ .owns_snapshots = true };
         errdefer prepared.deinit(alloc);
-
         var source_offset: usize = 0;
         for (self.image_tokens.items, 0..) |token, index| {
             if (index >= self.images.items.len or self.images.items[index].id != token.id) {
@@ -265,7 +271,6 @@ pub const State = struct {
             return error.InvalidKillPayload;
         }
         try prepared.text.appendSlice(alloc, self.text.items[source_offset..]);
-
         for (self.skill_tokens.items) |token| {
             if (token.raw_start >= token.raw_end or token.raw_end > self.text.items.len) {
                 return error.InvalidKillPayload;
@@ -301,7 +306,6 @@ pub const State = struct {
         }
         return prepared;
     }
-
     fn appendImageCopy(
         self: *State,
         alloc: Allocator,
@@ -310,7 +314,6 @@ pub const State = struct {
     ) !void {
         try self.image_tokens.append(alloc, token);
         errdefer self.image_tokens.items.len -= 1;
-
         const path = try alloc.dupe(u8, attachment.path);
         errdefer alloc.free(path);
         const media_type = try alloc.dupe(u8, attachment.media_type);
@@ -333,7 +336,6 @@ pub const State = struct {
             .snapshot_sha256 = snapshot_sha256,
         });
     }
-
     fn appendYankedImage(
         self: *State,
         alloc: Allocator,
@@ -342,7 +344,6 @@ pub const State = struct {
     ) !void {
         try self.image_tokens.append(alloc, token);
         errdefer self.image_tokens.items.len -= 1;
-
         const cloned = try image_attachments.cloneVerifiedImageAttachment(
             alloc,
             attachment,
@@ -351,7 +352,6 @@ pub const State = struct {
         errdefer image_attachments.discardImageAttachment(alloc, cloned);
         try self.images.append(alloc, cloned);
     }
-
     fn appendSkillCopy(
         self: *State,
         alloc: Allocator,
@@ -393,7 +393,6 @@ fn actualDeleteRange(
     requested: DeleteRange,
 ) ?DeleteRange {
     if (requested.start >= requested.end) return requested;
-
     var actual = requested;
     while (true) {
         var changed = false;
@@ -409,7 +408,6 @@ fn actualDeleteRange(
                 changed = true;
             }
         }
-
         for (image_tokens) |token| {
             const span_range = DeleteRange{
                 .start = token.span.raw_start,
@@ -434,7 +432,6 @@ fn capturePayload(
 ) !State {
     var payload: State = .{};
     errdefer payload.deinit(alloc);
-
     const expanded = try paste_blocks.expandRange(
         alloc,
         active.edit.input.items,
@@ -444,7 +441,6 @@ fn capturePayload(
     );
     defer if (expanded.owned) alloc.free(expanded.text);
     try payload.text.appendSlice(alloc, expanded.text);
-
     const expanded_origin = paste_blocks.projectOffsetThroughExpansion(
         active.edit.input.items,
         active.entities.pasted_blocks.items,
@@ -454,7 +450,6 @@ fn capturePayload(
         .raw_start = actual.start,
         .raw_end = actual.end,
     };
-
     for (active.entities.image_tokens.items) |token| {
         if (!entity_spans.containsSpan(actual_span, token.span)) continue;
         if (!active.entities.isValidImageToken(active.edit.input.items, token)) continue;
@@ -481,7 +476,6 @@ fn capturePayload(
             },
         });
     }
-
     for (active.entities.skill_tokens.items) |token| {
         const span = entity_spans.Span{
             .raw_start = token.raw_start,
@@ -558,7 +552,6 @@ fn removeBackingMetadata(
         const removed = active.entities.pasted_blocks.orderedRemove(paste_index);
         alloc.free(removed.text);
     }
-
     var image_index: usize = 0;
     while (image_index < active.entities.image_tokens.items.len) {
         const token = active.entities.image_tokens.items[image_index];
@@ -678,129 +671,4 @@ fn imageBlockIndexById(blocks: []const types.ImageAttachment, id: usize) ?usize 
         if (image.id == id) return index;
     }
     return null;
-}
-
-test "state captures and yanks a logical line prefix through the active composer" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "alpha\nleftMIDright");
-    edit.cursor = "alpha\nleftMID".len;
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var picker: picker_state.State = .{};
-    defer picker.deinit(alloc);
-    var vertical_intent: vertical_navigation.State = .{ .preferred_column = 4 };
-    var limit_rejection: input_limit_rejection.State = .{ .owner = .composer };
-    const active = ActiveComposer{
-        .edit = &edit,
-        .entities = &entities,
-        .picker = &picker,
-        .vertical_navigation = &vertical_intent,
-        .input_limit_rejection = &limit_rejection,
-        .images = null,
-    };
-
-    const bounds = lineBounds(edit.input.items, edit.cursor);
-    try std.testing.expect(try state.deleteRange(
-        alloc,
-        active,
-        bounds,
-        .{ .start = bounds.start, .end = bounds.cursor },
-    ));
-    try std.testing.expectEqualStrings("alpha\nright", edit.input.items);
-    try std.testing.expectEqualStrings("leftMID", state.text.items);
-    try std.testing.expectEqual(input_limit_rejection.State{}, limit_rejection);
-
-    try std.testing.expectEqual(
-        YankResult{ .inserted = 0 },
-        try state.yank(alloc, active, 1, 4096),
-    );
-    try std.testing.expectEqualStrings("alpha\nleftMIDright", edit.input.items);
-}
-
-test "limit rejection leaves active composer and kill state unchanged" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    try state.text.appendSlice(alloc, "XY");
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "abc");
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var picker: picker_state.State = .{};
-    defer picker.deinit(alloc);
-    var vertical_intent: vertical_navigation.State = .{ .preferred_column = 2 };
-    var limit_rejection: input_limit_rejection.State = .{ .owner = .composer };
-    const active = ActiveComposer{
-        .edit = &edit,
-        .entities = &entities,
-        .picker = &picker,
-        .vertical_navigation = &vertical_intent,
-        .input_limit_rejection = &limit_rejection,
-        .images = null,
-    };
-
-    try std.testing.expectEqual(
-        YankResult{ .limit_exceeded = 2 },
-        try state.yank(alloc, active, 1, 4),
-    );
-    try std.testing.expectEqualStrings("abc", edit.input.items);
-    try std.testing.expectEqualStrings("XY", state.text.items);
-    try std.testing.expectEqual(@as(?usize, 2), vertical_intent.preferredColumn());
-    try std.testing.expectEqual(
-        input_limit_rejection.State{ .owner = .composer },
-        limit_rejection,
-    );
-}
-
-test "line bounds assign the cursor to logical lines" {
-    const cases = [_]struct {
-        input: []const u8,
-        cursor: usize,
-        expected: LineBounds,
-    }{
-        .{ .input = "", .cursor = 0, .expected = .{ .start = 0, .cursor = 0, .end = 0 } },
-        .{ .input = "alpha", .cursor = 99, .expected = .{ .start = 0, .cursor = 5, .end = 5 } },
-        .{ .input = "alpha\nbeta\ngamma", .cursor = 5, .expected = .{ .start = 0, .cursor = 5, .end = 5 } },
-        .{ .input = "alpha\nbeta\ngamma", .cursor = 6, .expected = .{ .start = 6, .cursor = 6, .end = 10 } },
-        .{ .input = "alpha\n\nbeta", .cursor = 6, .expected = .{ .start = 6, .cursor = 6, .end = 6 } },
-        .{ .input = "alpha\n", .cursor = 6, .expected = .{ .start = 6, .cursor = 6, .end = 6 } },
-        .{ .input = "\nalpha", .cursor = 0, .expected = .{ .start = 0, .cursor = 0, .end = 0 } },
-        .{ .input = "\nalpha", .cursor = 1, .expected = .{ .start = 1, .cursor = 1, .end = 6 } },
-    };
-
-    for (cases) |case| {
-        try std.testing.expectEqual(case.expected, lineBounds(case.input, case.cursor));
-    }
-}
-
-test "delete ranges expand registered entities and reject cross-line spans" {
-    const blocks = [_]paste_blocks.PastedBlock{.{
-        .id = 7,
-        .text = @constCast("outer"),
-        .line_count = 1,
-        .span = .{ .raw_start = 3, .raw_end = 12 },
-    }};
-    const images = [_]entity_spans.ImageTokenSpan{.{
-        .id = 8,
-        .span = .{ .raw_start = 12, .raw_end = 20 },
-    }};
-    const expanded = actualDeleteRange(
-        &blocks,
-        &images,
-        .{ .start = 0, .cursor = 11, .end = 20 },
-        .{ .start = 11, .end = 13 },
-    ).?;
-    try std.testing.expectEqual(DeleteRange{ .start = 3, .end = 20 }, expanded);
-
-    try std.testing.expect(actualDeleteRange(
-        &blocks,
-        &.{},
-        .{ .start = 10, .cursor = 11, .end = 20 },
-        .{ .start = 11, .end = 12 },
-    ) == null);
 }

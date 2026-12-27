@@ -1,16 +1,32 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const tu = @import("text_util.zig");
 
 pub const CodeFence = struct {
     marker: u8,
-    /// Number of marker characters in the run; a closing fence needs at least this many.
     run: usize,
-    /// Leading spaces before the fence, stripped from the block's code lines.
     indent: usize,
 };
 
-/// Parses an opening or closing fence of three or more backticks or tildes,
-/// allowing any leading spaces so fences inside list items are recognized.
 pub fn parseCodeFence(line: []const u8) ?CodeFence {
     var i: usize = 0;
     while (i < line.len and (line[i] == ' ' or line[i] == '\t')) : (i += 1) {}
@@ -29,8 +45,6 @@ pub fn codeFenceMarker(line: []const u8) ?u8 {
     return fence.marker;
 }
 
-/// True when `line` closes a block opened by `open`: same marker, a run at
-/// least as long, and nothing but whitespace after it.
 pub fn closesCodeFence(line: []const u8, open: CodeFence) bool {
     const fence = parseCodeFence(line) orelse return false;
     if (fence.marker != open.marker or fence.run < open.run) return false;
@@ -48,8 +62,6 @@ pub fn codeFenceLanguage(line: []const u8) []const u8 {
     return info[0..end];
 }
 
-/// Strips up to `indent` leading spaces or tabs so code inside an indented
-/// list item renders flush with the fence.
 pub fn stripFenceIndent(line: []const u8, indent: usize) []const u8 {
     var i: usize = 0;
     while (i < line.len and i < indent and (line[i] == ' ' or line[i] == '\t')) : (i += 1) {}
@@ -70,8 +82,6 @@ const ParsedHeader = struct {
     content: []const u8,
 };
 
-/// ATX heading: up to three leading spaces, one to six `#`, a space, then
-/// content with any closing `#` run removed.
 pub fn parseHeader(line: []const u8) ?ParsedHeader {
     var start: usize = 0;
     while (start < 3 and start < line.len and line[start] == ' ') : (start += 1) {}
@@ -138,7 +148,6 @@ pub fn parseFootnoteDefinition(line: []const u8) ?ParsedFootnoteDefinition {
     if (line.len < 6 or line[0] != '[' or line[1] != '^') return null;
     const close = std.mem.indexOfScalarPos(u8, line, 2, ']') orelse return null;
     if (close == 2 or close + 1 >= line.len or line[close + 1] != ':') return null;
-
     var body_start = close + 2;
     while (body_start < line.len and (line[body_start] == ' ' or line[body_start] == '\t')) : (body_start += 1) {}
     if (body_start == line.len) return null;
@@ -171,7 +180,6 @@ pub fn parseBlockquote(line: []const u8) ?ParsedBlockquote {
     if (i == line.len) return .{ .indent = line[0..indent_end], .depth = 1, .content = line[i..] };
     if (line[i] != ' ') return null;
     i += 1;
-
     var depth: usize = 1;
     while (i < line.len and line[i] == '>') {
         const after_marker = i + 1;
@@ -202,8 +210,6 @@ const ParsedUnorderedList = struct {
     content: []const u8,
 };
 
-/// Accepts Markdown `-`, `*`, and `+` markers plus a literal bullet so model
-/// output that already uses `•` gets the same styling and wrap continuation.
 pub fn parseUnorderedList(line: []const u8) ?ParsedUnorderedList {
     const literal_bullet = "\xe2\x80\xa2";
     var i: usize = 0;

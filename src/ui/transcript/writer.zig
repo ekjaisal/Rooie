@@ -1,13 +1,22 @@
-// Host contract:
-// - fields: transcript, entries, max_transcript_bytes, replaceable_last_line,
-//   replaceable_start, cursor_row, cursor_col, layout, viewport_top_row,
-//   owned_top_row, pending_scroll_compact,
-//   has_painted_transcript, transcript_band_dirty, last_rendered_cols,
-//   transcript_cache_origin_untrimmed
-// - methods: forgetShimmer, assertCanMutateTranscript, advanceCursor,
-//   ensurePaintReservation, rebuildTranscriptCacheFromEntries,
-//   recomputeCursorFromTranscript
-// This module owns transcript writes plus scroll coordination during writes.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
@@ -69,13 +78,8 @@ fn writeTranscriptBytesInternal(
     dirty_entry_id: ?u32,
 ) !void {
     if (text.len == 0) return;
-
     _ = metrics;
     self.forgetShimmer();
-
-    // `record` gates transcript-buffer and replaceable-state
-    // bookkeeping only. Cursor geometry still advances so frame
-    // preparation sees the same pending layout as recorded writes.
     if (record) {
         try self.assertCanMutateTranscript();
         self.transcript_cache_origin_untrimmed = false;
@@ -93,16 +97,9 @@ fn writeTranscriptBytesInternal(
         self.replaceable_last_line = false;
         self.replaceable_start = 0;
     }
-
-    // Cursor tracking stays so the pre-paint heuristics in main.zig
-    // (e.g. the `cursor_col != 1` leading-newline test) still see
-    // sensible values between ticks. The paint pass will
-    // authoritatively overwrite these when it runs.
     const cursor_row_before: u32 = @as(u32, self.cursor_row);
     const walk = self.advanceCursor(text);
     std.debug.assert(walk.end_row >= cursor_row_before);
-
-    // Viewport selection converts overflow into frame-owned scroll.
     const content_bottom_u32: u32 = @as(u32, self.layout.content_bottom);
     if (walk.end_row > content_bottom_u32) {
         const total_scroll_u32 = walk.end_row - content_bottom_u32;
@@ -114,7 +111,6 @@ fn writeTranscriptBytesInternal(
             .{ total_scroll, self.viewport_top_row, self.owned_top_row, self.cursor_row, walk.end_row, text.len, if (self.has_painted_transcript) "true" else "false" },
         );
     }
-
     requestTranscriptPaint(self, record, dirty_entry_id);
 }
 
@@ -160,12 +156,10 @@ pub fn writeTranscriptReturningEntryIdClassified(
     class: RawEntryClass,
 ) !u32 {
     if (text.len == 0) return 0;
-
     if (!record) {
         try self.writeTranscriptBytes(alloc, metrics, text, false);
         return 0;
     }
-
     const entry_id = try transcript_store.writeRecordedTranscriptClassifiedAtomic(
         self,
         alloc,

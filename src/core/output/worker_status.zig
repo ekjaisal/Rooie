@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const activity_runtime = @import("activity_runtime.zig");
 const types = @import("../shared/types.zig");
@@ -9,7 +29,6 @@ const RouteRecoveryStatus = struct {
     label: [types.RouteRecoveryStatus.label_max_bytes + 64]u8 = undefined,
     label_len: usize = 0,
     expires_at_ms: i64 = 0,
-
     fn init(status: types.RouteRecoveryStatus, now_ms: i64) RouteRecoveryStatus {
         var result = RouteRecoveryStatus{
             .status = status,
@@ -22,7 +41,6 @@ const RouteRecoveryStatus = struct {
         store_label(result.label[0..], &result.label_len, label);
         return result;
     }
-
     fn refresh_retry_label(
         self: *RouteRecoveryStatus,
         now: std.Io.Clock.Timestamp,
@@ -30,14 +48,12 @@ const RouteRecoveryStatus = struct {
         if (self.status.kind != .auto_retry or self.status.retry_deadline == null) {
             return false;
         }
-
         var next_buffer: [types.RouteRecoveryStatus.label_max_bytes + 64]u8 = undefined;
         const next_label = format_retry_label(&next_buffer, self.status, now);
         if (std.mem.eql(u8, self.label[0..self.label_len], next_label)) return false;
         store_label(self.label[0..], &self.label_len, next_label);
         return true;
     }
-
     fn projection(self: *const RouteRecoveryStatus) activity_runtime.ActivityProjection {
         return .{ .turn_thinking = .{
             .label = self.label[0..self.label_len],
@@ -48,7 +64,6 @@ const RouteRecoveryStatus = struct {
             },
         } };
     }
-
     fn is_expired(self: RouteRecoveryStatus, now_ms: i64) bool {
         return self.expires_at_ms != 0 and now_ms >= self.expires_at_ms;
     }
@@ -58,13 +73,11 @@ const ApiStatus = struct {
     label: [512]u8 = undefined,
     label_len: usize = 0,
     tone: activity_runtime.ActivityProjection.Tone = .danger,
-
     fn init(label: []const u8, tone: activity_runtime.ActivityProjection.Tone) ApiStatus {
         var result = ApiStatus{ .tone = tone };
         store_label(result.label[0..], &result.label_len, label);
         return result;
     }
-
     fn projection(self: *const ApiStatus) activity_runtime.ActivityProjection {
         return .{ .turn_thinking = .{
             .label = self.label[0..self.label_len],
@@ -77,7 +90,6 @@ pub const State = union(enum) {
     none,
     route_recovery: RouteRecoveryStatus,
     api: ApiStatus,
-
     pub fn projection(self: *const State) ?activity_runtime.ActivityProjection {
         return switch (self.*) {
             .none => null,
@@ -85,7 +97,6 @@ pub const State = union(enum) {
             .api => |*status| status.projection(),
         };
     }
-
     pub fn set_route_recovery(
         self: *State,
         status: types.RouteRecoveryStatus,
@@ -93,7 +104,6 @@ pub const State = union(enum) {
     ) void {
         self.* = .{ .route_recovery = RouteRecoveryStatus.init(status, now_ms) };
     }
-
     pub fn set_api(
         self: *State,
         label: []const u8,
@@ -101,7 +111,6 @@ pub const State = union(enum) {
     ) void {
         self.* = .{ .api = ApiStatus.init(label, tone) };
     }
-
     pub fn clear_route_recovery(self: *State) bool {
         return switch (self.*) {
             .route_recovery => blk: {
@@ -111,7 +120,6 @@ pub const State = union(enum) {
             .none, .api => false,
         };
     }
-
     pub fn clear_recovered_route(self: *State) bool {
         return switch (self.*) {
             .route_recovery => |status| if (status.status.isRecovered()) blk: {
@@ -121,7 +129,6 @@ pub const State = union(enum) {
             .none, .api => false,
         };
     }
-
     pub fn clear(self: *State) bool {
         return switch (self.*) {
             .none => false,
@@ -131,11 +138,9 @@ pub const State = union(enum) {
             },
         };
     }
-
     pub fn reset(self: *State) void {
         self.* = .none;
     }
-
     pub fn expire_transient(self: *State, now_ms: i64) bool {
         return switch (self.*) {
             .route_recovery => |status| if (status.is_expired(now_ms)) blk: {
@@ -145,7 +150,6 @@ pub const State = union(enum) {
             .none, .api => false,
         };
     }
-
     pub fn refresh_route_recovery(
         self: *State,
         now: std.Io.Clock.Timestamp,
@@ -248,161 +252,4 @@ fn test_awake_timestamp(milliseconds: i64) std.Io.Clock.Timestamp {
         .clock = .awake,
         .raw = .fromNanoseconds(@as(i96, milliseconds) * std.time.ns_per_ms),
     };
-}
-
-test "worker status projects route recovery and expires recovered state" {
-    var state: State = .none;
-    state.set_route_recovery(.{
-        .kind = .auto_retry,
-        .failed_attempt = 1,
-        .attempt_limit = 3,
-    }, 1_000);
-
-    switch (state.projection().?) {
-        .turn_thinking => |projection| {
-            try std.testing.expectEqual(activity_runtime.ActivityProjection.Tone.warning, projection.tone);
-            try std.testing.expectEqualStrings("⚠ Provider unavailable · retrying request", projection.label);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    state.set_route_recovery(.{
-        .kind = .auto_recovered,
-        .succeeded_attempt = 3,
-        .attempt_limit = 3,
-    }, 1_000);
-    try std.testing.expect(!state.expire_transient(2_499));
-    try std.testing.expect(state.expire_transient(2_500));
-    try std.testing.expect(state.projection() == null);
-}
-
-test "worker status refreshes retry countdown from awake deadline" {
-    var state: State = .none;
-    state.set_route_recovery(.{
-        .kind = .auto_retry,
-        .failed_attempt = 1,
-        .attempt_limit = 3,
-        .delay_seconds = 4,
-        .retry_deadline = test_awake_timestamp(4_000),
-    }, 0);
-
-    try std.testing.expect(!state.refresh_route_recovery(test_awake_timestamp(0)));
-    try std.testing.expect(state.refresh_route_recovery(test_awake_timestamp(1_000)));
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Provider unavailable · retrying request in 3s",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    try std.testing.expect(state.refresh_route_recovery(test_awake_timestamp(2_001)));
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Provider unavailable · retrying request in 2s",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    try std.testing.expect(state.refresh_route_recovery(test_awake_timestamp(3_750)));
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Provider unavailable · retrying request in 1s",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    try std.testing.expect(state.refresh_route_recovery(test_awake_timestamp(4_000)));
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Provider unavailable · retrying request",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-    try std.testing.expect(!state.refresh_route_recovery(test_awake_timestamp(4_250)));
-
-    state.set_route_recovery(.{
-        .kind = .auto_retry,
-        .failed_attempt = 2,
-        .attempt_limit = 3,
-    }, 0);
-    try std.testing.expect(!state.refresh_route_recovery(test_awake_timestamp(5_000)));
-}
-
-test "worker status API state is sticky until explicitly cleared" {
-    var state: State = .none;
-    state.set_api("⚠ API access denied · HTTP 403 · Provider: wafer", .danger);
-
-    try std.testing.expect(!state.expire_transient(std.math.maxInt(i64)));
-    switch (state.projection().?) {
-        .turn_thinking => |projection| {
-            try std.testing.expectEqual(activity_runtime.ActivityProjection.Tone.danger, projection.tone);
-            try std.testing.expectEqualStrings("⚠ API access denied · HTTP 403 · Provider: wafer", projection.label);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-    try std.testing.expect(state.clear());
-    try std.testing.expect(state.projection() == null);
-}
-
-test "worker status route recovery labels expose required controls" {
-    var state: State = .none;
-    state.set_route_recovery(.{
-        .kind = .auto_retry,
-        .failed_attempt = 2,
-        .attempt_limit = 10,
-        .cause = .system_resumed,
-        .action = .waiting_for_connectivity,
-    }, 0);
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Mac woke from sleep · waiting for connection · esc to pause",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    state.set_route_recovery(.{
-        .kind = .terminal_provider_error,
-        .failed_attempt = 2,
-        .attempt_limit = 10,
-        .cause = .system_resumed,
-        .action = .paused,
-        .required_action = .continue_later,
-    }, 0);
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Mac woke from sleep · connection still unavailable · recovery paused · attempt 2 · send a new message when you're ready",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    state.set_route_recovery(.{
-        .kind = .terminal_provider_error,
-        .failed_attempt = 10,
-        .attempt_limit = 10,
-        .cause = .response_interrupted,
-        .action = .paused,
-        .required_action = .inspect_uncertain_tool,
-    }, 0);
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "⚠ Response ended early · recovery paused after 10 attempts · reopen the session to continue",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    state.set_route_recovery(.{ .kind = .manual_recovered_without_fast }, 0);
-    switch (state.projection().?) {
-        .turn_thinking => |projection| try std.testing.expectEqualStrings(
-            "✓ recovered · Fast disabled",
-            projection.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
 }

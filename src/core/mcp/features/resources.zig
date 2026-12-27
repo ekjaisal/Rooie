@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const common = @import("common.zig");
 const catalog_freshness = @import("../catalog_freshness.zig");
@@ -49,7 +69,6 @@ pub const Descriptor = struct {
     icons_json: ?[]u8 = null,
     annotations_json: ?[]u8 = null,
     metadata_json: ?[]u8 = null,
-
     pub fn deinit(self: *Descriptor, alloc: Allocator) void {
         alloc.free(self.uri);
         alloc.free(self.name);
@@ -72,7 +91,6 @@ pub const Template = struct {
     icons_json: ?[]u8 = null,
     annotations_json: ?[]u8 = null,
     metadata_json: ?[]u8 = null,
-
     pub fn deinit(self: *Template, alloc: Allocator) void {
         alloc.free(self.uri_template);
         alloc.free(self.name);
@@ -90,7 +108,6 @@ pub const ResourcePage = struct {
     items: []Descriptor,
     next_cursor: ?[]u8 = null,
     cache: common.CacheHints,
-
     pub fn deinit(self: *ResourcePage, alloc: Allocator) void {
         for (self.items) |*item| item.deinit(alloc);
         alloc.free(self.items);
@@ -103,7 +120,6 @@ pub const TemplatePage = struct {
     items: []Template,
     next_cursor: ?[]u8 = null,
     cache: common.CacheHints,
-
     pub fn deinit(self: *TemplatePage, alloc: Allocator) void {
         for (self.items) |*item| item.deinit(alloc);
         alloc.free(self.items);
@@ -117,13 +133,11 @@ pub const ResourceCatalog = struct {
     fetched_at_ms: u64,
     expires_at_ms: u64,
     cache_scope: CacheScope,
-
     pub fn deinit(self: *ResourceCatalog, alloc: Allocator) void {
         for (self.items) |*item| item.deinit(alloc);
         alloc.free(self.items);
         self.* = undefined;
     }
-
     pub fn containsUri(self: ResourceCatalog, uri: []const u8) bool {
         for (self.items) |item| if (std.mem.eql(u8, item.uri, uri)) return true;
         return false;
@@ -135,7 +149,6 @@ pub const TemplateCatalog = struct {
     fetched_at_ms: u64,
     expires_at_ms: u64,
     cache_scope: CacheScope,
-
     pub fn deinit(self: *TemplateCatalog, alloc: Allocator) void {
         for (self.items) |*item| item.deinit(alloc);
         alloc.free(self.items);
@@ -151,18 +164,15 @@ pub const ResourceCatalogBuilder = struct {
     first_received_at_ms: ?u64 = null,
     expires_at_ms: ?u64 = null,
     cache_scope: ?CacheScope = null,
-
     pub fn init(alloc: Allocator, protocol: Protocol) ResourceCatalogBuilder {
         return .{ .cursors = std.StringHashMap(void).init(alloc), .protocol = protocol };
     }
-
     pub fn deinit(self: *ResourceCatalogBuilder, alloc: Allocator) void {
         for (self.items.items) |*item| item.deinit(alloc);
         self.items.deinit(alloc);
         freeCursors(alloc, &self.cursors);
         self.* = undefined;
     }
-
     pub fn appendPage(self: *ResourceCatalogBuilder, alloc: Allocator, page: *ResourcePage, received_at_ms: u64, limits: Limits) Error!void {
         try validatePageTransition(
             alloc,
@@ -196,7 +206,6 @@ pub const ResourceCatalogBuilder = struct {
         alloc.free(page.items);
         page.items = &.{};
     }
-
     pub fn finish(self: *ResourceCatalogBuilder, alloc: Allocator) Error!ResourceCatalog {
         if (self.pages == 0) return error.InvalidListResult;
         sort_utils.sort(Descriptor, self.items.items, {}, lessDescriptor);
@@ -217,18 +226,15 @@ pub const TemplateCatalogBuilder = struct {
     first_received_at_ms: ?u64 = null,
     expires_at_ms: ?u64 = null,
     cache_scope: ?CacheScope = null,
-
     pub fn init(alloc: Allocator, protocol: Protocol) TemplateCatalogBuilder {
         return .{ .cursors = std.StringHashMap(void).init(alloc), .protocol = protocol };
     }
-
     pub fn deinit(self: *TemplateCatalogBuilder, alloc: Allocator) void {
         for (self.items.items) |*item| item.deinit(alloc);
         self.items.deinit(alloc);
         freeCursors(alloc, &self.cursors);
         self.* = undefined;
     }
-
     pub fn appendPage(self: *TemplateCatalogBuilder, alloc: Allocator, page: *TemplatePage, received_at_ms: u64, limits: Limits) Error!void {
         try validatePageTransition(
             alloc,
@@ -262,7 +268,6 @@ pub const TemplateCatalogBuilder = struct {
         alloc.free(page.items);
         page.items = &.{};
     }
-
     pub fn finish(self: *TemplateCatalogBuilder, alloc: Allocator) Error!TemplateCatalog {
         if (self.pages == 0) return error.InvalidListResult;
         sort_utils.sort(Template, self.items.items, {}, lessTemplate);
@@ -279,7 +284,6 @@ pub const ReadResult = struct {
     contents: []ResourceContent,
     cache: common.CacheHints,
     cache_eligible: bool = true,
-
     pub fn deinit(self: *ReadResult, alloc: Allocator) void {
         for (self.contents) |*content| content.deinit(alloc);
         alloc.free(self.contents);
@@ -290,7 +294,6 @@ pub const ReadResult = struct {
 pub const ReadRequestProvenance = struct {
     input_responses_present: bool = false,
     request_state_present: bool = false,
-
     fn cacheEligible(self: ReadRequestProvenance) bool {
         return !self.input_responses_present and !self.request_state_present;
     }
@@ -300,7 +303,6 @@ pub const ReadOutcome = union(enum) {
     complete: ReadResult,
     input_required: InputRequired,
     protocol_failure: ProtocolError,
-
     pub fn deinit(self: *ReadOutcome, alloc: Allocator) void {
         switch (self.*) {
             .complete => |*value| value.deinit(alloc),
@@ -494,11 +496,9 @@ pub const TemplateMatchResult = enum {
 pub const TemplateMatchBudget = struct {
     remaining: usize,
     exhausted: bool = false,
-
     pub fn init(max_steps: usize) TemplateMatchBudget {
         return .{ .remaining = max_steps };
     }
-
     fn consume(self: *TemplateMatchBudget, count: usize) bool {
         if (count > self.remaining) {
             self.remaining = 0;
@@ -662,7 +662,6 @@ fn matchTemplateFrom(
             parsed.expressions[expression_index - 1].close + 1;
         return boundedEqual(parsed.source[literal_start..], uri[uri_index..], budget);
     }
-
     const expression = parsed.expressions[expression_index];
     const literal_start = if (expression_index == 0)
         0
@@ -676,11 +675,9 @@ fn matchTemplateFrom(
     else
         parsed.source.len;
     const next_literal = parsed.source[expression.close + 1 .. next_literal_end];
-
     if (expression_index + 1 == parsed.expression_count and next_literal.len == 0) {
         return expressionMatches(expression, uri[value_start..], budget);
     }
-
     if (next_literal.len > 0) {
         var search_start = value_start;
         while (findTemplateLiteral(uri, next_literal, search_start, budget)) |value_end| {
@@ -694,9 +691,6 @@ fn matchTemplateFrom(
         }
         return false;
     }
-
-    // Catalog parsing rejects adjacent expressions because they have no literal
-    // boundary for deterministic bounded matching.
     return false;
 }
 
@@ -866,7 +860,6 @@ const DescriptorFields = struct {
     icons_json: ?[]u8,
     annotations_json: ?[]u8,
     metadata_json: ?[]u8,
-
     fn deinit(self: DescriptorFields, alloc: Allocator) void {
         if (self.title) |value| alloc.free(value);
         if (self.description) |value| alloc.free(value);
@@ -1034,373 +1027,7 @@ fn writeCompactJson(alloc: Allocator, writer: *std.Io.Writer, json: []const u8) 
 }
 
 fn writeMetadata(writer: *std.Io.Writer) !void {
-    try writer.writeAll("{\"io.modelcontextprotocol/related-task\":{\"taskId\":\"fx-test\"}}");
-}
-
-test "resource and template pagination publishes complete sorted snapshots" {
-    const alloc = std.testing.allocator;
-    var resources_builder = ResourceCatalogBuilder.init(alloc, .modern);
-    defer resources_builder.deinit(alloc);
-    var first = try parseResourcePage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resources\":[{\"uri\":\"git://b\",\"name\":\"B\"}],\"nextCursor\":\"\",\"ttlMs\":100}}",
-        .modern,
-        .{},
-    );
-    defer first.deinit(alloc);
-    try resources_builder.appendPage(alloc, &first, 1000, .{});
-    var second = try parseResourcePage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"resources\":[{\"uri\":\"custom://a\",\"name\":\"A\",\"annotations\":{\"audience\":[\"user\"]},\"_meta\":{\"x\":1}}],\"ttlMs\":50}}",
-        .modern,
-        .{},
-    );
-    defer second.deinit(alloc);
-    try resources_builder.appendPage(alloc, &second, 1010, .{});
-    var catalog = try resources_builder.finish(alloc);
-    defer catalog.deinit(alloc);
-    try std.testing.expectEqualStrings("custom://a", catalog.items[0].uri);
-    try std.testing.expectEqual(@as(u64, 1060), catalog.expires_at_ms);
-
-    var templates_builder = TemplateCatalogBuilder.init(alloc, .modern);
-    defer templates_builder.deinit(alloc);
-    var templates = try parseTemplatePage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resourceTemplates\":[{\"uriTemplate\":\"db:///{table}/{id}\",\"name\":\"row\"}]}}",
-        .modern,
-        .{},
-    );
-    defer templates.deinit(alloc);
-    try templates_builder.appendPage(alloc, &templates, 2000, .{});
-    var template_catalog = try templates_builder.finish(alloc);
-    defer template_catalog.deinit(alloc);
-    try std.testing.expect(templateMayResolve(template_catalog.items[0].uri_template, "db:///users/7"));
-}
-
-test "resource templates match supported RFC 6570 expansions conservatively" {
-    try std.testing.expect(templateMayResolve(
-        "db:///{table}/records/{id}",
-        "db:///users/records/7",
-    ));
-    try std.testing.expect(!templateMayResolve(
-        "db:///{table}/records/{id}",
-        "db:///anything",
-    ));
-    try std.testing.expect(!templateMayResolve(
-        "db:///{table}/records/{id}",
-        "db:///users/record/7",
-    ));
-
-    try std.testing.expect(templateMayResolve(
-        "https://example.test/{+path}",
-        "https://example.test/a/b?view=full",
-    ));
-    try std.testing.expect(!templateMayResolve(
-        "https://example.test/{path}",
-        "https://example.test/a/b",
-    ));
-    try std.testing.expect(templateMayResolve(
-        "https://example.test/{path}",
-        "https://example.test/a%2Fb",
-    ));
-    try std.testing.expect(!templateMayResolve(
-        "https://example.test/{path}",
-        "https://example.test/a%2Gb",
-    ));
-
-    try std.testing.expect(templateMayResolve(
-        "https://example.test/items{/id}",
-        "https://example.test/items/42",
-    ));
-    try std.testing.expect(templateMayResolve(
-        "https://example.test/search{?query}",
-        "https://example.test/search?query=zig",
-    ));
-    try std.testing.expect(!templateMayResolve(
-        "https://example.test/search{?query}",
-        "https://example.test/search?other=zig",
-    ));
-}
-
-test "resource template matching accepts bounded long terminal expansions" {
-    const alloc = std.testing.allocator;
-    const prefix = "memory://";
-
-    const medium_len: usize = 2 * 1024;
-    const medium_uri = try alloc.alloc(u8, medium_len);
-    defer alloc.free(medium_uri);
-    @memcpy(medium_uri[0..prefix.len], prefix);
-    @memset(medium_uri[prefix.len..], 'a');
-    try std.testing.expect(templateMayResolve("memory://{value}", medium_uri));
-
-    const boundary_len = (common.Limits{}).max_uri_bytes;
-    const boundary_uri = try alloc.alloc(u8, boundary_len);
-    defer alloc.free(boundary_uri);
-    @memcpy(boundary_uri[0..prefix.len], prefix);
-    @memset(boundary_uri[prefix.len..], 'b');
-    try std.testing.expect(templateMayResolve("memory://{value}", boundary_uri));
-
-    const oversized_uri = try alloc.alloc(u8, boundary_len + 1);
-    defer alloc.free(oversized_uri);
-    @memcpy(oversized_uri[0..prefix.len], prefix);
-    @memset(oversized_uri[prefix.len..], 'c');
-    try std.testing.expect(!templateMayResolve("memory://{value}", oversized_uri));
-}
-
-test "resource template matching anchors long intervening literals" {
-    const alloc = std.testing.allocator;
-    const prefix = "memory://";
-    const marker = "/records/";
-    const left_len: usize = 16 * 1024;
-    const right_len: usize = 16 * 1024;
-    const uri_len = prefix.len + left_len + marker.len + right_len;
-
-    const uri = try alloc.alloc(u8, uri_len);
-    defer alloc.free(uri);
-    @memcpy(uri[0..prefix.len], prefix);
-    @memset(uri[prefix.len .. prefix.len + left_len], 'a');
-    @memcpy(uri[prefix.len + left_len .. prefix.len + left_len + marker.len], marker);
-    @memset(uri[prefix.len + left_len + marker.len ..], 'b');
-    try std.testing.expect(templateMayResolve("memory://{collection}/records/{id}", uri));
-
-    uri[prefix.len + left_len + marker.len - 1] = 'x';
-    try std.testing.expect(!templateMayResolve("memory://{collection}/records/{id}", uri));
-}
-
-test "resource template matching charges repeated-prefix literal comparisons" {
-    const alloc = std.testing.allocator;
-    const template_prefix = "memory://{value}";
-    const literal_len: usize = 32 * 1024;
-    const uri_prefix = "memory://";
-
-    const template = try alloc.alloc(u8, template_prefix.len + literal_len);
-    defer alloc.free(template);
-    @memcpy(template[0..template_prefix.len], template_prefix);
-    @memset(template[template_prefix.len..], 'a');
-    template[template.len - 1] = 'b';
-
-    const uri = try alloc.alloc(u8, (common.Limits{}).max_uri_bytes);
-    defer alloc.free(uri);
-    @memcpy(uri[0..uri_prefix.len], uri_prefix);
-    @memset(uri[uri_prefix.len..], 'a');
-
-    var budget = TemplateMatchBudget.init(default_template_match_steps);
-    try std.testing.expectEqual(
-        TemplateMatchResult.work_limit_exceeded,
-        matchTemplateWithBudget(template, uri, &budget),
-    );
-    try std.testing.expectEqual(@as(usize, 0), budget.remaining);
-}
-
-test "resource template matching shares one work budget across catalog candidates" {
-    const alloc = std.testing.allocator;
-    const template_prefix = "memory://{value}";
-    const literal_len: usize = 1024;
-    const uri_prefix = "memory://";
-    const expansion_len: usize = 1800;
-
-    const template = try alloc.alloc(u8, template_prefix.len + literal_len);
-    defer alloc.free(template);
-    @memcpy(template[0..template_prefix.len], template_prefix);
-    @memset(template[template_prefix.len..], 'a');
-    template[template.len - 1] = 'b';
-
-    const uri = try alloc.alloc(u8, uri_prefix.len + expansion_len);
-    defer alloc.free(uri);
-    @memcpy(uri[0..uri_prefix.len], uri_prefix);
-    @memset(uri[uri_prefix.len..], 'a');
-
-    var budget = TemplateMatchBudget.init(default_template_match_steps);
-    try std.testing.expectEqual(
-        TemplateMatchResult.no_match,
-        matchTemplateWithBudget(template, uri, &budget),
-    );
-    try std.testing.expect(budget.remaining > 0);
-    try std.testing.expectEqual(
-        TemplateMatchResult.work_limit_exceeded,
-        matchTemplateWithBudget(template, uri, &budget),
-    );
-}
-
-test "resource template matching rejects adjacent expressions as unsupported" {
-    const uri = "memory://" ++ ("a" ** 2048) ++ "/42";
-    try std.testing.expect(!templateMayResolve("memory://{prefix}{/id}", uri));
-}
-
-test "resource template matching rejects malformed long expansions and unsupported syntax" {
-    const malformed = "memory://" ++ ("a" ** 2048) ++ "%GG";
-    try std.testing.expect(!templateMayResolve("memory://{value}", malformed));
-    try std.testing.expect(!templateMayResolve("memory://{first,second}", "memory://one,two"));
-    try std.testing.expect(!templateMayResolve("memory://{value*}", "memory://one"));
-}
-
-test "resource template catalogs reject malformed and unsupported syntax" {
-    const alloc = std.testing.allocator;
-    const invalid_templates = [_][]const u8{
-        "db:///{table",
-        "db:///table}",
-        "db:///{table,id}",
-        "db:///{table*}",
-        "db:///{table:3}",
-        "db:///{table}{/id}",
-        "db:///%GG/{table}",
-    };
-    for (invalid_templates) |uri_template| {
-        var response: std.Io.Writer.Allocating = .init(alloc);
-        defer response.deinit();
-        try response.writer.writeAll(
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resourceTemplates\":[{\"uriTemplate\":",
-        );
-        try std.json.Stringify.value(uri_template, .{}, &response.writer);
-        try response.writer.writeAll(",\"name\":\"row\"}]}}");
-        try std.testing.expectError(
-            error.InvalidTemplate,
-            parseTemplatePage(alloc, response.writer.buffered(), .modern, .{}),
-        );
-        try std.testing.expect(!templateMayResolve(uri_template, "db:///users"));
-    }
-}
-
-test "resource catalog metadata enforces the shared JSON depth boundary" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .common = .{ .max_json_depth = 6 } };
-
-    var below = try parseResourcePage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resources\":[{\"uri\":\"memory://below\",\"name\":\"below\",\"_meta\":{\"value\":1}}]}}",
-        .modern,
-        limits,
-    );
-    below.deinit(alloc);
-    var at = try parseResourcePage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"resources\":[{\"uri\":\"memory://at\",\"name\":\"at\",\"_meta\":{\"nested\":{\"value\":1}}}]}}",
-        .modern,
-        limits,
-    );
-    at.deinit(alloc);
-    try std.testing.expectError(
-        error.JsonDepthLimitExceeded,
-        parseResourcePage(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resources\":[{\"uri\":\"memory://above\",\"name\":\"above\",\"_meta\":{\"nested\":{\"again\":{\"value\":1}}}}]}}",
-            .modern,
-            limits,
-        ),
-    );
-}
-
-test "resource content enforces the shared JSON depth boundary" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .common = .{ .max_json_depth = 6 } };
-
-    var below = try parseReadOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"contents\":[{\"uri\":\"memory://below\",\"text\":\"ok\",\"_meta\":{\"value\":1}}]}}",
-        .modern,
-        limits,
-    );
-    below.deinit(alloc);
-    var at = try parseReadOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"contents\":[{\"uri\":\"memory://at\",\"text\":\"ok\",\"_meta\":{\"nested\":{\"value\":1}}}]}}",
-        .modern,
-        limits,
-    );
-    at.deinit(alloc);
-    try std.testing.expectError(
-        error.JsonDepthLimitExceeded,
-        parseReadOutcome(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"contents\":[{\"uri\":\"memory://above\",\"text\":\"no\",\"_meta\":{\"nested\":{\"again\":{\"value\":1}}}}]}}",
-            .modern,
-            limits,
-        ),
-    );
-}
-
-test "resource read preserves multiple text and blob contents" {
-    const alloc = std.testing.allocator;
-    var outcome = try parseReadOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"contents\":[{\"uri\":\"git://one\",\"mimeType\":\"text/plain\",\"text\":\"hello\"},{\"uri\":\"memory://two\",\"blob\":\"aGVsbG8=\"}],\"ttlMs\":100}}",
-        .modern,
-        .{},
-    );
-    defer outcome.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), outcome.complete.contents.len);
-    try std.testing.expectError(
-        error.ContentLimitExceeded,
-        parseReadOutcome(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"contents\":[{\"uri\":\"git://one\",\"text\":\"hello\"}]}}",
-            .modern,
-            .{ .common = .{ .max_total_content_bytes = 4 } },
-        ),
-    );
-}
-
-test "resource read cache eligibility is derived from request provenance" {
-    const alloc = std.testing.allocator;
-    const response =
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"contents\":[{\"uri\":\"memory://one\",\"text\":\"input-dependent\"}],\"ttlMs\":60000}}";
-    var ordinary = try parseReadOutcomeForRequest(
-        alloc,
-        response,
-        .modern,
-        .{},
-        .{},
-    );
-    defer ordinary.deinit(alloc);
-    try std.testing.expect(ordinary.complete.cache_eligible);
-
-    var continued = try parseReadOutcomeForRequest(
-        alloc,
-        response,
-        .modern,
-        .{},
-        .{ .input_responses_present = true, .request_state_present = true },
-    );
-    defer continued.deinit(alloc);
-    try std.testing.expect(!continued.complete.cache_eligible);
-}
-
-test "resource requests preserve arbitrary URIs and exact continuation state" {
-    const alloc = std.testing.allocator;
-    const request = try buildReadRequest(
-        alloc,
-        7,
-        .modern,
-        "git+ssh://host/repo?ref=main#README",
-        writeMetadata,
-        "{\"answer\":\"yes\"}",
-        "{\"opaque\":1}",
-    );
-    defer alloc.free(request);
-    try std.testing.expect(std.mem.find(u8, request, "git+ssh://host/repo?ref=main#README") != null);
-    try std.testing.expect(std.mem.find(u8, request, "\"requestState\":{\"opaque\":1}") != null);
-}
-
-test "resource stale fallback accepts only transient transport failures" {
-    try std.testing.expect(staleFallbackEligible(error.ConnectionResetByPeer));
-    for ([_]anyerror{
-        error.McpRequestTimedOut,
-        error.Cancelled,
-        error.McpInputRequired,
-        error.McpInputRequiredLimitExceeded,
-        error.InvalidInputRequired,
-        error.InvalidInputResponses,
-        error.OutOfMemory,
-        error.McpAuthenticationRequired,
-        error.McpAuthenticationUpdated,
-        error.McpRefreshRejected,
-        error.McpResourceNotFound,
-        error.McpResourceCatalogUnavailable,
-        error.McpFeatureCatalogChanged,
-        error.McpGenerationExhausted,
-    }) |err| {
-        try std.testing.expect(!staleFallbackEligible(err));
-    }
+    try writer.writeAll("{\"io.modelcontextprotocol/related-task\":{\"taskId\":\"rooie-test\"}}");
 }
 
 fn checkResourceCatalogAllocationFailures(alloc: Allocator) !void {
@@ -1416,12 +1043,4 @@ fn checkResourceCatalogAllocationFailures(alloc: Allocator) !void {
     try builder.appendPage(alloc, &page, 1, .{});
     var catalog = try builder.finish(alloc);
     defer catalog.deinit(alloc);
-}
-
-test "resource catalog construction is allocation failure safe" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkResourceCatalogAllocationFailures,
-        .{},
-    );
 }

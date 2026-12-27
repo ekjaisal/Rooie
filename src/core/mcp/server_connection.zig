@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const atomic_value = @import("atomic_value.zig");
@@ -39,7 +59,6 @@ pub const DetachedTransport = struct {
     dispatcher: ?*stdio_dispatcher.StdioDispatcher,
     legacy_http: ?*legacy_streamable_http.Client,
     legacy_sse: ?*legacy_http_sse.Client,
-
     pub fn deinit(self: *DetachedTransport, force_dispatcher_shutdown: bool) void {
         if (self.dispatcher) |dispatcher| {
             if (force_dispatcher_shutdown) {
@@ -52,10 +71,6 @@ pub const DetachedTransport = struct {
         if (self.legacy_sse) |client| client.deinit();
         self.* = undefined;
     }
-
-    /// Cancelled teardown: kills the stdio child without a drain and skips the
-    /// remote session DELETE, so a cancelled connection never starts another
-    /// round trip.
     pub fn deinitAbandoned(self: *DetachedTransport) void {
         if (self.dispatcher) |dispatcher| dispatcher.deinitAbandoned();
         if (self.legacy_http) |client| client.deinitWithoutSessionTermination();
@@ -71,7 +86,6 @@ pub const Server = struct {
     config: McpServerConfig,
     session_generation: ?u64 = null,
     elicitation_capabilities: elicitation.Capabilities = .{},
-    /// Channel for a server with `config.acp_server_id`, bound by the runtime.
     message_carrier: ?@import("message_carrier.zig").Carrier = null,
     completion_state: ?*legacy_url_completion.State = null,
     legacy_notifications: ?struct {
@@ -115,8 +129,6 @@ pub const Server = struct {
     reload_pending: std.atomic.Value(bool) = .init(false),
     state: atomic_value.Value(ServerState) = .init(.disconnected),
     last_error: ?[]u8 = null,
-    /// Counts setFailed calls so a caller can tell whether a failure was
-    /// recorded after it read the count. Guarded by status_lock.
     failure_serial: u64 = 0,
     instructions: ?[]u8 = null,
     negotiated_server_name: ?[]u8 = null,
@@ -128,7 +140,6 @@ pub const Server = struct {
     capabilities: ServerCapabilities = .{},
     tool_subscription: ?*tool_subscription.State = null,
     next_subscription_generation: u64 = 1,
-
     pub fn reserveRequestId(self: *Server) error{McpRequestIdExhausted}!u64 {
         var current = self.http_next_request_id.load(.seq_cst);
         while (true) {
@@ -144,7 +155,6 @@ pub const Server = struct {
             current = result.?;
         }
     }
-
     pub fn legacyWire(self: *const Server) ?elicitation.Wire {
         if (std.mem.eql(
             u8,
@@ -158,15 +168,12 @@ pub const Server = struct {
         )) return .legacy_mcp_2025_06;
         return null;
     }
-
     pub fn cancellation(self: *const Server) *const std.atomic.Value(bool) {
         return self.connection_cancel orelse &self.lifetime.retiring;
     }
-
     pub fn isPublished(self: *const Server) bool {
         return !self.lifetime.retiring.load(.acquire) and self.startup_state.load(.acquire) != .loading;
     }
-
     pub fn legacySourceState(self: *const Server, connection_generation: u64, client_generation: u64, auth_generation: u64) legacy_url_completion.SourceState {
         if (!self.isPublished() or self.state.load(.acquire) != .ready or
             self.connection_generation != connection_generation or
@@ -175,7 +182,6 @@ pub const Server = struct {
         if (current_client_generation != client_generation) return .stale;
         return if (self.auth_logout_in_progress.load(.acquire)) .logout_fenced else .current;
     }
-
     pub fn deinit(self: *Server, alloc: Allocator) void {
         self.owner_alloc = alloc;
         self.lifetime.retire();
@@ -197,7 +203,6 @@ pub const Server = struct {
         if (self.negotiated_server_version) |value| alloc.free(value);
         if (self.env_map) |*map| map.deinit();
     }
-
     pub fn clearResolvedHeaders(self: *Server, alloc: Allocator) void {
         if (self.resolved_headers.len > 0) alloc.free(self.resolved_headers);
         self.resolved_headers = &.{};
@@ -207,28 +212,21 @@ pub const Server = struct {
         }
         self.resolved_authorization = null;
     }
-
     pub fn disconnect(self: *Server) void {
         self.stopToolSubscription();
         var detached = self.detachTransport();
         detached.deinit(false);
     }
-
     pub fn disconnectForced(self: *Server) void {
         self.stopToolSubscription();
         var detached = self.detachTransport();
         detached.deinit(true);
     }
-
-    /// Teardown after a cancelled startup: the connection never became usable,
-    /// so there is no session state to flush and no reason to wait out grace
-    /// windows or a session DELETE while the connection lock is held.
     pub fn disconnectImmediate(self: *Server) void {
         self.stopToolSubscription();
         var detached = self.detachTransport();
         detached.deinitAbandoned();
     }
-
     pub fn detachTransport(self: *Server) DetachedTransport {
         const detached = DetachedTransport{
             .dispatcher = self.dispatcher,
@@ -250,7 +248,6 @@ pub const Server = struct {
         self.state.store(.disconnected, .release);
         return detached;
     }
-
     pub fn setFailed(self: *Server, alloc: Allocator, msg: []const u8) void {
         self.status_lock.lockUncancelable(io_mod.getIo());
         defer self.status_lock.unlock(io_mod.getIo());
@@ -259,13 +256,11 @@ pub const Server = struct {
         self.failure_serial +%= 1;
         self.state.store(.failed, .release);
     }
-
     pub fn failureSerial(self: *Server) u64 {
         self.status_lock.lockUncancelable(io_mod.getIo());
         defer self.status_lock.unlock(io_mod.getIo());
         return self.failure_serial;
     }
-
     pub fn setReady(self: *Server, alloc: Allocator, observed_at_ms: u64) void {
         self.status_lock.lockUncancelable(io_mod.getIo());
         defer self.status_lock.unlock(io_mod.getIo());
@@ -274,12 +269,10 @@ pub const Server = struct {
         self.state.store(.ready, .release);
         self.last_successful_discovery_ms = observed_at_ms;
     }
-
     fn stopToolSubscription(self: *Server) void {
         const subscription = self.detachToolSubscription();
         if (subscription) |state| state.stopAndDestroy();
     }
-
     pub fn detachToolSubscription(self: *Server) ?*tool_subscription.State {
         const subscription = self.tool_subscription;
         self.tool_subscription = null;
@@ -289,7 +282,6 @@ pub const Server = struct {
         if (self.prompt_catalog.metadata) |*metadata| metadata.subscription = null;
         return subscription;
     }
-
     pub fn signalToolSubscriptionStop(self: *Server) void {
         if (self.tool_subscription) |subscription| subscription.requestStop();
     }
@@ -324,30 +316,19 @@ pub const DetachedConnection = struct {
     tools_list_changed: bool,
     capabilities: ServerCapabilities,
     tool_subscription: ?*tool_subscription.State,
-
     pub fn deinit(self: *DetachedConnection, alloc: Allocator) void {
         self.deinitWithDispatcherMode(alloc, .forced);
     }
-
     pub fn deinitGracefully(self: *DetachedConnection, alloc: Allocator) void {
         self.deinitWithDispatcherMode(alloc, .graceful);
     }
-
-    /// Discard teardown: kill the stdio child after a short drain instead of
-    /// waiting out the stdin-close and SIGTERM grace windows.
     pub fn deinitImmediate(self: *DetachedConnection, alloc: Allocator) void {
         self.deinitWithDispatcherMode(alloc, .immediate);
     }
-
-    /// Process-exit teardown: kill the stdio child without a drain and skip the
-    /// remote session DELETE. The server expires the abandoned session, and a
-    /// network round trip per server must not hold the user's exit.
     pub fn deinitForProcessExit(self: *DetachedConnection, alloc: Allocator) void {
         self.deinitWithDispatcherMode(alloc, .process_exit);
     }
-
     const DispatcherShutdown = enum { graceful, forced, immediate, process_exit };
-
     fn deinitWithDispatcherMode(
         self: *DetachedConnection,
         alloc: Allocator,
@@ -463,7 +444,6 @@ pub fn detachFailedConnectionPreservingFeatureCaches(server: *Server) DetachedCo
     return detached;
 }
 
-/// The caller holds the connection, catalog commit, and catalog publication locks.
 pub fn publishConnection(server: *Server, connected: *Server) void {
     std.debug.assert(server.dispatcher == null);
     std.debug.assert(server.legacy_http == null);
@@ -473,7 +453,6 @@ pub fn publishConnection(server: *Server, connected: *Server) void {
     std.debug.assert(server.last_error == null);
     std.debug.assert(server.instructions == null);
     std.debug.assert(server.env_map == null);
-
     server.dispatcher = connected.dispatcher;
     connected.dispatcher = null;
     server.legacy_http = connected.legacy_http;
@@ -529,7 +508,6 @@ pub fn publishConnection(server: *Server, connected: *Server) void {
 pub const StdioRequestWait = struct {
     server: *Server,
     released: bool = false,
-
     pub fn begin(raw: *anyopaque) void {
         const self: *@This() = @ptrCast(@alignCast(raw));
         std.debug.assert(!self.released);

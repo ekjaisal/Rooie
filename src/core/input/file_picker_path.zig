@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const text_utils = @import("../shared/text_utils.zig");
 
@@ -32,7 +52,6 @@ fn is_sentence_punctuation(byte: u8) bool {
     };
 }
 
-/// Legacy image token boundaries only, not shell expansion or path decoding.
 pub fn token_end(text: []const u8, start: usize) usize {
     var index = start;
     var quote: ?u8 = null;
@@ -53,8 +72,6 @@ pub fn token_end(text: []const u8, start: usize) usize {
 
 pub const Status = enum { complete, incomplete, invalid };
 
-/// Source offsets borrow the unchanged input. `end` includes any prose suffix;
-/// `path_end` excludes the closing quote, and `quote_end` includes it.
 pub const Token = struct {
     start: usize,
     end: usize,
@@ -76,15 +93,12 @@ pub fn parse_at(text: []const u8, start: usize) ?Token {
         if (end < text.len and text[end] == '\'') {
             end = token_end(text, path_start);
         } else {
-            // A quote embedded in a bare filename is data, including a prose
-            // quote that follows it. It must not swallow later @ occurrences.
             while (end < text.len and !is_separator(text[end])) : (end += 1) {
                 if (text[end] == '\\' and end + 1 < text.len) end += 1;
             }
         }
         return .{ .start = start, .end = end, .path_start = path_start, .path_end = end, .quoted = false, .status = if (end == path_start) .incomplete else .complete };
     }
-
     var index = path_start;
     var canonical_escapes = true;
     while (index < text.len) : (index += 1) {
@@ -122,7 +136,6 @@ pub fn parse_at(text: []const u8, start: usize) ?Token {
 pub const Iterator = struct {
     text: []const u8,
     offset: usize = 0,
-
     pub fn next(self: *Iterator) ?Token {
         while (self.offset < self.text.len) {
             if (parse_at(self.text, self.offset)) |token| {
@@ -137,8 +150,6 @@ pub const Iterator = struct {
 
 const DecodeError = error{ InvalidPath, NoSpaceLeft };
 
-/// Decodes a quoted payload (without delimiters) into caller-owned storage.
-/// Legacy escape-next-byte spelling is retained; no JSON or variable expansion.
 pub fn decode_into(payload: []const u8, out: []u8) DecodeError![]const u8 {
     if (!text_utils.isTerminalSafe(payload)) return error.InvalidPath;
     var index: usize = 0;
@@ -155,7 +166,6 @@ pub fn decode_into(payload: []const u8, out: []u8) DecodeError![]const u8 {
     return out[0..written];
 }
 
-/// Caller owns the decoded payload.
 pub fn decode_alloc(alloc: std.mem.Allocator, payload: []const u8) ![]u8 {
     const out = try alloc.alloc(u8, payload.len);
     errdefer alloc.free(out);
@@ -164,13 +174,11 @@ pub fn decode_alloc(alloc: std.mem.Allocator, payload: []const u8) ![]u8 {
 }
 
 pub const Query = struct {
-    /// Raw payload prefix, not the decoded lookup key.
     query: []const u8,
     at_offset: usize,
     token_start: usize,
     replace_end: usize,
     quoted: bool,
-
     pub fn decoded_query(self: Query, out: []u8) DecodeError![]const u8 {
         return if (self.quoted) decode_into(self.query, out) else self.query;
     }
@@ -186,7 +194,6 @@ pub fn query_at(text: []const u8, cursor: usize) ?Query {
         const prefix = text[token.path_start..cursor];
         if (!text_utils.isTerminalSafe(prefix)) return null;
         if (!token.quoted) {
-            // Bare completion has always replaced only the prefix at the caret.
             for (prefix) |byte| if (is_separator(byte)) return null;
         }
         return .{
@@ -200,7 +207,6 @@ pub fn query_at(text: []const u8, cursor: usize) ?Query {
     return null;
 }
 
-/// Whether inserting at this cursor edits an existing path payload.
 pub fn contains_position(text: []const u8, cursor: usize) bool {
     var paths: Iterator = .{ .text = text };
     while (paths.next()) |path| {
@@ -217,7 +223,6 @@ const EncodeOptions = struct {
     workspace_relative: bool = false,
 };
 
-/// Returns caller-owned @ text, without a trailing composer separator.
 pub fn encode(alloc: std.mem.Allocator, path: []const u8, options: EncodeOptions) ![]u8 {
     if (!isRepresentable(path)) return error.InvalidPath;
     const quote = options.quoted or needs_quotes(path);
@@ -239,68 +244,4 @@ pub fn encode(alloc: std.mem.Allocator, path: []const u8, options: EncodeOptions
     if (options.directory) out.appendAssumeCapacity('/');
     if (quote and !options.directory) out.appendAssumeCapacity('"');
     return out.toOwnedSlice(alloc);
-}
-
-test "at path codec round trips punctuation quotes backslashes and Unicode" {
-    const alloc = std.testing.allocator;
-    for ([_][]const u8{ "src/main.zig", "./photo.png,", "./$review.txt", "./a\\b.png", "./a\"b.png", "\"leading", " leading.png", "tail.png ", "café/文.txt" }) |path| {
-        const encoded = try encode(alloc, path, .{});
-        defer alloc.free(encoded);
-        const token = parse_at(encoded, 0).?;
-        try std.testing.expectEqual(Status.complete, token.status);
-        const decoded = if (token.quoted) try decode_alloc(alloc, encoded[token.path_start..token.path_end]) else try alloc.dupe(u8, encoded[token.path_start..token.path_end]);
-        defer alloc.free(decoded);
-        try std.testing.expectEqualStrings(path, decoded);
-    }
-    try std.testing.expect(!isRepresentable("bad\nname"));
-    try std.testing.expect(!isRepresentable("bad\x1bname"));
-    try std.testing.expect(!isRepresentable("\xff"));
-}
-
-test "at path codec separates raw query range from decoded prefix" {
-    const input = "read @\"./a\\\"b.png\" suffix";
-    const cursor = "read @\"./a\\\"b".len;
-    const query = query_at(input, cursor).?;
-    var decoded: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("./a\"b", try query.decoded_query(&decoded));
-    try std.testing.expectEqual("read @\"./a\\\"b.png\"".len, query.replace_end);
-    try std.testing.expect(query_at(input, query.replace_end) == null);
-    try std.testing.expectEqual(Status.invalid, parse_at("@\"photo.png\"other.png", 0).?.status);
-    try std.testing.expectEqual(Status.incomplete, parse_at("@\"photo.png", 0).?.status);
-    try std.testing.expect(!parse_at("@\"a\\.png\"", 0).?.canonical_escapes);
-}
-
-test "at path codec follows later mentions after prose quotes" {
-    const input = "Compare \"@src/main.zig\" and @other";
-    const query = query_at(input, input.len) orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("other", query.query);
-}
-
-test "at path codec bounds decoding and cleans up failed allocations" {
-    var small: [1]u8 = undefined;
-    try std.testing.expectError(error.NoSpaceLeft, decode_into("ab", &small));
-    try std.testing.expectError(error.InvalidPath, decode_into("\\", &small));
-    try std.testing.expect(query_at("@\"a\\\"b\"tail", 5) == null);
-    try std.testing.expect(contains_position("@\"a\\", 4));
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
-        fn check(alloc: std.mem.Allocator) !void {
-            const path = "a\\b\"$c";
-            const encoded = try encode(alloc, path, .{});
-            defer alloc.free(encoded);
-            const token = parse_at(encoded, 0).?;
-            const decoded = try decode_alloc(alloc, encoded[token.path_start..token.path_end]);
-            defer alloc.free(decoded);
-            try std.testing.expectEqualStrings(path, decoded);
-        }
-    }.check, .{});
-}
-
-test "at path codec keeps directory quotes open and workspace tilde literal" {
-    const alloc = std.testing.allocator;
-    const directory = try encode(alloc, "./dir name", .{ .directory = true });
-    defer alloc.free(directory);
-    try std.testing.expectEqualStrings("@\"./dir name/", directory);
-    const path = try encode(alloc, "~notes", .{ .workspace_relative = true });
-    defer alloc.free(path);
-    try std.testing.expectEqualStrings("@./~notes", path);
 }

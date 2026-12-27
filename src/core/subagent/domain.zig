@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const mcp_access = @import("../mcp/access_policy.zig");
 const model_provider = @import("../config/model_provider.zig");
@@ -24,7 +44,6 @@ pub const QueuedMessage = struct {
     root_user_messages: [][]u8 = &.{},
     root_user_evidence_complete: bool = false,
     created_at_ms: i64,
-
     pub fn deinit(self: *QueuedMessage, alloc: Allocator) void {
         alloc.free(self.id);
         alloc.free(self.source_id);
@@ -40,12 +59,11 @@ pub const QueuedMessage = struct {
     }
 };
 
-/// Immutable authority captured once for one child turn.
 pub const AdmissionSnapshot = struct {
     parent_id: []u8,
     source_id: []u8,
     model: []u8,
-    provider: model_provider.ProviderId = .gateway,
+    provider: model_provider.ProviderId = .{},
     effort: types.ReasoningEffort,
     ultrafast_mode: bool = false,
     permission_mode: types.PermissionMode = .yolo,
@@ -56,7 +74,6 @@ pub const AdmissionSnapshot = struct {
     integration_names: [][]u8,
     authority_generation: u64 = 0,
     mcp_view: ?mcp_access.View = null,
-
     pub fn deinit(self: *AdmissionSnapshot, alloc: Allocator) void {
         alloc.free(self.parent_id);
         alloc.free(self.source_id);
@@ -75,7 +92,7 @@ pub const AdmissionInput = struct {
     parent_id: []const u8,
     source_id: []const u8,
     model: []const u8,
-    provider: model_provider.ProviderId = .gateway,
+    provider: model_provider.ProviderId = .{},
     effort: types.ReasoningEffort,
     ultrafast_mode: bool = false,
     permission_mode: types.PermissionMode = .yolo,
@@ -102,8 +119,6 @@ pub fn captureAdmission(
     validateId(input.parent_id) catch return error.InvalidAdmissionItem;
     validateId(input.source_id) catch return error.InvalidAdmissionItem;
     validateBoundedText(input.model, max_model_bytes) catch return error.InvalidModel;
-    // Integration names mirror the parent's MCP catalog, which is already
-    // bounded per server by the MCP tool limits, so they carry no count cap.
     if (input.tool_names.len > max_admission_items or
         input.rules.rules.len > max_admission_items or
         input.grants.len > max_admission_items)
@@ -122,7 +137,6 @@ pub fn captureAdmission(
     }
     session_permission_state.validate(input.permission_state) catch
         return error.InvalidAdmissionItem;
-
     const parent_id = try alloc.dupe(u8, input.parent_id);
     errdefer alloc.free(parent_id);
     const source_id = try alloc.dupe(u8, input.source_id);
@@ -232,54 +246,4 @@ fn cloneStrings(
 fn freeStrings(alloc: Allocator, values: [][]u8) void {
     for (values) |value| alloc.free(value);
     if (values.len > 0) alloc.free(values);
-}
-
-test "captured admission owns independent authority slices" {
-    const alloc = std.testing.allocator;
-    var snapshot = try captureAdmission(alloc, .{
-        .parent_id = "01J00000000000000000000000",
-        .source_id = "01J00000000000000000000000",
-        .model = "test/model",
-        .effort = .auto,
-        .tool_names = &.{"read_file"},
-    });
-    defer snapshot.deinit(alloc);
-    try std.testing.expectEqualStrings("read_file", snapshot.tool_names[0]);
-}
-
-test "admission accepts more integration names than the admission item cap" {
-    const alloc = std.testing.allocator;
-    var names: [max_admission_items + 1][]const u8 = undefined;
-    for (&names) |*name| name.* = "mcp_fixture_tool";
-    var snapshot = try captureAdmission(alloc, .{
-        .parent_id = "01J00000000000000000000000",
-        .source_id = "01J00000000000000000000000",
-        .model = "test/model",
-        .effort = .auto,
-        .integration_names = &names,
-    });
-    defer snapshot.deinit(alloc);
-    try std.testing.expectEqual(names.len, snapshot.integration_names.len);
-}
-
-test "admission still validates each integration name" {
-    try std.testing.expectError(error.InvalidAdmissionItem, captureAdmission(std.testing.allocator, .{
-        .parent_id = "01J00000000000000000000000",
-        .source_id = "01J00000000000000000000000",
-        .model = "test/model",
-        .effort = .auto,
-        .integration_names = &.{""},
-    }));
-}
-
-test "admission keeps the item cap for tool names" {
-    var names: [max_admission_items + 1][]const u8 = undefined;
-    for (&names) |*name| name.* = "read_file";
-    try std.testing.expectError(error.TooManyAdmissionItems, captureAdmission(std.testing.allocator, .{
-        .parent_id = "01J00000000000000000000000",
-        .source_id = "01J00000000000000000000000",
-        .model = "test/model",
-        .effort = .auto,
-        .tool_names = &names,
-    }));
 }

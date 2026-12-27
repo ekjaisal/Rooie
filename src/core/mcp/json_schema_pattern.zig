@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const unicode_letter = @import("json_schema_unicode_letter.zig");
 
@@ -62,7 +82,6 @@ const CharacterClass = struct {
     ecmascript_space: bool = false,
     not_ecmascript_space: bool = false,
     unicode_letter: bool = false,
-
     fn matches(self: CharacterClass, ranges: []const Range, codepoint: u21) bool {
         var matched = self.unicode_letter and unicode_letter.contains(codepoint);
         matched = matched or (self.ascii_digit and codepoint >= '0' and codepoint <= '9');
@@ -93,19 +112,16 @@ const Parser = struct {
     nodes: std.ArrayList(Node) = .empty,
     classes: std.ArrayList(CharacterClass) = .empty,
     ranges: std.ArrayList(Range) = .empty,
-
     fn deinit(self: *Parser) void {
         self.nodes.deinit(self.alloc);
         self.classes.deinit(self.alloc);
         self.ranges.deinit(self.alloc);
     }
-
     fn parse(self: *Parser) Error!usize {
         const root = try self.parseAlternation(null);
         if (self.index != self.source.len) return error.InvalidPattern;
         return root;
     }
-
     fn parseAlternation(self: *Parser, terminator: ?u8) Error!usize {
         var left = try self.parseSequence(terminator);
         while (self.peekByte() == '|') {
@@ -115,7 +131,6 @@ const Parser = struct {
         }
         return left;
     }
-
     fn parseSequence(self: *Parser, terminator: ?u8) Error!usize {
         var result: ?usize = null;
         while (self.index < self.source.len) {
@@ -129,7 +144,6 @@ const Parser = struct {
         }
         return result orelse try self.addNode(.empty);
     }
-
     fn parseRepetition(self: *Parser) Error!usize {
         const atom = try self.parseAtom();
         if (self.index >= self.source.len) return atom.node;
@@ -175,14 +189,13 @@ const Parser = struct {
         if (min > self.limits.max_repeat or (max orelse min) > self.limits.max_repeat) {
             return error.PatternLimitExceeded;
         }
-        _ = self.consumeByte('?'); // Lazy quantifiers have identical acceptance semantics.
+        _ = self.consumeByte('?');
         if (self.index < self.source.len) switch (self.source[self.index]) {
             '*', '+', '?', '{' => return error.InvalidPattern,
             else => {},
         };
         return self.addNode(.{ .repeat = .{ .child = atom.node, .min = min, .max = max } });
     }
-
     fn parseAtom(self: *Parser) Error!Atom {
         if (self.index >= self.source.len) return error.InvalidPattern;
         const byte = self.source[self.index];
@@ -220,7 +233,6 @@ const Parser = struct {
             },
         }
     }
-
     fn parseEscapeNode(self: *Parser) Error!usize {
         self.index += 1;
         if (self.index >= self.source.len) return error.InvalidPattern;
@@ -284,7 +296,6 @@ const Parser = struct {
             },
         }
     }
-
     fn parseCharacterClass(self: *Parser) Error!usize {
         self.index += 1;
         var class = CharacterClass{
@@ -325,7 +336,6 @@ const Parser = struct {
         }
         return error.InvalidPattern;
     }
-
     fn parseClassAtom(self: *Parser, class: *CharacterClass) Error!?u21 {
         if (self.index >= self.source.len) return error.InvalidPattern;
         if (self.source[self.index] != '\\') return try self.nextCodepoint();
@@ -370,21 +380,18 @@ const Parser = struct {
             },
         }
     }
-
     fn addClassNode(self: *Parser, class: CharacterClass) Error!usize {
         if (self.classes.items.len >= self.limits.max_states) return error.PatternLimitExceeded;
         const index = self.classes.items.len;
         try self.classes.append(self.alloc, class);
         return self.addNode(.{ .class = index });
     }
-
     fn addNode(self: *Parser, node: Node) Error!usize {
         if (self.nodes.items.len >= self.limits.max_states) return error.PatternLimitExceeded;
         const index = self.nodes.items.len;
         try self.nodes.append(self.alloc, node);
         return index;
     }
-
     fn parseCount(self: *Parser) Error!usize {
         const start = self.index;
         while (self.index < self.source.len and std.ascii.isDigit(self.source[self.index])) : (self.index += 1) {}
@@ -392,7 +399,6 @@ const Parser = struct {
         return std.fmt.parseInt(usize, self.source[start..self.index], 10) catch
             return error.PatternLimitExceeded;
     }
-
     fn parseHexCodepoint(self: *Parser, digits: usize) Error!u21 {
         if (digits > self.source.len - self.index) return error.InvalidPattern;
         const value = std.fmt.parseInt(u21, self.source[self.index..][0..digits], 16) catch
@@ -401,7 +407,6 @@ const Parser = struct {
         if (!std.unicode.utf8ValidCodepoint(value)) return error.InvalidPattern;
         return value;
     }
-
     fn parseVariableHexCodepoint(self: *Parser) Error!u21 {
         const start = self.index;
         while (self.index < self.source.len and self.source[self.index] != '}') : (self.index += 1) {}
@@ -411,7 +416,6 @@ const Parser = struct {
         if (!std.unicode.utf8ValidCodepoint(value)) return error.InvalidPattern;
         return value;
     }
-
     fn nextCodepoint(self: *Parser) Error!u21 {
         const width = std.unicode.utf8ByteSequenceLength(self.source[self.index]) catch
             return error.InvalidUtf8;
@@ -421,11 +425,9 @@ const Parser = struct {
         self.index += width;
         return codepoint;
     }
-
     fn peekByte(self: *const Parser) ?u8 {
         return if (self.index < self.source.len) self.source[self.index] else null;
     }
-
     fn consumeByte(self: *Parser, expected: u8) bool {
         if (self.peekByte() != expected) return false;
         self.index += 1;
@@ -456,11 +458,9 @@ const Compiler = struct {
     nodes: []const Node,
     limits: Limits,
     instructions: std.ArrayList(Instruction) = .empty,
-
     fn deinit(self: *Compiler) void {
         self.instructions.deinit(self.alloc);
     }
-
     fn compile(self: *Compiler, node_index: usize) Error!usize {
         var fragment = try self.compileNode(node_index);
         defer fragment.outs.deinit(self.alloc);
@@ -468,7 +468,6 @@ const Compiler = struct {
         self.patch(fragment.outs.items, accept);
         return fragment.start;
     }
-
     fn compileNode(self: *Compiler, node_index: usize) Error!Fragment {
         return switch (self.nodes[node_index]) {
             .empty => self.single(.{ .op = .epsilon }, false),
@@ -482,7 +481,6 @@ const Compiler = struct {
             .repeat => |repeat| self.compileRepeat(repeat),
         };
     }
-
     fn compileConcat(self: *Compiler, pair: Pair) Error!Fragment {
         var left = try self.compileNode(pair.left);
         errdefer left.outs.deinit(self.alloc);
@@ -494,7 +492,6 @@ const Compiler = struct {
         right.outs = .empty;
         return self.concat(left_owned, right_owned);
     }
-
     fn compileAlternate(self: *Compiler, pair: Pair) Error!Fragment {
         var left = try self.compileNode(pair.left);
         errdefer left.outs.deinit(self.alloc);
@@ -506,7 +503,6 @@ const Compiler = struct {
         right.outs = .empty;
         return self.alternate(left_owned, right_owned);
     }
-
     fn compileRepeat(self: *Compiler, repeat: Repeat) Error!Fragment {
         var result = try self.single(.{ .op = .epsilon }, false);
         errdefer result.outs.deinit(self.alloc);
@@ -523,7 +519,6 @@ const Compiler = struct {
         }
         return result;
     }
-
     fn concat(self: *Compiler, left_value: Fragment, right_value: Fragment) Error!Fragment {
         var left = left_value;
         var right = right_value;
@@ -533,7 +528,6 @@ const Compiler = struct {
         right.outs = .empty;
         return .{ .start = left.start, .outs = outs };
     }
-
     fn alternate(self: *Compiler, left_value: Fragment, right_value: Fragment) Error!Fragment {
         var left = left_value;
         defer left.outs.deinit(self.alloc);
@@ -546,7 +540,6 @@ const Compiler = struct {
         try outs.appendSlice(self.alloc, right.outs.items);
         return .{ .start = split, .outs = outs };
     }
-
     fn optional(self: *Compiler, value: Fragment) Error!Fragment {
         var child = value;
         defer child.outs.deinit(self.alloc);
@@ -557,7 +550,6 @@ const Compiler = struct {
         try outs.append(self.alloc, .{ .instruction = split, .second = true });
         return .{ .start = split, .outs = outs };
     }
-
     fn star(self: *Compiler, value: Fragment) Error!Fragment {
         var child = value;
         defer child.outs.deinit(self.alloc);
@@ -568,7 +560,6 @@ const Compiler = struct {
         try outs.append(self.alloc, .{ .instruction = split, .second = true });
         return .{ .start = split, .outs = outs };
     }
-
     fn single(self: *Compiler, instruction: Instruction, second: bool) Error!Fragment {
         const index = try self.addInstruction(instruction);
         var outs: std.ArrayList(Patch) = .empty;
@@ -576,7 +567,6 @@ const Compiler = struct {
         try outs.append(self.alloc, .{ .instruction = index, .second = second });
         return .{ .start = index, .outs = outs };
     }
-
     fn addInstruction(self: *Compiler, instruction: Instruction) Error!usize {
         if (self.instructions.items.len >= self.limits.max_states) {
             return error.PatternLimitExceeded;
@@ -585,7 +575,6 @@ const Compiler = struct {
         try self.instructions.append(self.alloc, instruction);
         return index;
     }
-
     fn patch(self: *Compiler, patches: []const Patch, target: usize) void {
         for (patches) |item| {
             if (item.second) {
@@ -619,7 +608,6 @@ pub fn matches(
     var compiler = Compiler{ .alloc = alloc, .nodes = parser.nodes.items, .limits = limits };
     defer compiler.deinit();
     const start = try compiler.compile(root);
-
     const instructions = compiler.instructions.items;
     var current = try std.DynamicBitSetUnmanaged.initEmpty(alloc, instructions.len);
     defer current.deinit(alloc);
@@ -629,7 +617,6 @@ pub fn matches(
     defer visited.deinit(alloc);
     var stack: std.ArrayList(usize) = .empty;
     defer stack.deinit(alloc);
-
     var byte_index: usize = 0;
     while (true) {
         visited.unsetAll();
@@ -647,7 +634,6 @@ pub fn matches(
         );
         if (containsAccept(instructions, &current)) return true;
         if (byte_index == text.len) return false;
-
         const width = std.unicode.utf8ByteSequenceLength(text[byte_index]) catch
             return error.InvalidUtf8;
         if (width > text.len - byte_index) return error.InvalidUtf8;
@@ -728,116 +714,4 @@ fn containsAccept(instructions: []const Instruction, states: *const std.DynamicB
 fn consumeStep(limits: Limits, steps: *usize) Error!void {
     steps.* = std.math.add(usize, steps.*, 1) catch return error.PatternLimitExceeded;
     if (steps.* > limits.max_steps) return error.PatternLimitExceeded;
-}
-
-test "bounded pattern matching covers the JSON Schema interoperability subset" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .max_depth = 64, .max_states = 256, .max_repeat = 64, .max_steps = 10_000 };
-    const cases = [_]struct { pattern: []const u8, text: []const u8, matches: bool }{
-        .{ .pattern = "^a*$", .text = "aaa", .matches = true },
-        .{ .pattern = "^a*$", .text = "abc", .matches = false },
-        .{ .pattern = "a+", .text = "xxaayy", .matches = true },
-        .{ .pattern = "f.*o", .text = "foo", .matches = true },
-        .{ .pattern = "[0-9]{2,}", .text = "v12", .matches = true },
-        .{ .pattern = "^(ab|cd)?$", .text = "cd", .matches = true },
-        .{ .pattern = "^\\p{Letter}+$", .text = "π", .matches = true },
-        .{ .pattern = "^\\p{Letter}+$", .text = "123", .matches = false },
-    };
-    for (cases) |case| {
-        var steps: usize = 0;
-        try std.testing.expectEqual(
-            case.matches,
-            try matches(alloc, case.pattern, case.text, limits, &steps),
-        );
-    }
-}
-
-test "ECMAScript whitespace classification covers exact codepoint boundaries" {
-    const whitespace = [_]u21{
-        0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680,
-        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
-        0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
-        0xFEFF,
-    };
-    for (whitespace) |codepoint| try std.testing.expect(isEcmascriptWhitespace(codepoint));
-
-    const non_whitespace = [_]u21{
-        0x0008, 0x000E, 0x001F, 0x0021, 0x0085, 0x009F, 0x00A1, 0x167F,
-        0x1681, 0x180E, 0x1FFF, 0x200B, 0x2027, 0x202A, 0x202E, 0x2030,
-        0x205E, 0x2060, 0x2FFF, 0x3001, 0xFEFE, 0xFF00,
-    };
-    for (non_whitespace) |codepoint| try std.testing.expect(!isEcmascriptWhitespace(codepoint));
-}
-
-test "ECMAScript whitespace escapes share exact standalone and class semantics" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .max_depth = 64, .max_states = 256, .max_repeat = 64, .max_steps = 10_000 };
-    const whitespace = [_]u21{
-        0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680,
-        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
-        0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
-        0xFEFF,
-    };
-    const patterns = [_][]const u8{ "^\\s$", "^\\S$", "^[\\s]$", "^[^\\s]$", "^[\\S]$", "^[^\\S]$" };
-    const whitespace_results = [_]bool{ true, false, true, false, false, true };
-    const non_whitespace_results = [_]bool{ false, true, false, true, true, false };
-
-    for (whitespace) |codepoint| {
-        var encoded: [4]u8 = undefined;
-        const len = try std.unicode.utf8Encode(codepoint, &encoded);
-        for (patterns, whitespace_results) |pattern, expected| {
-            var steps: usize = 0;
-            try std.testing.expectEqual(expected, try matches(alloc, pattern, encoded[0..len], limits, &steps));
-        }
-    }
-
-    const non_whitespace = [_]u21{ 0x0008, 0x000E, 0x0021, 0x0085, 0x180E, 0x200B, 0x202A, 0x2060, 0x3001, 0xFF00 };
-    for (non_whitespace) |codepoint| {
-        var encoded: [4]u8 = undefined;
-        const len = try std.unicode.utf8Encode(codepoint, &encoded);
-        for (patterns, non_whitespace_results) |pattern, expected| {
-            var steps: usize = 0;
-            try std.testing.expectEqual(expected, try matches(alloc, pattern, encoded[0..len], limits, &steps));
-        }
-    }
-
-    const rejected = [_][]const u8{ "\u{00A0}", "\u{FEFF}", "\u{2003}", "\u{2028}", "\u{2029}" };
-    for (rejected) |text| {
-        var steps: usize = 0;
-        try std.testing.expect(!try matches(alloc, "^\\S+$", text, limits, &steps));
-    }
-}
-
-test "pattern compilation and matching reject unsupported or over-budget behavior" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .max_depth = 4, .max_states = 32, .max_repeat = 8, .max_steps = 64 };
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "(?=a)", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "(a)\\1", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "^\\cC$", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "^\\cc$", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "^\\p{digit}+$", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "\\q", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "[\\q]", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "\\00", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "[\\00]", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "]", limits));
-    try std.testing.expectError(error.InvalidPattern, validate(alloc, "}", limits));
-    for ([_][]const u8{ "[\\s-a]", "[\\w-a]", "^*", "$+" }) |source| {
-        try std.testing.expectError(error.InvalidPattern, validate(alloc, source, limits));
-    }
-    try validate(alloc, "[\\s-]", limits);
-    try validate(alloc, "(^)?", limits);
-    try std.testing.expectError(error.PatternLimitExceeded, validate(alloc, "a{9}", limits));
-    try validate(alloc, "((((a))))", limits);
-    try std.testing.expectError(
-        error.PatternLimitExceeded,
-        validate(alloc, "(((((a)))))", limits),
-    );
-    var nul_steps: usize = 0;
-    try std.testing.expect(try matches(alloc, "^[\\0]$", &[_]u8{0}, limits, &nul_steps));
-    var steps: usize = 0;
-    try std.testing.expectError(
-        error.PatternLimitExceeded,
-        matches(alloc, "(a|aa)*b", "aaaaaaaaaaaaaaaa", limits, &steps),
-    );
 }

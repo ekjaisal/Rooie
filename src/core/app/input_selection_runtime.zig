@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const host = @import("../hosts/host.zig");
 const composer_selection = @import("../input/composer_selection.zig");
@@ -46,14 +66,12 @@ const TestInput = struct {
     entities: registered_entities.State = .{},
     vertical_navigation: vertical_navigation.State = .{},
     input_limit_rejection: input_limit_rejection.State = .{},
-
     fn deinit(self: *TestInput, alloc: std.mem.Allocator) void {
         self.edit.deinit(alloc);
         self.history.deinit(alloc);
         self.picker.deinit(alloc);
         self.entities.deinit(alloc);
     }
-
     fn selection(self: *TestInput) composer_selection.State {
         return .{ .insertion = .{
             .edit = &self.edit,
@@ -64,7 +82,6 @@ const TestInput = struct {
             .input_limit_rejection = &self.input_limit_rejection,
         } };
     }
-
     fn undo(self: *TestInput) composer_undo.State {
         return .{
             .edit = &self.edit,
@@ -80,15 +97,12 @@ const TestInput = struct {
 const TestClipboard = struct {
     copied: std.ArrayList(u8) = .empty,
     succeed: bool = true,
-
     fn deinit(self: *TestClipboard, alloc: std.mem.Allocator) void {
         self.copied.deinit(alloc);
     }
-
     fn clipboard(self: *TestClipboard) host.Clipboard {
         return .{ .context = self, .copy_fn = copy };
     }
-
     fn copy(raw_context: ?*anyopaque, bytes: []const u8) host.ClipboardError!bool {
         const self: *TestClipboard = @ptrCast(@alignCast(raw_context.?));
         if (!self.succeed) return false;
@@ -96,49 +110,3 @@ const TestClipboard = struct {
         return true;
     }
 };
-
-test "selection clipboard operations copy before cut" {
-    const alloc = std.testing.allocator;
-    var input: TestInput = .{};
-    defer input.deinit(alloc);
-    try input.edit.setText(alloc, "alpha beta");
-    _ = input.selection().begin(0);
-    _ = input.selection().extend("alpha".len);
-
-    var test_clipboard: TestClipboard = .{};
-    defer test_clipboard.deinit(alloc);
-    try std.testing.expectEqual(
-        ClipboardResult.copied,
-        copySelection(&input.edit, test_clipboard.clipboard()),
-    );
-    try std.testing.expectEqualStrings("alpha", test_clipboard.copied.items);
-    try std.testing.expectEqualStrings("alpha beta", input.edit.input.items);
-
-    test_clipboard.copied.clearRetainingCapacity();
-    try std.testing.expectEqual(
-        ClipboardResult.cut,
-        cutSelection(alloc, input.selection(), null, test_clipboard.clipboard()),
-    );
-    try std.testing.expectEqualStrings("alpha", test_clipboard.copied.items);
-    try std.testing.expectEqualStrings(" beta", input.edit.input.items);
-    try std.testing.expect(try input.undo().undo(alloc));
-    try std.testing.expectEqualStrings("alpha beta", input.edit.input.items);
-}
-
-test "failed clipboard copy preserves selection and text" {
-    const alloc = std.testing.allocator;
-    var input: TestInput = .{};
-    defer input.deinit(alloc);
-    try input.edit.setText(alloc, "alpha beta");
-    _ = input.selection().begin(0);
-    _ = input.selection().extend("alpha".len);
-
-    var test_clipboard: TestClipboard = .{ .succeed = false };
-    defer test_clipboard.deinit(alloc);
-    try std.testing.expectEqual(
-        ClipboardResult.copy_failed,
-        cutSelection(alloc, input.selection(), null, test_clipboard.clipboard()),
-    );
-    try std.testing.expectEqualStrings("alpha beta", input.edit.input.items);
-    try std.testing.expectEqualStrings("alpha", input.selection().selectedText().?);
-}

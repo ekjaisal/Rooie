@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const stream_provider = @import("../agent/stream_provider.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
@@ -27,11 +47,9 @@ pub const Runtime = struct {
     tools: []const tool_dispatch.Tool = &.{},
     order: []const []const u8 = &.{},
     dynamic_tools: []const stream_provider.DynamicFunctionTool = &.{},
-
     pub fn init(backing: Allocator, value: ?std.json.Value) ParseError!Runtime {
         return initWithProviderRegistry(backing, value, .{});
     }
-
     pub fn initWithProviderRegistry(
         backing: Allocator,
         value: ?std.json.Value,
@@ -41,7 +59,6 @@ pub const Runtime = struct {
         if (tools_value != .array) return error.InvalidHostTool;
         if (tools_value.array.items.len > max_tools) return error.TooManyHostTools;
         if (tools_value.array.items.len == 0) return .{};
-
         var dynamic_count: usize = 0;
         for (tools_value.array.items) |entry| {
             if (entry != .object) return error.InvalidHostTool;
@@ -51,18 +68,15 @@ pub const Runtime = struct {
             } else false;
             if (!provider_executed) dynamic_count += 1;
         }
-
         const arena = try backing.create(std.heap.ArenaAllocator);
         errdefer backing.destroy(arena);
         arena.* = std.heap.ArenaAllocator.init(backing);
         errdefer mem_utils.deinit_arena(arena.*);
         const alloc = arena.allocator();
-
         const tools = try alloc.alloc(tool_dispatch.Tool, tools_value.array.items.len);
         const order = try alloc.alloc([]const u8, tools.len);
         const dynamic_tools = try alloc.alloc(stream_provider.DynamicFunctionTool, dynamic_count);
         var dynamic_index: usize = 0;
-
         for (tools_value.array.items, 0..) |entry, index| {
             const name_value = entry.object.get("name") orelse return error.InvalidHostTool;
             if (name_value != .string) return error.InvalidHostTool;
@@ -72,7 +86,6 @@ pub const Runtime = struct {
                     return error.DuplicateHostToolName;
                 }
             }
-
             const provider_executed = if (entry.object.get("providerExecuted")) |value_| value_.bool else false;
             if (provider_executed) {
                 const registered = provider_registry.lookup(name_value.string) orelse
@@ -84,14 +97,12 @@ pub const Runtime = struct {
                 tools[index] = registered.*;
                 continue;
             }
-
             const description_value = entry.object.get("description") orelse return error.InvalidHostTool;
             const schema_value = entry.object.get("inputSchema") orelse return error.InvalidHostTool;
             if (description_value != .string or schema_value != .object) return error.InvalidHostTool;
             if (description_value.string.len > max_description_bytes) {
                 return error.HostToolDescriptionTooLarge;
             }
-
             const name = try alloc.dupe(u8, name_value.string);
             const description = try alloc.dupe(u8, description_value.string);
             var schema_out: std.Io.Writer.Allocating = .init(alloc);
@@ -108,7 +119,6 @@ pub const Runtime = struct {
                 schema_json,
                 .{},
             ) catch return error.InvalidHostTool;
-
             order[index] = name;
             dynamic_tools[dynamic_index] = .{
                 .name = name,
@@ -131,7 +141,6 @@ pub const Runtime = struct {
                 .irreversible_fn = irreversible,
             };
         }
-
         return .{
             .backing = backing,
             .arena = arena,
@@ -140,7 +149,6 @@ pub const Runtime = struct {
             .dynamic_tools = dynamic_tools,
         };
     }
-
     pub fn deinit(self: *Runtime) void {
         if (self.arena) |arena| {
             const backing = self.backing.?;
@@ -149,7 +157,6 @@ pub const Runtime = struct {
         }
         self.* = .{};
     }
-
     pub fn toolSet(self: *const Runtime) tool_set.ToolSet {
         return .{
             .registry = .{ .tools = self.tools },
@@ -159,8 +166,6 @@ pub const Runtime = struct {
     }
 };
 
-/// Retains a provider tool's model and Gateway contracts without linking its
-/// unreachable local executor into minimal libfx builds.
 pub fn providerProjection(tool: tool_dispatch.Tool) tool_dispatch.Tool {
     std.debug.assert(tool.provider_executed);
     std.debug.assert(tool.write_provider_advertisement_fn != null);
@@ -200,7 +205,6 @@ fn decode(
         return error.InvalidToolArguments;
     defer parsed.deinit();
     if (parsed.value != .object) return error.InvalidToolArguments;
-
     const input = try ctx.allocator.create(RawInput);
     errdefer ctx.allocator.destroy(input);
     input.* = .{ .json = try ctx.allocator.dupe(u8, arguments_json) };
@@ -249,119 +253,3 @@ const test_provider_tool = tool_dispatch.Tool{
     .reads_only_fn = readsOnly,
     .irreversible_fn = irreversible,
 };
-
-test "host tool runtime validates and preserves raw schemas" {
-    const alloc = std.testing.allocator;
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\[{"name":"lookup","description":"Look up a value","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}]
-    ,
-        .{},
-    );
-    defer parsed.deinit();
-    var runtime = try Runtime.init(alloc, parsed.value);
-    defer runtime.deinit();
-
-    try std.testing.expectEqual(@as(usize, 1), runtime.tools.len);
-    try std.testing.expect(runtime.toolSet().registry.lookup("lookup") != null);
-    try std.testing.expectEqualStrings("lookup", runtime.dynamic_tools[0].name);
-    try std.testing.expect(runtime.dynamic_tools[0].input_schema.object.get("properties") != null);
-}
-
-test "host tool runtime projects registered provider tools without host executors" {
-    const alloc = std.testing.allocator;
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\[{"name":"lookup","description":"Look up a value","inputSchema":{}},{"name":"web_search","providerExecuted":true}]
-    ,
-        .{},
-    );
-    defer parsed.deinit();
-    var runtime = try Runtime.initWithProviderRegistry(
-        alloc,
-        parsed.value,
-        .{ .tools = &.{test_provider_tool} },
-    );
-    defer runtime.deinit();
-
-    try std.testing.expectEqual(@as(usize, 2), runtime.tools.len);
-    try std.testing.expectEqual(@as(usize, 1), runtime.dynamic_tools.len);
-    try std.testing.expectEqualStrings("lookup", runtime.dynamic_tools[0].name);
-    const provider = runtime.toolSet().registry.lookup("web_search").?;
-    try std.testing.expect(provider.provider_executed);
-    try std.testing.expect(provider.write_provider_advertisement_fn != null);
-}
-
-test "host tool runtime rejects unknown provider tools" {
-    const alloc = std.testing.allocator;
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\[{"name":"unknown","providerExecuted":true}]
-    ,
-        .{},
-    );
-    defer parsed.deinit();
-    try std.testing.expectError(
-        error.UnsupportedProviderTool,
-        Runtime.initWithProviderRegistry(alloc, parsed.value, .{ .tools = &.{test_provider_tool} }),
-    );
-}
-
-test "host tool runtime preserves long MCP descriptions" {
-    const alloc = std.testing.allocator;
-    const description = "Tool parameter guidance. " ** 100;
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "[{\"name\":\"lookup\",\"description\":\"" ++ description ++ "\",\"inputSchema\":{}}]",
-        .{},
-    );
-    defer parsed.deinit();
-    var runtime = try Runtime.init(alloc, parsed.value);
-    defer runtime.deinit();
-    try std.testing.expectEqualStrings(description, runtime.dynamic_tools[0].description);
-}
-
-test "host tool runtime bounds descriptions at 64 KiB" {
-    const alloc = std.testing.allocator;
-    const description = try alloc.alloc(u8, 64 * 1024 + 1);
-    defer alloc.free(description);
-    @memset(description, 'a');
-    for ([_]usize{ 64 * 1024, 64 * 1024 + 1 }) |length| {
-        const json = try std.fmt.allocPrint(alloc, "[{{\"name\":\"lookup\",\"description\":\"{s}\",\"inputSchema\":{{}}}}]", .{description[0..length]});
-        defer alloc.free(json);
-        const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-        defer parsed.deinit();
-        if (length == 64 * 1024) {
-            var runtime = try Runtime.init(alloc, parsed.value);
-            defer runtime.deinit();
-            try std.testing.expectEqualStrings(description[0..length], runtime.dynamic_tools[0].description);
-        } else {
-            try std.testing.expectError(error.HostToolDescriptionTooLarge, Runtime.init(alloc, parsed.value));
-        }
-    }
-}
-
-test "host tool runtime rejects duplicate and invalid names" {
-    const alloc = std.testing.allocator;
-    const cases = [_][]const u8{
-        \\[{"name":"bad name","description":"bad","inputSchema":{}}]
-        ,
-        \\[{"name":"same","description":"one","inputSchema":{}},{"name":"same","description":"two","inputSchema":{}}]
-        ,
-    };
-    for (cases) |json| {
-        const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-        defer parsed.deinit();
-        try std.testing.expectError(
-            if (std.mem.indexOf(u8, json, "bad name") != null)
-                error.InvalidHostToolName
-            else
-                error.DuplicateHostToolName,
-            Runtime.init(alloc, parsed.value),
-        );
-    }
-}

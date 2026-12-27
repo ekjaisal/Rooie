@@ -1,8 +1,22 @@
-//! Host-owned channel for MCP servers that are served over the host's own
-//! connection instead of a process or network endpoint, such as ACP
-//! `type: "acp"` servers. Each exchange sends one modern MCP request frame and
-//! returns its JSON-RPC response frame, so Streamable HTTP parsing is reused
-//! unchanged.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const mcp_contract = @import("mcp_contract.zig");
@@ -11,30 +25,21 @@ const streamable_http = @import("streamable_http.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Request = struct {
-    /// Host-issued identifier of the server registration.
     server_id: []const u8,
-    /// Complete JSON-RPC request frame with MCP metadata in `params._meta`.
     frame: []const u8,
     control: streamable_http.Control,
     precommit: ?*mcp_contract.TransportPrecommit = null,
-    /// Largest response frame the caller accepts.
     max_response_bytes: usize,
 };
 
 pub const Carrier = struct {
     context: *anyopaque,
-    /// Returns an `alloc`-owned JSON-RPC response frame for `request.frame`.
-    /// Fails with `error.Cancelled` or `error.McpRequestTimedOut` when the
-    /// request's control ends first.
     exchange_fn: *const fn (context: *anyopaque, alloc: Allocator, request: Request) anyerror![]u8,
-
     pub fn exchange(self: Carrier, alloc: Allocator, request: Request) ![]u8 {
         return self.exchange_fn(self.context, alloc, request);
     }
 };
 
-/// Placeholder endpoint for host-channel servers. It is never dialed; its
-/// scheme fails endpoint validation if any HTTP path ever receives it.
 pub fn placeholderUrl(alloc: Allocator, server_id: []const u8) ![]u8 {
     return std.fmt.allocPrint(alloc, "acp:{s}", .{server_id});
 }

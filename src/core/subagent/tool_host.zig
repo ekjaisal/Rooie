@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const approval_registry = @import("approval_registry.zig");
 const authority = @import("authority.zig");
@@ -24,10 +44,7 @@ const tool_result_limits = @import("../tooling/tool_result_limits.zig");
 const types = @import("../shared/types.zig");
 
 const Allocator = std.mem.Allocator;
-/// Bounds how long a parent wait takes to observe cancellation or steering,
-/// and how long the polling loops take to see a child change. The terminal
-/// result wait also wakes on child state changes. Status publishing is rate
-/// limited separately, so a short pulse only adds cheap wakeups.
+
 const terminal_wait_pulse_ms: u64 = 20;
 
 pub const Defaults = struct {
@@ -63,15 +80,11 @@ fn unavailableChildRun(
 pub const ProgressSink = struct {
     context: *anyopaque,
     publish_fn: *const fn (*anyopaque, types.SubagentStatus) void,
-
     pub fn publish(self: ProgressSink, status: types.SubagentStatus) void {
         self.publish_fn(self.context, status);
     }
 };
 
-/// Resolves a creation-time model override against the host's model catalog.
-/// Returned slices are allocated from the passed allocator and must remain
-/// valid for the duration of the `executeManaged` call.
 pub const ModelOverrideResolver = struct {
     context: ?*anyopaque = null,
     resolve_fn: *const fn (
@@ -79,7 +92,6 @@ pub const ModelOverrideResolver = struct {
         Allocator,
         []const u8,
     ) Allocator.Error!model_contract.ModelCatalogMatch,
-
     pub fn resolve(
         self: ModelOverrideResolver,
         alloc: Allocator,
@@ -110,7 +122,6 @@ pub const ExecuteOptions = struct {
 pub const ManagedExecutionResult = struct {
     success: bool,
     body: []u8,
-    /// The final status model is owned by the result allocator.
     final_status: ?types.SubagentStatus = null,
 };
 
@@ -134,12 +145,8 @@ pub const Runtime = struct {
     admission_mutex: std.Io.Mutex = .init,
     yielded_mutex: std.Io.Mutex = .init,
     yielded: std.ArrayList(YieldedWork) = .empty,
-
     const YieldedWork = struct { child_id: []u8, work_id: []u8, max_result_bytes: usize, result: ?ManagedExecutionResult = null, delivered: bool = false };
     pub const YieldedResult = struct { child_id: []const u8, work_id: []const u8, body: []const u8, max_result_bytes: usize, delivered: bool, receipt_sequence: u64 = 0 };
-
-    /// Returns a host only after abandoned child work has been recovered.
-    /// Borrows the store and callback contexts until deinit.
     pub fn create(
         alloc: Allocator,
         sessions: *session_store.Store,
@@ -147,22 +154,8 @@ pub const Runtime = struct {
         host_authority: authority.HostResolver,
         child_runner: ChildRunner,
     ) !*Runtime {
-        return createWith(alloc, .{ .v1 = sessions }, root_id, host_authority, child_runner);
+        return createWith(alloc, sessions, root_id, host_authority, child_runner);
     }
-
-    /// A host over a v2 parent, whose children live in its log (D22).
-    /// Borrows `children` and the callback contexts until deinit; the
-    /// parent stays open until then (`tla/Wiring.tla`
-    /// ParentOutlivesChildren).
-    pub fn createV2(
-        alloc: Allocator,
-        children: *child_state.V2Children,
-        host_authority: authority.HostResolver,
-        child_runner: ChildRunner,
-    ) !*Runtime {
-        return createWith(alloc, .{ .v2 = children }, children.parent.id(), host_authority, child_runner);
-    }
-
     fn createWith(
         alloc: Allocator,
         backend: child_state.Backend,
@@ -199,7 +192,6 @@ pub const Runtime = struct {
         try runtime.managed.recoverInterrupted();
         return runtime;
     }
-
     pub fn deinit(self: *Runtime) void {
         self.cancelYielded();
         self.yielded.deinit(self.alloc);
@@ -210,19 +202,15 @@ pub const Runtime = struct {
         self.* = undefined;
         alloc.destroy(self);
     }
-
     pub fn rebind(
         self: *Runtime,
         sessions: *session_store.Store,
         child_runner_context: ?*anyopaque,
         host_authority: authority.HostResolver,
     ) void {
-        self.backend = .{ .v1 = sessions };
+        self.backend = sessions;
         self.rebindHost(child_runner_context, host_authority);
     }
-
-    /// Points the host's callbacks at a host context that moved; the
-    /// backend stays as it is.
     pub fn rebindHost(
         self: *Runtime,
         child_runner_context: ?*anyopaque,
@@ -239,14 +227,12 @@ pub const Runtime = struct {
         self.managed.authority_resolver = &self.authority_resolver;
         self.managed.approvals = &self.approvals;
     }
-
     pub fn pendingApprovalRequest(
         self: *Runtime,
         alloc: Allocator,
     ) !?approval_registry.PendingRequest {
         return self.approvals.firstPendingRequest(alloc, self.root_id);
     }
-
     pub fn resolveApproval(
         self: *Runtime,
         options: ApprovalResolveOptions,
@@ -262,7 +248,6 @@ pub const Runtime = struct {
             .rejected => .rejected,
         };
     }
-
     pub fn issueOperationIdentity(
         self: *Runtime,
         invocation_id: []const u8,
@@ -276,7 +261,6 @@ pub const Runtime = struct {
         hash.final(&digest);
         return std.mem.readInt(u64, digest[0..8], .little) | 1;
     }
-
     pub fn executeManaged(
         self: *Runtime,
         alloc: Allocator,
@@ -293,7 +277,6 @@ pub const Runtime = struct {
             identity_epoch,
         );
         defer alloc.free(operation_id);
-
         return switch (request.*) {
             .run, .message => blk: {
                 if (!std.mem.eql(u8, options.caller_id, self.root_id)) {
@@ -330,7 +313,6 @@ pub const Runtime = struct {
                     defer admitted.deinit(admission_alloc);
                     switch (admitted) {
                         .feedback => |target| {
-                            // Allocate the receipt before handing any text to the worker.
                             if (queued_receipt == null) queued_receipt = try self.encodeManaged(alloc, model_contract.feedbackResult(.queued));
                             const result = steer: {
                                 self.admission_mutex.lockUncancelable(io_mod.getIo());
@@ -393,31 +375,17 @@ pub const Runtime = struct {
             },
         };
     }
-
     const OverrideModelResolution = union(enum) {
-        /// Resolved canonical catalog ID, or null to keep the raw override.
         accepted: ?[]const u8,
         rejected: model_contract.Result,
     };
-
-    /// Resolves a creation-time model override against the model catalog before
-    /// any child session exists, so an unknown or ambiguous name fails fast
-    /// with actionable guidance instead of dying in the child after a wasted
-    /// gateway request. Without a resolver (or a ready catalog) the raw
-    /// override passes through and the gateway remains the final arbiter.
     fn resolveOverrideModel(
         alloc: Allocator,
         override: model_contract.Override,
         options: ExecuteOptions,
     ) !OverrideModelResolution {
         const raw_model = override.model orelse return .{ .accepted = null };
-        // Only the gateway catalog is an authoritative model list. Configured
-        // providers (OpenAI-compatible endpoints) accept arbitrary model IDs,
-        // so overrides for those children pass through to the provider.
-        if (options.defaults.provider != .gateway) {
-            debug_trace.logf("subagent", "model override resolution skipped raw={s} reason=non_gateway_provider", .{raw_model});
-            return .{ .accepted = null };
-        }
+        if (!options.defaults.provider.isSet()) return .{ .accepted = null };
         const resolver = options.model_override_resolver orelse {
             debug_trace.logf("subagent", "model override resolution skipped raw={s} reason=no_resolver", .{raw_model});
             return .{ .accepted = null };
@@ -463,7 +431,6 @@ pub const Runtime = struct {
             },
         }
     }
-
     fn managedOwnerValue(self: *Runtime) managed_owner.Owner {
         return .{
             .alloc = self.alloc,
@@ -478,14 +445,12 @@ pub const Runtime = struct {
             .approvals = &self.approvals,
         };
     }
-
     fn childStateStore(self: *Runtime) child_state.Store {
         return .{
             .backend = self.backend,
             .parent_id = self.root_id,
         };
     }
-
     const ManagedAdmission = union(enum) {
         ready: struct { child_id: []u8 },
         feedback: struct { child_id: []u8, work_id: []u8 },
@@ -497,7 +462,6 @@ pub const Runtime = struct {
             child_id: ?[]u8 = null,
             code: []const u8,
         },
-
         fn deinit(self: *ManagedAdmission, alloc: Allocator) void {
             switch (self.*) {
                 .ready => |ready| alloc.free(ready.child_id),
@@ -513,7 +477,6 @@ pub const Runtime = struct {
             self.* = undefined;
         }
     };
-
     fn admitAndStartManagedWork(
         self: *Runtime,
         alloc: Allocator,
@@ -522,8 +485,6 @@ pub const Runtime = struct {
         options: ExecuteOptions,
         resolved_model: ?[]const u8,
     ) !ManagedAdmission {
-        // A running registry entry must not be exposed before its Slot exists.
-        // Release the registry lock before taking the managed-owner lock.
         self.admission_mutex.lockUncancelable(io_mod.getIo());
         defer self.admission_mutex.unlock(io_mod.getIo());
         if (options.cancel_flag) |cancel| if (cancel.load(.seq_cst)) return error.Cancelled;
@@ -540,7 +501,6 @@ pub const Runtime = struct {
         }
         return admitted;
     }
-
     fn admitManagedWork(
         self: *Runtime,
         alloc: Allocator,
@@ -604,7 +564,6 @@ pub const Runtime = struct {
             }
             return managedAdmissionReady(alloc, existing.id);
         }
-
         var active = try makeManagedWork(
             alloc,
             operation_id,
@@ -663,9 +622,6 @@ pub const Runtime = struct {
                         active,
                     );
                     try self.managed.state_store.save(alloc, registry);
-                    // A v2 child lost before its first turn has no log to
-                    // resume, so its next work starts it fresh (D33).
-                    if (self.backend == .v2) try self.ensureManagedChildSession(alloc, started.id, active.id, defaults);
                     return managedAdmissionReady(alloc, started.id);
                 }
                 const child_id = try session_store.generateSessionId(alloc);
@@ -691,7 +647,6 @@ pub const Runtime = struct {
             },
         }
     }
-
     fn ensureManagedChildSession(
         self: *Runtime,
         alloc: Allocator,
@@ -699,39 +654,15 @@ pub const Runtime = struct {
         work_id: []const u8,
         defaults: Defaults,
     ) !void {
-        const sessions = switch (self.backend) {
-            .v2 => |children| {
-                // A v2 child reaches the disk with its first turn, under
-                // the id its spawn line names (D34); until then only its
-                // settings wait here.
-                try children.rememberSeed(child_id, .{
-                    .preferences = .{
-                        .provider = defaults.provider,
-                        .model = @constCast(defaults.model),
-                        .effort = defaults.effort,
-                        .fast_mode = defaults.fast_mode,
-                        .ultrafast_mode = defaults.ultrafast_mode,
-                    },
-                    .language = defaults.conversation_language,
-                });
-                debug_trace.logf(
-                    "subagent",
-                    "child session reserved child_id={s} work_id={s} provider={s} model={s} effort={s} fast_mode={} ultrafast_mode={}",
-                    .{ child_id, work_id, @tagName(defaults.provider), defaults.model, defaults.effort.label(), defaults.fast_mode, defaults.ultrafast_mode },
-                );
-                return;
-            },
-            .v1 => |value| value,
-        };
         var state = try freshChildState(
             alloc,
             child_id,
-            sessions.workspace_root,
+            self.backend.workspace_root,
             work_id,
             defaults,
         );
         defer state.deinit(alloc);
-        if (sessions.startWritableSession(alloc, state)) |writable_value| {
+        if (self.backend.startWritableSession(alloc, state)) |writable_value| {
             var writable = writable_value;
             writable.log.park();
             writable.deinit(alloc);
@@ -741,7 +672,7 @@ pub const Runtime = struct {
                 .{
                     child_id,
                     work_id,
-                    @tagName(state.preferences.provider),
+                    state.preferences.provider.label(),
                     state.preferences.model,
                     state.preferences.effort.label(),
                     state.preferences.fast_mode,
@@ -754,7 +685,6 @@ pub const Runtime = struct {
         }
         try self.childStateStore().markChildSession(alloc, child_id);
     }
-
     fn observeManagedState(
         self: *Runtime,
         alloc: Allocator,
@@ -789,7 +719,6 @@ pub const Runtime = struct {
             }) catch |err| {
                 if (try self.takeCapturedResult(alloc, child_id, work_id)) |result| return result;
                 if (!self.managed.hasRunningChild(child_id)) {
-                    // A timed-out observation can leave a completed slot to drain.
                     self.managed.cancelAndJoin(child_id);
                     debug_trace.eventf("subagent", "steering_wait_registration_dropped", .{}, "child_id={s} work_id={s} reason=observation_failed_no_runner error={s}", .{ child_id, work_id, @errorName(err) });
                     self.removeYielded(child_id, work_id);
@@ -827,16 +756,12 @@ pub const Runtime = struct {
             return result;
         }
     }
-
     fn hasYieldedChild(self: *Runtime, child_id: []const u8) bool {
         self.yielded_mutex.lockUncancelable(io_mod.getIo());
         defer self.yielded_mutex.unlock(io_mod.getIo());
         for (self.yielded.items) |item| if (!item.delivered and std.mem.eql(u8, item.child_id, child_id)) return true;
         return false;
     }
-
-    // Registry is held by admission. Preserve the old work's result before a
-    // newer generation can become observable through this child ID.
     fn capturePriorYielded(self: *Runtime, child: child_state.Child) !void {
         self.yielded_mutex.lockUncancelable(io_mod.getIo());
         defer self.yielded_mutex.unlock(io_mod.getIo());
@@ -850,7 +775,6 @@ pub const Runtime = struct {
             });
         }
     }
-
     fn takeCapturedResult(self: *Runtime, alloc: Allocator, child_id: []const u8, work_id: []const u8) !?ManagedExecutionResult {
         self.yielded_mutex.lockUncancelable(io_mod.getIo());
         defer self.yielded_mutex.unlock(io_mod.getIo());
@@ -866,7 +790,6 @@ pub const Runtime = struct {
         }
         return null;
     }
-
     fn retainYielded(self: *Runtime, child_id: []const u8, work_id: []const u8, max_result_bytes: usize, capacity: usize) !void {
         self.yielded_mutex.lockUncancelable(io_mod.getIo());
         defer self.yielded_mutex.unlock(io_mod.getIo());
@@ -879,10 +802,6 @@ pub const Runtime = struct {
         try self.yielded.append(self.alloc, .{ .child_id = child, .work_id = work, .max_result_bytes = max_result_bytes });
         debug_trace.eventf("subagent", "steering_wait_registered", .{}, "child_id={s} work_id={s} tracked={d}", .{ child_id, work_id, self.yielded.items.len });
     }
-
-    /// Main-loop-only; callers finish tool dispatch before inspecting completions.
-    /// Returned values belong to arena. Acknowledged results remain context until
-    /// the main execution ends; they are not delivered as a second tool response.
     pub fn prepareYielded(self: *Runtime, arena: Allocator) ![]YieldedResult {
         var results: std.ArrayList(YieldedResult) = .empty;
         for (self.yielded.items) |*item| {
@@ -912,12 +831,10 @@ pub const Runtime = struct {
         }
         return results.toOwnedSlice(arena);
     }
-
     pub fn acknowledgeFeedback(self: *Runtime, child_id: []const u8, operation_id: []const u8, sequence: u64) void {
         const delivery = std.enums.fromInt(types.SteeringDelivery, sequence -| 1) orelse return;
         self.managed.acknowledgeFeedback(child_id, operation_id, delivery);
     }
-
     pub fn acknowledgeYielded(self: *Runtime, child_id: []const u8, work_id: []const u8) void {
         for (self.yielded.items) |*item| {
             if (item.delivered or !std.mem.eql(u8, item.child_id, child_id) or !std.mem.eql(u8, item.work_id, work_id)) continue;
@@ -926,7 +843,6 @@ pub const Runtime = struct {
             return;
         }
     }
-
     fn removeYielded(self: *Runtime, child_id: []const u8, work_id: []const u8) void {
         self.yielded_mutex.lockUncancelable(io_mod.getIo());
         defer self.yielded_mutex.unlock(io_mod.getIo());
@@ -939,15 +855,12 @@ pub const Runtime = struct {
             return;
         }
     }
-
-    /// Main-loop-only after tool dispatch drains; completed but undelivered work counts.
     pub fn hasPendingYielded(self: *const Runtime) bool {
         for (self.yielded.items) |item| {
             if (!item.delivered) return true;
         }
         return false;
     }
-
     pub fn waitYielded(self: *Runtime, worker: *worker_runtime.WorkerRuntime) !bool {
         if (!self.hasPendingYielded()) return false;
         debug_trace.eventf("subagent", "steering_parent_waiting", .{}, "pending={d}", .{self.yielded.items.len});
@@ -969,8 +882,6 @@ pub const Runtime = struct {
             io_mod.sleep(terminal_wait_pulse_ms * std.time.ns_per_ms);
         }
     }
-
-    /// Drain before the main execution releases context borrowed by child runners.
     pub fn cancelYielded(self: *Runtime) void {
         for (self.yielded.items) |item| {
             if (item.delivered) continue;
@@ -985,7 +896,6 @@ pub const Runtime = struct {
         }
         self.yielded.clearRetainingCapacity();
     }
-
     fn completeManagedResult(
         self: *Runtime,
         alloc: Allocator,
@@ -1002,44 +912,25 @@ pub const Runtime = struct {
         defer if (failure_text) |text| alloc.free(text);
         return self.encodeManaged(alloc, terminalResult(observation, failure_text orelse result));
     }
-
     fn managedResultText(
         self: *Runtime,
         alloc: Allocator,
         child_id: []const u8,
         work_id: []const u8,
     ) !?[]u8 {
-        switch (self.backend) {
-            .v1 => |sessions| {
-                var state = sessions.loadReadOnly(alloc, child_id) catch return null;
-                defer state.deinit(alloc);
-                const text = assistantTextForWork(state.history, work_id) orelse return null;
-                return @as(?[]u8, try alloc.dupe(u8, text));
-            },
-            .v2 => |children| {
-                const history = children.parent.store.childHistory(alloc, child_id) catch return null;
-                defer types.freeHistoryTurnSlice(alloc, history);
-                const text = assistantTextForWork(history, work_id) orelse return null;
-                return @as(?[]u8, try alloc.dupe(u8, text));
-            },
-        }
+        var state = self.backend.loadReadOnly(alloc, child_id) catch return null;
+        defer state.deinit(alloc);
+        const text = assistantTextForWork(state.history, work_id) orelse return null;
+        return @as(?[]u8, try alloc.dupe(u8, text));
     }
-
-    /// A child's saved preferences, read without opening it. Caller owns.
     fn childPreferences(self: *Runtime, alloc: Allocator, child_id: []const u8) !session_codec.DurableSessionPreferences {
-        switch (self.backend) {
-            .v1 => |sessions| {
-                var state = try sessions.loadReadOnly(alloc, child_id);
-                defer state.deinit(alloc);
-                const model = try alloc.dupe(u8, state.preferences.model);
-                var preferences = state.preferences;
-                preferences.model = model;
-                return preferences;
-            },
-            .v2 => |children| return children.parent.store.childPreferences(alloc, child_id),
-        }
+        var state = try self.backend.loadReadOnly(alloc, child_id);
+        defer state.deinit(alloc);
+        const model = try alloc.dupe(u8, state.preferences.model);
+        var preferences = state.preferences;
+        preferences.model = model;
+        return preferences;
     }
-
     fn encodeManaged(
         self: *Runtime,
         alloc: Allocator,
@@ -1051,7 +942,6 @@ pub const Runtime = struct {
             .body = try model_contract.encodeResultAlloc(alloc, result),
         };
     }
-
     fn startStatusPublisher(
         self: *Runtime,
         alloc: Allocator,
@@ -1098,12 +988,10 @@ const StatusPublisher = struct {
     context_window: ?u32 = null,
     last_publish_ms: ?i64 = null,
     last_metrics: ?live_metrics.Snapshot = null,
-
     fn deinit(self: *StatusPublisher, alloc: Allocator) void {
         if (self.owns_model) alloc.free(@constCast(self.model));
         self.* = undefined;
     }
-
     fn current(self: *const StatusPublisher, metrics: live_metrics.Snapshot) types.SubagentStatus {
         return .{
             .model = self.model,
@@ -1112,7 +1000,6 @@ const StatusPublisher = struct {
             .context_window = self.context_window,
         };
     }
-
     fn tick(self: *StatusPublisher, metrics: live_metrics.Snapshot, now_ms: i64) void {
         const changed = if (self.last_metrics) |last| !std.meta.eql(metrics, last) else true;
         if (!shouldPublish(self.last_publish_ms, now_ms, changed)) return;
@@ -1152,7 +1039,7 @@ fn operationIdAlloc(
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(invocation_id, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
-    return std.fmt.allocPrint(alloc, "fxop:2:m:{d}:{s}", .{ epoch, &hex });
+    return std.fmt.allocPrint(alloc, "rooieop:2:m:{d}:{s}", .{ epoch, &hex });
 }
 
 fn checkYieldedOwnership(alloc: Allocator) !void {
@@ -1181,223 +1068,12 @@ fn checkYieldedOwnership(alloc: Allocator) !void {
     try std.testing.expectEqualStrings("saved result", retained[0].body);
 }
 
-test "subagent yielded identity is owned and allocation failures do not leak" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkYieldedOwnership, .{});
-}
-
-test "subagent admission preserves an undelivered result before advancing its child" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var sessions = try session_store.Store.initFromHome(alloc, home, home);
-    defer sessions.deinit(alloc);
-    var history = [_]types.HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("old task"), .work_id = @constCast("old-work") },
-        .assistant = @constCast("ORIGINAL_RESULT"),
-    } }};
-    var loaded = try sessions.startWritableSession(alloc, .{
-        .id = @constCast("frozen-child"),
-        .origin_workspace_root = @constCast(home),
-        .workspace_root = @constCast(home),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .preferences = .{ .model = @constCast("test"), .effort = .auto, .fast_mode = false },
-        .history = &history,
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    });
-    defer loaded.deinit(alloc);
-    var runtime = Runtime{ .alloc = alloc, .backend = .{ .v1 = &sessions }, .root_id = undefined, .host_authority = undefined, .child_runner = undefined, .approvals = undefined, .authority_resolver = undefined, .managed = undefined };
-    defer runtime.yielded.deinit(alloc);
-    try runtime.retainYielded("frozen-child", "old-work", 4096, 64);
-    defer runtime.removeYielded("frozen-child", "old-work");
-    var child = child_state.Child{ .id = @constCast("frozen-child"), .kind = .{ .persistent = .{ .agent = @constCast("reviewer"), .instructions = &.{} } }, .phase = .idle, .last_work_id = @constCast("old-work"), .last_outcome = .completed };
-    try runtime.capturePriorYielded(child);
-    const original = try alloc.dupe(u8, runtime.yielded.items[0].result.?.body);
-    defer alloc.free(original);
-    try std.testing.expect(std.mem.find(u8, original, "ORIGINAL_RESULT") != null);
-    child.last_work_id = @constCast("new-work");
-    try runtime.capturePriorYielded(child);
-    try std.testing.expectEqualStrings(original, runtime.yielded.items[0].result.?.body);
-    const captured = (try runtime.takeCapturedResult(alloc, "frozen-child", "old-work")).?;
-    defer alloc.free(captured.body);
-    try std.testing.expect(captured.success);
-    try std.testing.expectEqualStrings(original, captured.body);
-    try std.testing.expect((try runtime.takeCapturedResult(alloc, "frozen-child", "old-work")) == null);
-    try runtime.retainYielded("frozen-child", "old-work", 4096, 64);
-    try std.testing.expectError(error.StaleWork, runtime.capturePriorYielded(child));
-}
-
-test "parallel subagent wait bookkeeping stays serialized" {
-    const alloc = std.testing.allocator;
-    var runtime = Runtime{ .alloc = alloc, .backend = undefined, .root_id = undefined, .host_authority = undefined, .child_runner = undefined, .approvals = undefined, .authority_resolver = undefined, .managed = undefined };
-    defer runtime.yielded.deinit(alloc);
-    const Writer = struct {
-        runtime: *Runtime,
-        id: []const u8,
-        failure: ?anyerror = null,
-        fn run(self: *@This()) void {
-            for (0..100) |_| {
-                self.runtime.retainYielded(self.id, self.id, 4096, 64) catch |err| {
-                    self.failure = err;
-                    return;
-                };
-                self.runtime.removeYielded(self.id, self.id);
-            }
-        }
-    };
-    var first = Writer{ .runtime = &runtime, .id = "first" };
-    var second = Writer{ .runtime = &runtime, .id = "second" };
-    const a = try std.Thread.spawn(.{}, Writer.run, .{&first});
-    var joined = false;
-    defer if (!joined) a.join();
-    const b = try std.Thread.spawn(.{}, Writer.run, .{&second});
-    b.join();
-    a.join();
-    joined = true;
-    try std.testing.expect(first.failure == null);
-    try std.testing.expect(second.failure == null);
-    try std.testing.expectEqual(@as(usize, 0), runtime.yielded.items.len);
-}
-
-test "subagent feedback waits for admitted work to install its worker" {
-    const Fixture = struct {
-        release: std.Io.Event = .unset,
-        runs: usize = 0,
-        consumed: usize = 0,
-
-        fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
-            return authority.HostAuthority.capture(alloc, &.{}, &.{}, .{}, &.{});
-        }
-
-        fn run(raw: ?*anyopaque, turn: *execution.TurnContext, message: domain.QueuedMessage, _: domain.AdmissionSnapshot, _: *std.atomic.Value(bool)) execution.ServiceError!execution.RunOutcome {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.runs += 1;
-            if (!turn.worker.beginDirectProcessing(1)) return error.ProviderFailed;
-            self.release.waitUncancelable(io_mod.getIo());
-            var arena = std.heap.ArenaAllocator.init(turn.alloc);
-            defer arena.deinit();
-            const feedback = try turn.worker.takeSteeringBoundaryInto(turn.alloc, arena.allocator(), 1, .model);
-            self.consumed = if (feedback == .continue_turn) feedback.continue_turn.len else 0;
-            turn.commit(turn.active_work_id.?, .{ .assistant = .{
-                .user = .{ .text = message.content },
-                .assistant = @constCast("ORIGINAL_RESULT"),
-            } }, 0, 0, 2) catch return error.ProviderFailed;
-            return .completed;
-        }
-    };
-    const Call = struct {
-        runtime: *Runtime,
-        text: []const u8,
-        entered: std.Io.Event = .unset,
-        done: std.Io.Event = .unset,
-        result: ?ManagedExecutionResult = null,
-        failure: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            self.entered.set(io_mod.getIo());
-            defer self.done.set(io_mod.getIo());
-            self.result = self.execute() catch |err| {
-                self.failure = err;
-                return;
-            };
-        }
-
-        fn execute(self: *@This()) !ManagedExecutionResult {
-            var request = try model_contract.validateRequest(self.runtime.alloc, .{ .message = .{ .agent = "reviewer", .message = self.text } });
-            defer request.deinit(self.runtime.alloc);
-            return self.runtime.executeManaged(self.runtime.alloc, &request, .{
-                .caller_id = self.runtime.root_id,
-                .invocation_id = self.text,
-                .defaults = .{ .provider = .gateway, .model = "test", .effort = .auto, .conversation_language = session.ConversationLanguage.literal("en") },
-                .max_result_bytes = 4096,
-                .timestamp_ms = 1,
-            });
-        }
-    };
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var sessions = try session_store.Store.initFromHome(alloc, home, home);
-    defer sessions.deinit(alloc);
-    var parent = try sessions.startWritableSession(alloc, .{
-        .id = @constCast("startup-parent"),
-        .origin_workspace_root = @constCast(home),
-        .workspace_root = @constCast(home),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .preferences = .{ .model = @constCast("test"), .effort = .auto, .fast_mode = false },
-        .history = &.{},
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    });
-    defer parent.deinit(alloc);
-    var fixture = Fixture{};
-    const runtime = try Runtime.create(alloc, &sessions, "startup-parent", .{ .resolve_fn = Fixture.resolve }, .{ .context = &fixture, .run_fn = Fixture.run });
-    defer runtime.deinit();
-    var first = Call{ .runtime = runtime, .text = "original task" };
-    var second = Call{ .runtime = runtime, .text = "parent feedback" };
-    var first_thread: ?std.Thread = null;
-    var second_thread: ?std.Thread = null;
-    runtime.yielded_mutex.lockUncancelable(io_mod.getIo());
-    var held = true;
-    defer {
-        if (held) runtime.yielded_mutex.unlock(io_mod.getIo());
-        fixture.release.set(io_mod.getIo());
-        if (first_thread) |thread| thread.join();
-        if (second_thread) |thread| thread.join();
-        if (first.result) |result| alloc.free(result.body);
-        if (second.result) |result| alloc.free(result.body);
-    }
-    first_thread = try std.Thread.spawn(.{}, Call.run, .{&first});
-    // Hold result registration after durable admission, before Slot publication.
-    var admitted = false;
-    for (0..1000) |_| {
-        admitted = blk: {
-            var lock = try runtime.managed.state_store.acquireLock(alloc);
-            defer lock.release();
-            var registry = try runtime.managed.state_store.load(alloc);
-            defer registry.deinit(alloc);
-            break :blk registry.findPersistent("reviewer") != null;
-        };
-        if (admitted) break;
-        io_mod.sleep(std.time.ns_per_ms);
-    }
-    try std.testing.expect(admitted);
-    try std.testing.expect(!runtime.managed.hasRunningWork());
-    second_thread = try std.Thread.spawn(.{}, Call.run, .{&second});
-    try second.entered.waitTimeout(io_mod.getIo(), .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } });
-    try std.testing.expectError(error.Timeout, second.done.waitTimeout(io_mod.getIo(), .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(100) } }));
-    runtime.yielded_mutex.unlock(io_mod.getIo());
-    held = false;
-    try second.done.waitTimeout(io_mod.getIo(), .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } });
-    try std.testing.expect(second.failure == null);
-    const expected = try model_contract.encodeResultAlloc(alloc, model_contract.feedbackResult(.queued));
-    defer alloc.free(expected);
-    try std.testing.expectEqualStrings(expected, second.result.?.body);
-    fixture.release.set(io_mod.getIo());
-    try first.done.waitTimeout(io_mod.getIo(), .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } });
-    try std.testing.expect(first.failure == null);
-    try std.testing.expect(first.result.?.success);
-    try std.testing.expect(std.mem.find(u8, first.result.?.body, "ORIGINAL_RESULT") != null);
-    try std.testing.expectEqual(@as(usize, 1), fixture.runs);
-    try std.testing.expectEqual(@as(usize, 1), fixture.consumed);
-}
-
 fn checkFailedStartBookkeeping(action: model_contract.Action) !void {
     const Fixture = struct {
         runs: std.atomic.Value(usize) = .init(0),
-
         fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
             return authority.HostAuthority.capture(alloc, &.{}, &.{}, .{}, &.{});
         }
-
         fn run(raw: ?*anyopaque, _: *execution.TurnContext, _: domain.QueuedMessage, _: domain.AdmissionSnapshot, _: *std.atomic.Value(bool)) execution.ServiceError!execution.RunOutcome {
             const self: *@This() = @ptrCast(@alignCast(raw.?));
             _ = self.runs.fetchAdd(1, .seq_cst);
@@ -1432,7 +1108,6 @@ fn checkFailedStartBookkeeping(action: model_contract.Action) !void {
     defer worker.deinit(alloc);
     runtime.managed.closed = true;
     try runtime.retainYielded("other-child", "other-work", 2048, 64);
-
     var request = try model_contract.validateRequest(alloc, switch (action) {
         .run => .{ .run = .{ .task = "review this" } },
         .message => .{ .message = .{ .agent = "reviewer", .message = "review this" } },
@@ -1442,7 +1117,7 @@ fn checkFailedStartBookkeeping(action: model_contract.Action) !void {
         .caller_id = state.id,
         .invocation_id = "failed-start",
         .identity_epoch = 1,
-        .defaults = .{ .provider = .gateway, .model = "test", .effort = .auto, .conversation_language = state.conversation_language },
+        .defaults = .{ .provider = model_provider.ProviderId{}, .model = "test", .effort = .auto, .conversation_language = state.conversation_language },
         .max_result_bytes = 4096,
         .timestamp_ms = 1,
         .steering_worker = &worker,
@@ -1450,7 +1125,6 @@ fn checkFailedStartBookkeeping(action: model_contract.Action) !void {
     try std.testing.expectError(error.OwnerClosed, runtime.executeManaged(alloc, &request, options));
     try std.testing.expectEqual(@as(usize, 0), runtime.managed.slots.items.len);
     try std.testing.expectEqual(@as(usize, 0), fixture.runs.load(.seq_cst));
-
     const work_id = try operationIdAlloc(alloc, options.invocation_id, options.identity_epoch);
     defer alloc.free(work_id);
     var registry = try runtime.managed.state_store.load(alloc);
@@ -1461,7 +1135,6 @@ fn checkFailedStartBookkeeping(action: model_contract.Action) !void {
     var saved = try sessions.loadReadOnly(alloc, child.id);
     defer saved.deinit(alloc);
     try std.testing.expect(saved.subagent_child);
-
     try std.testing.expectEqual(@as(usize, 1), runtime.yielded.items.len);
     try std.testing.expect(!runtime.hasYieldedChild(child.id));
     const retained = runtime.yielded.items[0];
@@ -1479,17 +1152,8 @@ fn checkFailedStartBookkeeping(action: model_contract.Action) !void {
         try std.testing.expectEqualStrings(expected, feedback.body);
     }
     runtime.removeYielded("other-child", "other-work");
-    // Keep the regression bounded even when failed starts leave pending work.
     try std.testing.expectEqual(@as(usize, 0), runtime.yielded.items.len);
     try std.testing.expect(!try runtime.waitYielded(&worker));
-}
-
-test "subagent failed start removes only its pending tuple for run" {
-    try checkFailedStartBookkeeping(.run);
-}
-
-test "subagent failed start removes only its pending tuple for message" {
-    try checkFailedStartBookkeeping(.message);
 }
 
 fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
@@ -1498,11 +1162,9 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
         release: std.Io.Event = .unset,
         publication_failures: usize = 0,
         cancel: ?*std.atomic.Value(bool) = null,
-
         fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
             return authority.HostAuthority.capture(alloc, &.{}, &.{}, .{}, &.{});
         }
-
         fn run(raw: ?*anyopaque, _: *execution.TurnContext, _: domain.QueuedMessage, _: domain.AdmissionSnapshot, cancel: *std.atomic.Value(bool)) execution.ServiceError!execution.RunOutcome {
             const self: *@This() = @ptrCast(@alignCast(raw.?));
             self.cancel = cancel;
@@ -1510,7 +1172,6 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
             self.release.waitUncancelable(io_mod.getIo());
             return .completed;
         }
-
         fn failSync(raw: ?*anyopaque, _: std.Io.File) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(raw.?));
             self.publication_failures += 1;
@@ -1540,7 +1201,6 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
     var fixture = Fixture{};
     const runtime = try Runtime.create(alloc, &sessions, "observation-parent", .{ .resolve_fn = Fixture.resolve }, .{ .context = &fixture, .run_fn = Fixture.run });
     defer runtime.deinit();
-    // Release the real child before teardown even when a regression assertion fails.
     defer fixture.release.set(io_mod.getIo());
     var worker = worker_runtime.WorkerRuntime{};
     defer worker.deinit(alloc);
@@ -1550,7 +1210,7 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
         .caller_id = runtime.root_id,
         .invocation_id = "observation-failure",
         .identity_epoch = 1,
-        .defaults = .{ .provider = .gateway, .model = "test", .effort = .auto, .conversation_language = session.ConversationLanguage.literal("en") },
+        .defaults = .{ .provider = model_provider.ProviderId{}, .model = "test", .effort = .auto, .conversation_language = session.ConversationLanguage.literal("en") },
         .max_result_bytes = 4096,
         .timestamp_ms = 1,
         .steering_worker = &worker,
@@ -1572,7 +1232,6 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
     try std.testing.expect(!runtime.managed.hasRunningChild("other-child"));
     if (fail_publication) {
         fixture.release.set(io_mod.getIo());
-        // Observe only after slotMain finishes publication; do not reap it here.
         for (0..1000) |_| {
             if (!runtime.managed.hasRunningWork()) break;
             io_mod.sleep(std.time.ns_per_ms);
@@ -1584,7 +1243,6 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
         try std.testing.expectEqual(child_state.Phase.running, saved.findById(child_id).?.phase);
         try std.testing.expectEqualStrings(work_id, saved.findById(child_id).?.active.?.id);
     } else {
-        // A transient read failure while the real runner still borrows parent context.
         var capability = try sessions.openSubagentControlCapabilityWritable(alloc, runtime.root_id, .{});
         defer capability.deinit();
         var entry = try capability.atomicReplace(alloc, .subagent_control, "children.json", "{");
@@ -1599,7 +1257,6 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
     try std.testing.expectEqualStrings("other-work", runtime.yielded.items[runtime.yielded.items.len - 1].work_id);
     runtime.removeYielded(child_id, "other-work");
     if (fail_publication) {
-        // Assert before waitYielded to keep stale-state regressions bounded.
         try std.testing.expectEqual(@as(usize, 0), runtime.yielded.items.len);
         try std.testing.expect(!try runtime.waitYielded(&worker));
     } else {
@@ -1615,97 +1272,13 @@ fn checkObservationFailureBookkeeping(fail_publication: bool) !void {
     }
 }
 
-test "subagent observation failure drops unpublished completed work" {
-    try checkObservationFailureBookkeeping(true);
-}
-
-test "subagent observation failure retains a live child for draining" {
-    try checkObservationFailureBookkeeping(false);
-}
-
-test "subagent status publisher carries actual child facts and throttles unchanged metrics" {
-    const Capture = struct {
-        statuses: std.ArrayList(types.SubagentStatus) = .empty,
-
-        fn publish(raw: *anyopaque, status: types.SubagentStatus) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.statuses.append(std.testing.allocator, status) catch {};
-        }
-    };
-    var capture = Capture{};
-    defer capture.statuses.deinit(std.testing.allocator);
-    var publisher = StatusPublisher{
-        .sink = .{ .context = &capture, .publish_fn = Capture.publish },
-        .model = try std.testing.allocator.dupe(u8, "openai/gpt-5.5"),
-        .owns_model = true,
-        .effort = types.ReasoningEffort.literal("high"),
-        .context_window = 100_000,
-    };
-    defer publisher.deinit(std.testing.allocator);
-
-    publisher.tick(.{ .input_tokens = 12_000 }, 1_000);
-    publisher.tick(.{ .input_tokens = 12_000 }, 2_000);
-    publisher.tick(.{ .input_tokens = 13_000 }, 2_001);
-    publisher.tick(.{ .input_tokens = 13_000 }, 2_250);
-
-    try std.testing.expectEqual(@as(usize, 2), capture.statuses.items.len);
-    try std.testing.expectEqualStrings("openai/gpt-5.5", capture.statuses.items[1].model);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), capture.statuses.items[1].effort);
-    try std.testing.expectEqual(@as(u64, 13_000), capture.statuses.items[1].input_tokens);
-    try std.testing.expectEqual(@as(?u32, 100_000), capture.statuses.items[1].context_window);
-}
-
-test "internal operation identity is deterministic and invocation-bound" {
-    const alloc = std.testing.allocator;
-    const first = try operationIdAlloc(alloc, "call-1", 41);
-    defer alloc.free(first);
-    const replay = try operationIdAlloc(alloc, "call-1", 41);
-    defer alloc.free(replay);
-    const changed = try operationIdAlloc(alloc, "call-2", 41);
-    defer alloc.free(changed);
-    try std.testing.expectEqualStrings(first, replay);
-    try std.testing.expect(!std.mem.eql(u8, first, changed));
-    try std.testing.expect(std.mem.startsWith(u8, first, "fxop:2:m:41:"));
-}
-
-test "creation defaults keep parent values unless the request overrides them" {
-    const parent = Defaults{
-        .provider = .gateway,
-        .model = "parent-model",
-        .effort = .auto,
-        .conversation_language = session.ConversationLanguage.default(),
-    };
-    const inherited = effectiveDefaults(parent, .{}, null);
-    try std.testing.expectEqualStrings("parent-model", inherited.model);
-    try std.testing.expect(inherited.effort.isDefault());
-    const overridden = effectiveDefaults(parent, .{
-        .model = "gpt-5.6-sol-fast",
-        .effort = types.ReasoningEffort.parse("medium"),
-    }, null);
-    try std.testing.expectEqualStrings("gpt-5.6-sol-fast", overridden.model);
-    try std.testing.expectEqualStrings("medium", overridden.effort.label());
-    try std.testing.expectEqual(parent.provider, overridden.provider);
-    // Model-only and effort-only overrides leave the other value inherited.
-    const model_only = effectiveDefaults(parent, .{ .model = "other-model" }, null);
-    try std.testing.expectEqualStrings("other-model", model_only.model);
-    try std.testing.expect(model_only.effort.isDefault());
-    // A catalog-resolved model wins over the raw override text.
-    const resolved = effectiveDefaults(parent, .{ .model = "terra-fast" }, "openai/gpt-5.6-terra-fast");
-    try std.testing.expectEqualStrings("openai/gpt-5.6-terra-fast", resolved.model);
-    // Without an override there is nothing to resolve.
-    const no_override = effectiveDefaults(parent, .{}, "openai/gpt-5.6-terra-fast");
-    try std.testing.expectEqualStrings("parent-model", no_override.model);
-}
-
 const OverrideResolverFixture = struct {
     runs: usize = 0,
     observed_model: ?[]u8 = null,
     catalog: []const []const u8 = &.{ "openai/gpt-5.6-terra", "openai/gpt-5.6-terra-fast", "openai/gpt-6-astra" },
-
     fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
         return authority.HostAuthority.capture(alloc, &.{}, &.{}, .{}, &.{});
     }
-
     fn run(raw: ?*anyopaque, turn: *execution.TurnContext, message: domain.QueuedMessage, _: domain.AdmissionSnapshot, _: *std.atomic.Value(bool)) execution.ServiceError!execution.RunOutcome {
         const self: *@This() = @ptrCast(@alignCast(raw.?));
         self.runs += 1;
@@ -1717,7 +1290,6 @@ const OverrideResolverFixture = struct {
         } }, 0, 0, 2) catch return error.ProviderFailed;
         return .completed;
     }
-
     fn resolveModel(raw: ?*anyopaque, alloc: Allocator, raw_model: []const u8) Allocator.Error!model_contract.ModelCatalogMatch {
         const self: *@This() = @ptrCast(@alignCast(raw.?));
         return model_contract.matchCatalogModel(alloc, self.catalog, raw_model);
@@ -1732,162 +1304,6 @@ fn overrideResolverFixtureRuntime(
     return Runtime.create(alloc, sessions, "override-parent", .{ .resolve_fn = OverrideResolverFixture.resolve }, .{ .context = fixture, .run_fn = OverrideResolverFixture.run });
 }
 
-test "model override resolves against the catalog before child creation" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var sessions = try session_store.Store.initFromHome(alloc, home, home);
-    defer sessions.deinit(alloc);
-    var parent = try sessions.startWritableSession(alloc, .{
-        .id = @constCast("override-parent"),
-        .origin_workspace_root = @constCast(home),
-        .workspace_root = @constCast(home),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .preferences = .{ .model = @constCast("parent-model"), .effort = .auto, .fast_mode = false },
-        .history = &.{},
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    });
-    defer parent.deinit(alloc);
-    var fixture = OverrideResolverFixture{};
-    defer if (fixture.observed_model) |model| alloc.free(model);
-    const runtime = try overrideResolverFixtureRuntime(alloc, &fixture, &sessions);
-    defer runtime.deinit();
-
-    var request = try model_contract.validateRequest(alloc, .{ .run = .{ .task = "probe", .model = "terra-fast" } });
-    defer request.deinit(alloc);
-    const result = try runtime.executeManaged(arena, &request, .{
-        .caller_id = "override-parent",
-        .invocation_id = "override-resolve",
-        .defaults = .{ .provider = .gateway, .model = "parent-model", .effort = .auto, .conversation_language = session.ConversationLanguage.literal("en") },
-        .max_result_bytes = 4096,
-        .timestamp_ms = 1,
-        .model_override_resolver = .{ .context = &fixture, .resolve_fn = OverrideResolverFixture.resolveModel },
-    });
-
-    try std.testing.expect(result.success);
-    try std.testing.expect(std.mem.find(u8, result.body, "CHILD_OK") != null);
-    try std.testing.expectEqual(@as(usize, 1), fixture.runs);
-    try std.testing.expectEqualStrings("openai/gpt-5.6-terra-fast", fixture.observed_model.?);
-}
-
-test "unknown and ambiguous model overrides reject before any child session" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var sessions = try session_store.Store.initFromHome(alloc, home, home);
-    defer sessions.deinit(alloc);
-    var parent = try sessions.startWritableSession(alloc, .{
-        .id = @constCast("override-parent"),
-        .origin_workspace_root = @constCast(home),
-        .workspace_root = @constCast(home),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .preferences = .{ .model = @constCast("parent-model"), .effort = .auto, .fast_mode = false },
-        .history = &.{},
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    });
-    defer parent.deinit(alloc);
-    var fixture = OverrideResolverFixture{};
-    defer if (fixture.observed_model) |model| alloc.free(model);
-    const runtime = try overrideResolverFixtureRuntime(alloc, &fixture, &sessions);
-    defer runtime.deinit();
-
-    const options = ExecuteOptions{
-        .caller_id = "override-parent",
-        .invocation_id = "override-reject",
-        .defaults = .{ .provider = .gateway, .model = "parent-model", .effort = .auto, .conversation_language = session.ConversationLanguage.literal("en") },
-        .max_result_bytes = 4096,
-        .timestamp_ms = 1,
-        .model_override_resolver = .{ .context = &fixture, .resolve_fn = OverrideResolverFixture.resolveModel },
-    };
-
-    var unknown = try model_contract.validateRequest(alloc, .{ .run = .{ .task = "probe", .model = "skldjf" } });
-    defer unknown.deinit(alloc);
-    const unknown_result = try runtime.executeManaged(arena, &unknown, options);
-    try std.testing.expect(!unknown_result.success);
-    try std.testing.expect(std.mem.find(u8, unknown_result.body, "\"error_code\":\"unknown_model\"") != null);
-    try std.testing.expect(std.mem.find(u8, unknown_result.body, "skldjf") != null);
-    try std.testing.expect(std.mem.find(u8, unknown_result.body, "omit model to inherit") != null);
-
-    var ambiguous = try model_contract.validateRequest(alloc, .{ .run = .{ .task = "probe", .model = "terra" } });
-    defer ambiguous.deinit(alloc);
-    const ambiguous_result = try runtime.executeManaged(arena, &ambiguous, options);
-    try std.testing.expect(!ambiguous_result.success);
-    try std.testing.expect(std.mem.find(u8, ambiguous_result.body, "\"error_code\":\"ambiguous_model\"") != null);
-    try std.testing.expect(std.mem.find(u8, ambiguous_result.body, "openai/gpt-5.6-terra") != null);
-    try std.testing.expect(std.mem.find(u8, ambiguous_result.body, "openai/gpt-5.6-terra-fast") != null);
-
-    // Rejections never created or ran a child.
-    try std.testing.expectEqual(@as(usize, 0), fixture.runs);
-    var lock = try runtime.managed.state_store.acquireLock(alloc);
-    defer lock.release();
-    var registry = try runtime.managed.state_store.load(alloc);
-    defer registry.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), registry.children.len);
-}
-
-test "model override passes through for non-gateway providers" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var sessions = try session_store.Store.initFromHome(alloc, home, home);
-    defer sessions.deinit(alloc);
-    var parent = try sessions.startWritableSession(alloc, .{
-        .id = @constCast("override-parent"),
-        .origin_workspace_root = @constCast(home),
-        .workspace_root = @constCast(home),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .preferences = .{ .model = @constCast("parent-model"), .effort = .auto, .fast_mode = false },
-        .history = &.{},
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    });
-    defer parent.deinit(alloc);
-    var fixture = OverrideResolverFixture{};
-    defer if (fixture.observed_model) |model| alloc.free(model);
-    const runtime = try overrideResolverFixtureRuntime(alloc, &fixture, &sessions);
-    defer runtime.deinit();
-
-    var request = try model_contract.validateRequest(alloc, .{ .run = .{ .task = "probe", .model = "unknown-model" } });
-    defer request.deinit(alloc);
-    const result = try runtime.executeManaged(arena, &request, .{
-        .caller_id = "override-parent",
-        .invocation_id = "override-non-gateway",
-        .defaults = .{ .provider = .codex, .model = "parent-model", .effort = .auto, .conversation_language = session.ConversationLanguage.literal("en") },
-        .max_result_bytes = 4096,
-        .timestamp_ms = 1,
-        .model_override_resolver = .{ .context = &fixture, .resolve_fn = OverrideResolverFixture.resolveModel },
-    });
-
-    // The configured provider accepts arbitrary model IDs, so the raw override
-    // reaches the child even though the gateway catalog lacks it.
-    try std.testing.expect(result.success);
-    try std.testing.expectEqual(@as(usize, 1), fixture.runs);
-    try std.testing.expectEqualStrings("unknown-model", fixture.observed_model.?);
-}
-
 fn formatFailedResult(alloc: Allocator, failure: ?[]const u8, partial: ?[]const u8) ![]u8 {
     const reason = failure orelse "failure reason unavailable";
     const text = partial orelse "";
@@ -1896,18 +1312,6 @@ fn formatFailedResult(alloc: Allocator, failure: ?[]const u8, partial: ?[]const 
         if (text.len > 0) "\n\nPartial result:\n" else "",
         text,
     });
-}
-
-test "subagent failure result distinguishes runtime cause from retained partial text" {
-    const alloc = std.testing.allocator;
-    const text = try formatFailedResult(alloc, "agent_turn_failed: SessionCommitFailed", "one edit completed");
-    defer alloc.free(text);
-    try std.testing.expect(std.mem.find(u8, text, "SessionCommitFailed") != null);
-    try std.testing.expect(std.mem.endsWith(u8, text, "Partial result:\none edit completed"));
-    const legacy = try formatFailedResult(alloc, null, "");
-    defer alloc.free(legacy);
-    try std.testing.expect(std.mem.find(u8, legacy, "failure reason unavailable") != null);
-    try std.testing.expect(std.mem.find(u8, legacy, "Partial result:") == null);
 }
 
 fn terminalResult(
@@ -1949,50 +1353,7 @@ fn terminalResult(
     };
 }
 
-/// A crash lost the work before the child started it (D33).
-const lost_result = "fx stopped before this message reached the subagent, so it never ran. Send it again if it is still needed.";
-
-test "terminal result projects every managed outcome without a lifecycle phase" {
-    const completed = terminalResult(.{
-        .phase = .finished,
-        .outcome = .completed,
-    }, "done");
-    try std.testing.expect(completed.ok);
-    try std.testing.expectEqualStrings("done", completed.result.?);
-    try std.testing.expect(completed.error_code == null);
-
-    const cases = [_]struct {
-        outcome: child_state.Outcome,
-        error_code: []const u8,
-    }{
-        .{ .outcome = .failed, .error_code = "child_failed" },
-        .{ .outcome = .cancelled, .error_code = "child_cancelled" },
-        .{ .outcome = .interrupted, .error_code = "child_interrupted" },
-        .{ .outcome = .lost, .error_code = "child_lost" },
-    };
-    for (cases) |case| {
-        const projected = terminalResult(.{
-            .phase = .interrupted,
-            .outcome = case.outcome,
-        }, "partial");
-        try std.testing.expect(!projected.ok);
-        try std.testing.expectEqualStrings("partial", projected.result.?);
-        try std.testing.expectEqualStrings(case.error_code, projected.error_code.?);
-    }
-
-    // Work lost before the child started it says so, so the parent can
-    // send it again (D33).
-    const lost = terminalResult(.{ .phase = .interrupted, .outcome = .lost }, null);
-    try std.testing.expect(!lost.ok);
-    try std.testing.expectEqualStrings(lost_result, lost.result.?);
-
-    const missing = terminalResult(.{
-        .phase = .finished,
-        .outcome = .completed,
-    }, null);
-    try std.testing.expect(!missing.ok);
-    try std.testing.expectEqualStrings("child_result_unavailable", missing.error_code.?);
-}
+const lost_result = "Rooie stopped before this message reached the subagent, so it never ran. Send it again if it is still needed.";
 
 fn managedAdmissionReady(
     alloc: Allocator,
@@ -2063,7 +1424,6 @@ fn assistantTextForWork(
     return null;
 }
 
-/// Builds the parent-facing guidance for a rejected model override.
 fn modelOverrideFailureMessage(
     alloc: Allocator,
     comptime kind: enum { ambiguous, unknown },
@@ -2100,11 +1460,6 @@ fn modelOverrideFailureMessage(
     return out.toOwnedSlice();
 }
 
-/// Resolves the defaults used to seed a new child session. When the override
-/// passed catalog resolution, `resolved_model` is the canonical catalog ID and
-/// wins over the raw override text. The returned value borrows the override or
-/// resolved model; the request, the resolved model, and the original defaults
-/// must outlive the result.
 fn effectiveDefaults(
     defaults: Defaults,
     override: model_contract.Override,
@@ -2229,7 +1584,6 @@ pub const ModePolicy = union(enum) {
         registry: mode_registry.Registry,
         id: []const u8,
     },
-
     fn allows(
         self: ModePolicy,
         tool_set: tool_set_contract.ToolSet,

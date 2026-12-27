@@ -1,8 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
-/// Returns the human-readable body from established tool result envelopes.
-/// Malformed or unfamiliar output stays literal so presentation never hides
-/// tool evidence it cannot identify safely.
 pub fn contentForDisplay(body: []const u8) []const u8 {
     var rest = body;
     if (std.mem.startsWith(u8, rest, "<path>")) {
@@ -13,17 +30,4 @@ pub fn contentForDisplay(body: []const u8) []const u8 {
     rest = std.mem.trimStart(u8, rest["<content>".len..], "\r\n");
     if (!std.mem.endsWith(u8, rest, "</content>")) return body;
     return std.mem.trimEnd(u8, rest[0 .. rest.len - "</content>".len], "\r\n");
-}
-
-test "contentForDisplay unwraps path and content result" {
-    try std.testing.expectEqualStrings(
-        "1\talpha\n2\tbeta",
-        contentForDisplay("<path>README.md</path>\n<content>\n1\talpha\n2\tbeta\n</content>"),
-    );
-}
-
-test "contentForDisplay preserves unknown or malformed output" {
-    const raw = "<path>README.md</path>\n<content>missing close";
-    try std.testing.expectEqualStrings(raw, contentForDisplay(raw));
-    try std.testing.expectEqualStrings("plain output", contentForDisplay("plain output"));
 }

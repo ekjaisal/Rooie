@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const feature_catalog_runtime = @import("feature_catalog_runtime.zig");
 const legacy_elicitation_runtime = @import("legacy_elicitation_runtime.zig");
 const std = @import("std");
@@ -173,7 +193,6 @@ fn cachedResourceRead(
     self.transport.catalog_mutex.unlockShared(io_mod.getIo());
     catalog_locked = false;
     if (!has_private_candidate) return null;
-
     const private_key = try currentAuthPartition(self.transport.alloc, server, .private, deadline, cancel_flag, .{
         .alloc = self.transport.alloc,
         .runtime_generation = self.transport.generation,
@@ -248,7 +267,6 @@ fn ensureResourceUpdateSubscription(
     if (!server.capabilities.resources_subscribe or serverFeatureProtocol(server) != .modern) {
         return;
     }
-
     var resource_uris: std.ArrayList([]u8) = .empty;
     defer {
         for (resource_uris.items) |uri| self.transport.alloc.free(uri);
@@ -262,14 +280,12 @@ fn ensureResourceUpdateSubscription(
         }
     }
     try appendUniqueOwnedUri(self.transport.alloc, &resource_uris, requested_uri);
-
     try lockMutexUntil(&server.subscription_lifecycle_lock, deadline, cancel_flag);
     defer server.subscription_lifecycle_lock.unlock(io_mod.getIo());
     try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
     defer server.connection_lock.unlockShared(io_mod.getIo());
     var candidate: ?*tool_subscription.State = null;
     defer if (candidate) |subscription| subscription.stopAndDestroy();
-
     try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
     var commit_locked = true;
     defer if (commit_locked) server.catalog_commit_lock.unlock(io_mod.getIo());
@@ -282,7 +298,6 @@ fn ensureResourceUpdateSubscription(
             try appendUniqueOwnedUri(self.transport.alloc, &resource_uris, uri);
         }
     }
-
     if (server.tool_subscription) |subscription| subscription.requestStop();
     const previous = server.detachToolSubscription();
     expireMcpSnapshotsForSubscriptionHandoff(self, server);
@@ -290,7 +305,6 @@ fn ensureResourceUpdateSubscription(
     catalog_locked = false;
     server.catalog_commit_lock.unlock(io_mod.getIo());
     commit_locked = false;
-
     if (previous) |subscription| subscription.stopAndDestroy();
     candidate = server_subscriptions.createToolSubscriptionWithResources(
         self.transport.alloc,
@@ -310,7 +324,6 @@ fn ensureResourceUpdateSubscription(
         return err;
     };
     if (candidate == null) return;
-
     try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
     commit_locked = true;
     try lockRwUntil(self.transport.catalog_mutex, deadline, cancel_flag);
@@ -733,12 +746,10 @@ const FeatureContinuation = struct {
     completion: tool_mcp_runtime.InputCompletion,
     input_responses_json: ?[]const u8 = null,
     request_state_json: ?[]const u8 = null,
-
     fn deinit(self: *FeatureContinuation, alloc: Allocator) void {
         if (self.input_responses_json) |responses| alloc.free(responses);
         self.* = undefined;
     }
-
     fn finish(
         self: FeatureContinuation,
         alloc: Allocator,
@@ -759,7 +770,6 @@ fn prepareFeatureContinuation(
     request: FeatureContinuationRequest,
 ) !FeatureContinuation {
     if (round >= 8) return error.McpInputRequiredLimitExceeded;
-
     switch (request) {
         .protocol_failure => |failure| {
             const handled = try respondToLegacyUrlRequired(
@@ -921,7 +931,6 @@ pub fn listResources(
     defer operation_access.deinit();
     try operation_access.authorize(.{ .feature_server = server_name });
     if (!server.capabilities.resources) return error.McpResourcesUnsupported;
-
     if (!try self.ensureResourceCatalog(server, false, deadline, cancel_flag, access)) {
         return error.McpResourceCatalogUnavailable;
     }
@@ -930,7 +939,6 @@ pub fn listResources(
     {
         return error.McpResourceCatalogUnavailable;
     }
-
     var result = result: {
         try lockRwSharedUntil(self.transport.catalog_mutex, deadline, cancel_flag);
         defer self.transport.catalog_mutex.unlockShared(io_mod.getIo());
@@ -992,7 +1000,6 @@ pub fn listPrompts(
     defer operation_access.deinit();
     try operation_access.authorize(.{ .feature_server = server_name });
     if (!server.capabilities.prompts) return error.McpPromptsUnsupported;
-
     if (!try self.ensurePromptCatalog(server, deadline, cancel_flag, access)) {
         return error.McpPromptCatalogUnavailable;
     }
@@ -1037,7 +1044,6 @@ pub fn readResource(
     defer operation_access.deinit();
     try operation_access.authorize(.{ .feature_server = server_name });
     if (!server.capabilities.resources) return error.McpResourcesUnsupported;
-
     while (true) {
         if (!try self.ensureResourceCatalog(server, false, deadline, options.cancel_flag, options.access)) {
             return error.McpResourceCatalogUnavailable;
@@ -1151,7 +1157,6 @@ pub fn getPrompt(
     defer operation_access.deinit();
     try operation_access.authorize(.{ .feature_server = server_name });
     if (!server.capabilities.prompts) return error.McpPromptsUnsupported;
-
     while (true) {
         _ = try self.ensurePromptCatalog(server, deadline, options.cancel_flag, options.access);
         var snapshot = try feature_snapshot.snapshotPromptIdentity(
@@ -1219,7 +1224,6 @@ pub fn completeFeatureArgument(
         .prompt => if (!server.capabilities.prompts) return error.McpPromptsUnsupported,
         .resource_template => if (!server.capabilities.resources) return error.McpResourcesUnsupported,
     }
-
     while (true) {
         var snapshot = switch (reference) {
             .prompt => |name| snapshot: {

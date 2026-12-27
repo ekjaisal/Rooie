@@ -1,7 +1,27 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const config_runtime = @import("../config/config_runtime.zig");
 const process_provider = @import("../execution/process_provider.zig");
-const gateway_provider = @import("../gateway/gateway_provider.zig");
+const oauth_transport = @import("../auth/oauth_transport.zig");
 const provider_set = @import("../gateway/provider_set.zig");
 const host = @import("../hosts/host.zig");
 const host_attachments = @import("../hosts/host_attachments.zig");
@@ -16,10 +36,9 @@ pub const Config = struct {
     auth_mode: credentials.AuthMode = .local,
     default_model: []const u8,
     default_agent_step_limit: usize,
-    gateway_retry_count: usize,
-    gateway_chat_url: []const u8,
-    gateway_models_path: []const u8,
-    gateway_provider: gateway_provider.Provider,
+    retry_count: usize,
+    models_path: []const u8,
+    oauth_transport: oauth_transport.Provider,
     provider_set: provider_set.Set,
     process_provider: process_provider.Provider = process_provider.unavailable_provider,
     secret_store: host.SecretStore,
@@ -35,14 +54,8 @@ pub const Config = struct {
     context_registry: context_contract.Registry,
     mode_registry: mode_registry.Registry,
     model_override: ?[]const u8 = null,
-    /// Raw reasoning-effort override using the kernel's ReasoningEffort.parse
-    /// vocabulary. Borrowed; must outlive the server run.
     effort_override: ?[]const u8 = null,
-    /// Fast-lane override matching --fast/--no-fast. Null leaves the startup
-    /// and session defaults untouched.
     fast_override: ?bool = null,
-    /// Ultrafast-lane override. Null leaves the startup and session defaults
-    /// untouched.
     ultrafast_override: ?bool = null,
     credential_override: ?[]const u8 = null,
     home_override: ?[]const u8 = null,
@@ -54,8 +67,6 @@ pub const Config = struct {
     allow_acp_mcp: bool = true,
     allow_native_tools: bool = true,
     minimal_kernel: bool = false,
-    /// Raw prompt image and checkpoint bytes from a libfx host. Null for
-    /// hosts that only speak standard ACP, such as `fx acp`.
     host_attachments: ?host_attachments.Store = null,
 };
 
@@ -64,7 +75,6 @@ pub const RunFn = *const fn (?*anyopaque, Allocator, Config) anyerror!void;
 pub const Runner = struct {
     context: ?*anyopaque = null,
     run_fn: RunFn,
-
     pub fn run(self: Runner, alloc: Allocator, cfg: Config) !void {
         return self.run_fn(self.context, alloc, cfg);
     }

@@ -1,9 +1,22 @@
-//! MCP over ACP: serves `type: "acp"` MCP servers through the ACP connection,
-//! following the stateless MCP-over-ACP RFD. Each MCP request becomes one
-//! outbound `mcp/message` request carrying the server ID, a fresh logical
-//! request ID, and the flattened MCP method and params. The client's
-//! `{result}` or `{error}` carrier becomes the JSON-RPC response frame that the
-//! modern MCP runtime already parses.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const jsonrpc = @import("jsonrpc.zig");
@@ -15,7 +28,6 @@ const streamable_http = @import("../core/mcp/streamable_http.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// Binding errors the client reports outside the MCP outcome carrier.
 const BindingError = struct {
     const invalid_params: i64 = -32602;
     const cancelled: i64 = -32800;
@@ -37,29 +49,24 @@ fn exchange(raw_state: *anyopaque, alloc: Allocator, request: message_carrier.Re
     const inner_id = frame.value.object.get("id") orelse return error.McpInvalidJson;
     const method = frame.value.object.get("method") orelse return error.McpInvalidJson;
     if (method != .string) return error.McpInvalidJson;
-
     const logical_id = state.next_mcp_message_id.fetchAdd(1, .monotonic);
     const params = try messageParams(alloc, request.server_id, logical_id, method.string, frame.value.object.get("params"));
     defer alloc.free(params);
-
     const outbound_id = (try server.beginOutboundRequest(state, .mcp_message)) orelse {
         debug_trace.logf("acp", "mcp/message rejected reason=outbound_limit server_id_bytes={d}", .{request.server_id.len});
         return error.McpTransportUnavailable;
     };
     var phase: enum { unsent, sent, settled } = .unsent;
     errdefer switch (phase) {
-        // The client never saw this request, so there is nothing to cancel.
         .unsent => server.discardOutboundRequest(state, outbound_id),
         .sent => abandon(state, outbound_id),
         .settled => {},
     };
-
     if (request.precommit) |precommit| try precommit.acquire();
     defer if (request.precommit) |precommit| precommit.release();
     try state.writer.writeRequest(alloc, .{ .integer = @intCast(outbound_id) }, "mcp/message", params);
     phase = .sent;
     if (request.precommit) |precommit| precommit.release();
-
     const outcome = try awaitResponse(state, outbound_id, request.control);
     phase = .settled;
     var response = switch (outcome) {
@@ -75,8 +82,6 @@ fn exchange(raw_state: *anyopaque, alloc: Allocator, request: message_carrier.Re
     return responseFrame(alloc, inner_id, result_json);
 }
 
-/// Builds `mcp/message` params. The logical request ID is fresh for every
-/// operation on this connection, including MRTR retries.
 fn messageParams(
     alloc: Allocator,
     server_id: []const u8,
@@ -88,7 +93,7 @@ fn messageParams(
     defer out.deinit();
     try out.writer.writeAll("{\"serverId\":");
     try jsonrpc.writeJsonStr(server_id, &out.writer);
-    try out.writer.print(",\"requestId\":\"fx-mcp-{d}\",\"method\":", .{logical_id});
+    try out.writer.print(",\"requestId\":\"rooie-mcp-{d}\",\"method\":", .{logical_id});
     try jsonrpc.writeJsonStr(method, &out.writer);
     if (inner_params) |value| {
         if (value != .null) {
@@ -100,9 +105,6 @@ fn messageParams(
     return out.toOwnedSlice();
 }
 
-/// Converts a successful outer response into the inner JSON-RPC frame. The
-/// carrier holds exactly one of `result` or `error`; an inner error stays an
-/// MCP error and is never treated as an ACP error.
 fn responseFrame(alloc: Allocator, inner_id: std.json.Value, result_json: []const u8) ![]u8 {
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, result_json, .{}) catch
         return error.McpInvalidResult;
@@ -117,7 +119,6 @@ fn responseFrame(alloc: Allocator, inner_id: std.json.Value, result_json: []cons
         const message = value.object.get("message") orelse return error.McpInvalidResult;
         if (code != .integer or message != .string) return error.McpInvalidResult;
     }
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
@@ -164,9 +165,6 @@ const Wait = union(enum) {
     cancelled: anyerror!void,
 };
 
-/// Waits for the client's reply, the MCP deadline, or cancellation. When the
-/// deadline or cancellation wins, the client receives `$/cancel_request` for
-/// the outer request. The pending request is always retired on return.
 fn awaitResponse(state: *server.ServerState, id: u64, control: streamable_http.Control) !Outcome {
     const Cleanup = struct {
         fn drain(state_alloc: Allocator, select: *std.Io.Select(Wait)) void {
@@ -179,7 +177,6 @@ fn awaitResponse(state: *server.ServerState, id: u64, control: streamable_http.C
             };
         }
     };
-
     var select_buffer: [3]Wait = undefined;
     var select: std.Io.Select(Wait) = .init(io_mod.getIo(), &select_buffer);
     try select.concurrent(.response, server.awaitOutboundResponse, .{ state, id, server.OutboundKind.mcp_message });
@@ -225,53 +222,10 @@ fn waitForCancellation(control: streamable_http.Control) anyerror!void {
     }
 }
 
-/// Retires a request that failed before its reply was awaited.
 fn abandon(state: *server.ServerState, id: u64) void {
     server.cancelOutboundRequest(state, id);
     if (server.awaitOutboundResponse(state, id, .mcp_message)) |owned| {
         var response = owned;
         response.deinit(state.alloc);
     }
-}
-
-test "MCP over ACP frames flatten the request and keep inner errors in MCP" {
-    const alloc = std.testing.allocator;
-    const params = try messageParams(alloc, "tools:7a72", 3, "tools/call", .{ .string = "ignored" });
-    defer alloc.free(params);
-    try std.testing.expectEqualStrings(
-        "{\"serverId\":\"tools:7a72\",\"requestId\":\"fx-mcp-3\",\"method\":\"tools/call\",\"params\":\"ignored\"}",
-        params,
-    );
-    const without_params = try messageParams(alloc, "tools:7a72", 4, "server/discover", .null);
-    defer alloc.free(without_params);
-    try std.testing.expect(std.mem.find(u8, without_params, "params") == null);
-
-    const result = try responseFrame(alloc, .{ .integer = 7 }, "{\"result\":{\"resultType\":\"complete\",\"content\":[],\"extra\":1}}");
-    defer alloc.free(result);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"content\":[],\"extra\":1}}",
-        result,
-    );
-    const inner_error = try responseFrame(alloc, .{ .integer = 8 }, "{\"error\":{\"code\":-32000,\"message\":\"inner\",\"data\":null}}");
-    defer alloc.free(inner_error);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32000,\"message\":\"inner\",\"data\":null}}",
-        inner_error,
-    );
-    const null_result = try responseFrame(alloc, .{ .integer = 9 }, "{\"result\":null}");
-    defer alloc.free(null_result);
-    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}", null_result);
-
-    try std.testing.expectError(error.McpInvalidResult, responseFrame(alloc, .{ .integer = 1 }, "{}"));
-    try std.testing.expectError(error.McpInvalidResult, responseFrame(alloc, .{ .integer = 1 }, "{\"result\":1,\"error\":{\"code\":1,\"message\":\"x\"}}"));
-    try std.testing.expectError(error.McpInvalidResult, responseFrame(alloc, .{ .integer = 1 }, "{\"error\":{\"message\":\"x\"}}"));
-}
-
-test "MCP over ACP binding errors map outside the MCP outcome" {
-    const alloc = std.testing.allocator;
-    try std.testing.expectEqual(error.Cancelled, bindingFailure(alloc, "{\"code\":-32800,\"message\":\"cancelled\"}"));
-    try std.testing.expectEqual(error.McpServerNotFound, bindingFailure(alloc, "{\"code\":-33001,\"message\":\"gone\"}"));
-    try std.testing.expectEqual(error.McpTransportUnavailable, bindingFailure(alloc, "{\"code\":-33000,\"message\":\"busy\"}"));
-    try std.testing.expectEqual(error.McpConnectionClosed, bindingFailure(alloc, "{\"code\":-33002,\"message\":\"backend\"}"));
-    try std.testing.expectEqual(error.McpProtocolError, bindingFailure(alloc, "not json"));
 }

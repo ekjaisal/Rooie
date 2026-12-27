@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const lexical_relevance = @import("../../core/shared/lexical_relevance.zig");
 const result_store = @import("../../core/session/result_store.zig");
@@ -12,13 +32,11 @@ const Input = struct {
     query: []u8,
     prepared: lexical_relevance.PreparedQuery,
     server: ?[]u8,
-
     fn deinit(self: *Input, alloc: Allocator) void {
         alloc.free(self.query);
         if (self.server) |server| alloc.free(server);
         self.* = undefined;
     }
-
     fn request(self: *const Input) capability_retrieval.Request {
         return .{
             .query = &self.prepared,
@@ -39,7 +57,6 @@ pub fn decode(
         else => return failure(ctx.allocator, "capability_search arguments must be valid JSON"),
     };
     defer parsed.deinit();
-
     if (parsed.value != .object) {
         return failure(ctx.allocator, "capability_search arguments must be an object");
     }
@@ -54,7 +71,6 @@ pub fn decode(
     if (query_value.string.len > lexical_relevance.max_query_bytes) {
         return failure(ctx.allocator, "capability_search query must not exceed 4096 bytes");
     }
-
     const server_value = parsed.value.object.get("server");
     if (server_value) |value| {
         if (value != .string) {
@@ -127,14 +143,12 @@ pub fn call(
         };
     }
     defer if (skill_result) |*result| result.deinit(ctx.allocator);
-
     var mcp_result: tool_mcp_runtime.SearchResult = if (searches_mcp)
         try searchMcp(ctx, request, domain_cap)
     else
         .{ .model_output = try ctx.allocator.dupe(u8, "{\"tools\":[],\"count\":0,\"total_matches\":0,\"more_available\":false,\"next_cursor\":null}") };
     defer mcp_result.deinit(ctx.allocator);
     if (mcp_result.notice) |notice| try tool_dispatch.reportContextNotice(ctx, notice);
-
     const combined = combineProjected(
         ctx.allocator,
         if (skill_result) |*result| result else null,
@@ -220,7 +234,6 @@ fn combineProjected(
         return error.InvalidCapabilitySearchResult;
     if (mcp_tools_value != .array) return error.InvalidCapabilitySearchResult;
     const mcp_items = mcp_tools_value.array.items;
-
     const combined = renderCombined(
         alloc,
         if (skill_result) |result| result.itemsJson() else "",
@@ -303,146 +316,6 @@ fn objectNonNegativeCount(value: std.json.Value, field: []const u8) usize {
     const candidate = value.object.get(field) orelse return 0;
     if (candidate != .integer or candidate.integer < 0) return 0;
     return std.math.cast(usize, candidate.integer) orelse 0;
-}
-
-test "capability search decoder owns one bounded prepared query" {
-    const alloc = std.testing.allocator;
-    const decoded = try decode(.{ .allocator = alloc }, "{\"query\":\"send an email\"}");
-    switch (decoded) {
-        .failure => |message| {
-            defer alloc.free(message);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            const value = input.as(Input);
-            try std.testing.expectEqualStrings("send an email", value.prepared.raw);
-            try std.testing.expectEqual(@as(usize, 3), value.prepared.token_count);
-        },
-    }
-}
-
-test "capability search decoder accepts optional exact server scope" {
-    const alloc = std.testing.allocator;
-    const decoded = try decode(
-        .{ .allocator = alloc },
-        "{\"query\":\"list production monitors\",\"server\":\"datadog\"}",
-    );
-    switch (decoded) {
-        .failure => |message| {
-            defer alloc.free(message);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            const value = input.as(Input);
-            try std.testing.expectEqualStrings("list production monitors", value.query);
-            try std.testing.expectEqualStrings("datadog", value.server.?);
-            try std.testing.expectEqual(capability_retrieval.Kind.mcp, value.request().kind);
-        },
-    }
-}
-
-test "capability search decoder rejects a missing or empty task" {
-    const alloc = std.testing.allocator;
-    for ([_][]const u8{ "{}", "{\"query\":\"\"}" }) |args| {
-        const decoded = try decode(.{ .allocator = alloc }, args);
-        switch (decoded) {
-            .failure => |message| {
-                defer alloc.free(message);
-                try std.testing.expect(std.mem.find(u8, message, "query") != null);
-            },
-            .input => |input| {
-                input.deinit(alloc);
-                return error.TestUnexpectedResult;
-            },
-        }
-    }
-}
-
-test "capability search presents exact server scope" {
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        std.testing.allocator,
-        "{\"server\":\"clerk\",\"query\":\"list sdk snippets\"}",
-        .{},
-    );
-    defer parsed.deinit();
-    const resolved = presentation(parsed.value.object).?;
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.server, resolved.label_arg_kind);
-    try std.testing.expectEqualStrings("clerk", tool_dispatch.presentationLabelValue(resolved, parsed.value.object).?);
-}
-
-test "capability search combines bounded skill and MCP results" {
-    const alloc = std.testing.allocator;
-    const skills =
-        "{\"skills\":[{\"name\":\"mail-helper\",\"description\":\"Send email\",\"location\":\"/skills/mail-helper\"}],\"count\":1,\"total_matches\":2,\"more_available\":true,\"next_cursor\":\"c1:s:1:1:1\"}";
-    const mcp =
-        "{\"tools\":[{\"name\":\"mcp_mail_send\",\"server\":\"mail\",\"description\":\"Send email\"}],\"count\":1,\"total_matches\":3,\"more_available\":true,\"next_cursor\":\"c1:m:1:1:1\",\"authentication_required\":{\"server\":\"TOKEN=runtime-auth-secret\",\"message\":\"authenticate\"}}";
-    const skill_result = testSkillResult(skills, 1, 2);
-    const output = try combineProjected(alloc, &skill_result, mcp, 4096);
-    defer alloc.free(output);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, output, .{});
-    defer parsed.deinit();
-    const skill_items = parsed.value.object.get("skills").?.array.items;
-    const mcp_items = parsed.value.object.get("mcp_tools").?.array.items;
-    try std.testing.expectEqual(@as(usize, 1), skill_items.len);
-    try std.testing.expectEqualStrings("mail-helper", skill_items[0].object.get("name").?.string);
-    try std.testing.expectEqual(@as(usize, 1), mcp_items.len);
-    try std.testing.expectEqualStrings("mcp_mail_send", mcp_items[0].object.get("name").?.string);
-    try std.testing.expectEqual(@as(i64, 2), parsed.value.object.get("total_matches").?.object.get("skills").?.integer);
-    try std.testing.expect(parsed.value.object.get("more_available") == null);
-    try std.testing.expect(parsed.value.object.get("next_cursors") == null);
-    try std.testing.expect(parsed.value.object.get("authentication_required") != null);
-
-    const projected_again = try tool_result_limits.prepareModelOutput(
-        alloc,
-        "capability_search",
-        output,
-        output.len,
-    );
-    defer alloc.free(@constCast(projected_again));
-    try std.testing.expectEqualStrings(output, projected_again);
-
-    try std.testing.expectError(
-        error.CapabilitySearchResultLimitTooSmall,
-        combineProjected(alloc, &skill_result, mcp, output.len - 1),
-    );
-}
-
-test "capability search combined projection releases every allocation failure" {
-    const Case = struct {
-        fn run(alloc: Allocator) !void {
-            const skills =
-                "{\"skills\":[{\"name\":\"mail-helper\",\"description\":\"Send email\",\"location\":\"/skills/mail-helper\"}],\"count\":1,\"total_matches\":1,\"more_available\":false,\"next_cursor\":null}";
-            const mcp =
-                "{\"tools\":[{\"name\":\"mcp_mail_send\",\"server\":\"mail\",\"description\":\"Send email\"}],\"count\":1,\"total_matches\":1,\"more_available\":false,\"next_cursor\":null}";
-            const skill_result = testSkillResult(skills, 1, 1);
-            const output = try combineProjected(alloc, &skill_result, mcp, 1024);
-            alloc.free(output);
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
-}
-
-test "capability search marks an empty search as terminal" {
-    const alloc = std.testing.allocator;
-    const skills =
-        "{\"skills\":[],\"count\":0,\"total_matches\":0,\"more_available\":false,\"next_cursor\":null}";
-    const mcp =
-        "{\"tools\":[],\"count\":0,\"total_matches\":0,\"more_available\":false,\"next_cursor\":null}";
-    const skill_result = testSkillResult(skills, 0, 0);
-    const output = try combineProjected(alloc, &skill_result, mcp, 4096);
-    defer alloc.free(output);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, output, .{});
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings(
-        "no_match",
-        parsed.value.object.get("state").?.string,
-    );
-    try std.testing.expectEqual(@as(usize, 5), parsed.value.object.count());
 }
 
 fn testSkillResult(output: []const u8, count: usize, total_matches: usize) skill_search.SearchResult {

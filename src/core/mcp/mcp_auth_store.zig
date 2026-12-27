@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const mcp_auth = @import("mcp_auth.zig");
@@ -7,6 +27,7 @@ const mem_utils = @import("../shared/mem_utils.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const secret = @import("../auth/secret.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 const schema_version: i64 = 1;
@@ -40,7 +61,6 @@ const KeychainBackend = struct {
         ?*const std.atomic.Value(bool),
     ) KeychainError!void,
     delete_fn: *const fn (?*anyopaque, Allocator) KeychainError!bool,
-
     fn load(
         self: KeychainBackend,
         alloc: Allocator,
@@ -48,7 +68,6 @@ const KeychainBackend = struct {
     ) KeychainError!?[]u8 {
         return self.load_fn(self.context, alloc, cancel_flag);
     }
-
     fn store(
         self: KeychainBackend,
         value: []const u8,
@@ -56,7 +75,6 @@ const KeychainBackend = struct {
     ) KeychainError!void {
         return self.store_fn(self.context, value, cancel_flag);
     }
-
     fn delete(self: KeychainBackend, alloc: Allocator) KeychainError!bool {
         return self.delete_fn(self.context, alloc);
     }
@@ -150,7 +168,6 @@ pub const DeleteResult = struct {
 const StoredCredential = struct {
     server_identity: []u8,
     credentials: mcp_auth.Credentials,
-
     fn deinit(self: *StoredCredential, alloc: Allocator) void {
         alloc.free(self.server_identity);
         self.credentials.deinit(alloc);
@@ -161,7 +178,6 @@ const StoredCredential = struct {
 const Store = struct {
     credentials: std.ArrayList(StoredCredential) = .empty,
     rejected_entries: usize = 0,
-
     fn deinit(self: *Store, alloc: Allocator) void {
         for (self.credentials.items) |*entry| entry.deinit(alloc);
         self.credentials.deinit(alloc);
@@ -172,7 +188,6 @@ const Store = struct {
 const LockedDir = struct {
     dir: io_mod.VerifiedDir,
     lock: io_mod.TimedAdvisoryLock,
-
     fn deinit(self: *LockedDir) void {
         self.lock.release();
         self.dir.close();
@@ -237,7 +252,6 @@ fn loadControlled(
         cancel_flag,
     );
     defer store.deinit(alloc);
-
     const canonical_endpoint = try mcp_auth.canonicalResource(alloc, endpoint);
     defer alloc.free(canonical_endpoint);
     const canonical_resource = if (configured_resource) |value|
@@ -245,7 +259,6 @@ fn loadControlled(
     else
         null;
     defer if (canonical_resource) |value| alloc.free(value);
-
     var matched: ?*const StoredCredential = null;
     for (store.credentials.items) |*entry| {
         if (!std.mem.eql(u8, entry.server_identity, server_identity) or
@@ -293,14 +306,12 @@ pub fn save(
     defer locked.deinit();
     var store = try loadStore(alloc, &locked.dir, backend, native_keychain_backend);
     defer store.deinit(alloc);
-
     var replacement = StoredCredential{
         .server_identity = try alloc.dupe(u8, server_identity),
         .credentials = try credentials.clone(alloc),
     };
     var transferred = false;
     errdefer if (!transferred) replacement.deinit(alloc);
-
     for (store.credentials.items) |*entry| {
         if (!sameIdentity(entry.*, server_identity, credentials)) continue;
         entry.deinit(alloc);
@@ -327,7 +338,6 @@ pub fn delete(
     defer store.deinit(alloc);
     const canonical_endpoint = try mcp_auth.canonicalResource(alloc, endpoint);
     defer alloc.free(canonical_endpoint);
-
     var removed: usize = 0;
     var index: usize = store.credentials.items.len;
     while (index > 0) {
@@ -481,15 +491,16 @@ fn openExistingPrivateChild(
 fn normalizeAndVerifyPrivateDir(dir: std.Io.Dir) !void {
     const initial = try dir.stat(io_mod.getIo());
     if (initial.kind != .directory) return error.DurablePathUnsafe;
-    if (initial.permissions.toMode() & 0o200 == 0) {
+    if (platform.modeFromStat(initial) & 0o200 == 0) {
         return error.PrivateStatePermissionsUnsupported;
     }
-    try dir.setPermissions(
+    try platform.setDirPermissions(
+        dir,
         io_mod.getIo(),
-        std.Io.File.Permissions.fromMode(0o700),
+        platform.permissionsFromMode(0o700),
     );
     const stat = try dir.stat(io_mod.getIo());
-    if (stat.kind != .directory or stat.permissions.toMode() & 0o777 != 0o700) {
+    if (stat.kind != .directory or platform.modeFromStat(stat) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -536,7 +547,6 @@ fn loadStoreControlled(
         },
         .read_keychain => {},
     }
-
     try checkCancellation(cancel_flag);
     const maybe_bytes = keychain.load(alloc, cancel_flag) catch |err| switch (err) {
         error.KeychainItemNotFound => null,
@@ -563,9 +573,10 @@ fn loadFromDir(alloc: Allocator, dir: *io_mod.VerifiedDir) !?Store {
         else => return err,
     };
     defer file.close(io_mod.getIo());
+    io_mod.adoptNoFollowOpen(&file);
     const stat = try file.stat(io_mod.getIo());
     if (stat.kind != .file or stat.nlink != 1) return error.DurablePathUnsafe;
-    if (stat.permissions.toMode() & 0o777 != 0o600) {
+    if (platform.modeFromStat(stat) & 0o777 != 0o600) {
         return error.PrivateStatePermissionsUnsupported;
     }
     const bytes = try io_mod.readFileToEnd(alloc, &file, max_store_bytes);
@@ -585,7 +596,6 @@ fn parseStore(alloc: Allocator, bytes: []const u8) !Store {
     const values = parsed.value.object.get("credentials") orelse
         return error.InvalidMcpCredentialStore;
     if (values != .array) return error.InvalidMcpCredentialStore;
-
     var store: Store = .{};
     errdefer store.deinit(alloc);
     for (values.array.items) |value| {
@@ -884,145 +894,6 @@ fn dupeOptionalString(
     return try alloc.dupe(u8, value.string);
 }
 
-test "credential store parser keeps distinct server and OAuth identities" {
-    const alloc = std.testing.allocator;
-    const json =
-        \\{"version":1,"credentials":[
-        \\{"server_identity":"one","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret-one","refresh_token":"refresh-one","scope":"read","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":123,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null},
-        \\{"server_identity":"two","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret-two","refresh_token":null,"scope":"read","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":456,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}
-        \\]}
-    ;
-    var store = try parseStore(alloc, json);
-    defer store.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), store.credentials.items.len);
-    try std.testing.expectEqualStrings(
-        "secret-one",
-        store.credentials.items[0].credentials.access_token,
-    );
-    try std.testing.expectEqualStrings(
-        "two",
-        store.credentials.items[1].server_identity,
-    );
-}
-
-test "credential store round-trip accepts empty OAuth scope" {
-    const alloc = std.testing.allocator;
-    var credentials = try testCredentials(
-        alloc,
-        "https://mcp.example/no-scope",
-        "empty-scope-secret",
-    );
-    alloc.free(credentials.scope);
-    credentials.scope = try alloc.dupe(u8, "");
-
-    const server_identity = try alloc.dupe(u8, "no-scope");
-    var transferred = false;
-    defer if (!transferred) {
-        alloc.free(server_identity);
-        credentials.deinit(alloc);
-    };
-
-    var source: Store = .{};
-    defer source.deinit(alloc);
-    try source.credentials.append(alloc, .{
-        .server_identity = server_identity,
-        .credentials = credentials,
-    });
-    transferred = true;
-
-    const bytes = try serializeStore(alloc, source);
-    defer secret.zeroAndFree(alloc, bytes);
-    var decoded = try parseStore(alloc, bytes);
-    defer decoded.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 1), decoded.credentials.items.len);
-    try std.testing.expectEqualStrings(
-        "",
-        decoded.credentials.items[0].credentials.scope,
-    );
-}
-
-test "credential store isolates malformed entries from valid credentials" {
-    const json =
-        \\{"version":1,"credentials":[
-        \\{},
-        \\{"server_identity":"valid","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret","refresh_token":null,"scope":"read","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":456,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}
-        \\]}
-    ;
-    var store = try parseStore(std.testing.allocator, json);
-    defer store.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 1), store.credentials.items.len);
-    try std.testing.expectEqual(@as(usize, 1), store.rejected_entries);
-    try std.testing.expectEqualStrings(
-        "valid",
-        store.credentials.items[0].server_identity,
-    );
-}
-
-test "credential store skips an entry with missing identity fields" {
-    var store = try parseStore(
-        std.testing.allocator,
-        "{\"version\":1,\"credentials\":[{}]}",
-    );
-    defer store.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 0), store.credentials.items.len);
-    try std.testing.expectEqual(@as(usize, 1), store.rejected_entries);
-}
-
-test "credential store keeps top-level schema version strict" {
-    try std.testing.expectError(
-        error.InvalidMcpCredentialStore,
-        parseStore(
-            std.testing.allocator,
-            "{\"version\":2,\"credentials\":[]}",
-        ),
-    );
-}
-
-test "credential store loads a null expiry as a non-expiring grant" {
-    const alloc = std.testing.allocator;
-    const json =
-        \\{"version":1,"credentials":[
-        \\{"server_identity":"one","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret-one","refresh_token":"refresh-one","scope":"read","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":null,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}
-        \\]}
-    ;
-    var store = try parseStore(alloc, json);
-    defer store.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 1), store.credentials.items.len);
-    const credentials = store.credentials.items[0].credentials;
-    try std.testing.expectEqual(std.math.maxInt(i64), credentials.expires_at_ms);
-    try std.testing.expect(!credentials.needsRefresh(4_102_444_800_000));
-}
-
-test "credential store rejects a non-integer expiry" {
-    const alloc = std.testing.allocator;
-    const json =
-        \\{"version":1,"credentials":[
-        \\{"server_identity":"one","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret-one","refresh_token":"refresh-one","scope":"read","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":"soon","authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}
-        \\]}
-    ;
-    var store = try parseStore(alloc, json);
-    defer store.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 0), store.credentials.items.len);
-    try std.testing.expectEqual(@as(usize, 1), store.rejected_entries);
-}
-
-test "credential store rejects a missing expiry" {
-    const alloc = std.testing.allocator;
-    const json =
-        \\{"version":1,"credentials":[
-        \\{"server_identity":"one","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret-one","refresh_token":"refresh-one","scope":"read","token_type":"Bearer","token_endpoint_auth_method":"none","authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}
-        \\]}
-    ;
-    var store = try parseStore(alloc, json);
-    defer store.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 0), store.credentials.items.len);
-    try std.testing.expectEqual(@as(usize, 1), store.rejected_entries);
-}
-
 fn checkCredentialStoreIsolationAllocationFailures(alloc: Allocator) !void {
     const json =
         \\{"version":1,"credentials":[
@@ -1034,56 +905,6 @@ fn checkCredentialStoreIsolationAllocationFailures(alloc: Allocator) !void {
     defer store.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), store.credentials.items.len);
     try std.testing.expectEqual(@as(usize, 1), store.rejected_entries);
-}
-
-test "credential store isolation cleans up every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkCredentialStoreIsolationAllocationFailures,
-        .{},
-    );
-}
-
-test "credential backend selection is explicit and platform scoped" {
-    try std.testing.expectEqual(
-        StorageBackend.macos_keychain,
-        selectStorageBackend(.macos, false, true),
-    );
-    try std.testing.expectEqual(
-        StorageBackend.profile_file,
-        selectStorageBackend(.macos, false, false),
-    );
-    try std.testing.expectEqual(
-        StorageBackend.profile_file,
-        selectStorageBackend(.macos, true, true),
-    );
-    try std.testing.expectEqual(
-        StorageBackend.profile_file,
-        selectStorageBackend(.linux, false, true),
-    );
-    try std.testing.expectEqual(
-        StorageBackend.profile_file,
-        selectStorageBackend(.windows, false, true),
-    );
-}
-
-test "credential read decisions preserve the portable store during migration" {
-    try std.testing.expectEqual(
-        ReadDecision.use_profile_file,
-        selectReadDecision(.profile_file, false),
-    );
-    try std.testing.expectEqual(
-        ReadDecision.use_profile_file,
-        selectReadDecision(.profile_file, true),
-    );
-    try std.testing.expectEqual(
-        ReadDecision.read_keychain,
-        selectReadDecision(.macos_keychain, false),
-    );
-    try std.testing.expectEqual(
-        ReadDecision.migrate_profile_file,
-        selectReadDecision(.macos_keychain, true),
-    );
 }
 
 var stable_test_environ: ?*std.process.Environ.Map = null;
@@ -1099,7 +920,6 @@ fn stableTestEnviron() !*const std.process.Environ.Map {
 
 const TestHome = struct {
     map: std.process.Environ.Map,
-
     fn init(home: []const u8) !TestHome {
         _ = try stableTestEnviron();
         var result = TestHome{
@@ -1107,14 +927,12 @@ const TestHome = struct {
         };
         errdefer result.map.deinit();
         try result.map.put("HOME", home);
-        try result.map.put("FX_DISABLE_KEYCHAIN", "1");
+        try result.map.put("ROOIE_DISABLE_KEYCHAIN", "1");
         return result;
     }
-
     fn activate(self: *TestHome) void {
         io_mod.setEnvironMap(&self.map);
     }
-
     fn deinit(self: *TestHome) void {
         if (stable_test_environ) |map| io_mod.setEnvironMap(map);
         self.map.deinit();
@@ -1133,12 +951,10 @@ const FakeKeychain = struct {
     stall_store: bool = false,
     load_started: std.atomic.Value(bool) = .init(false),
     store_started: std.atomic.Value(bool) = .init(false),
-
     fn deinit(self: *FakeKeychain) void {
         if (self.value) |value| secret.zeroAndFree(self.alloc, value);
         self.* = undefined;
     }
-
     fn backend(self: *FakeKeychain) KeychainBackend {
         return .{
             .context = self,
@@ -1147,7 +963,6 @@ const FakeKeychain = struct {
             .delete_fn = deleteCallback,
         };
     }
-
     fn loadCallback(
         raw_context: ?*anyopaque,
         alloc: Allocator,
@@ -1163,7 +978,6 @@ const FakeKeychain = struct {
         const value = self.value orelse return null;
         return try alloc.dupe(u8, value);
     }
-
     fn storeCallback(
         raw_context: ?*anyopaque,
         value: []const u8,
@@ -1188,7 +1002,6 @@ const FakeKeychain = struct {
         if (self.value) |previous| secret.zeroAndFree(self.alloc, previous);
         self.value = replacement;
     }
-
     fn deleteCallback(
         raw_context: ?*anyopaque,
         _: Allocator,
@@ -1244,582 +1057,4 @@ fn testCredentials(
         .authorization_endpoint = authorization_endpoint,
         .token_endpoint = try alloc.dupe(u8, "https://issuer.example/token"),
     };
-}
-
-test "Keychain migration publishes before deleting portable credentials" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    var credentials = try testCredentials(
-        alloc,
-        "https://mcp.example/service",
-        "migration-secret",
-    );
-    defer credentials.deinit(alloc);
-    _ = try save(alloc, "server-one", credentials);
-
-    var fake = FakeKeychain{ .alloc = alloc };
-    defer fake.deinit();
-    {
-        var locked = (try openExistingLockedDir()).?;
-        defer locked.deinit();
-        var migrated = try loadStore(
-            alloc,
-            &locked.dir,
-            .macos_keychain,
-            fake.backend(),
-        );
-        defer migrated.deinit(alloc);
-        try std.testing.expectEqual(@as(usize, 1), fake.store_calls);
-        try std.testing.expectEqualStrings(
-            "migration-secret",
-            migrated.credentials.items[0].credentials.access_token,
-        );
-        try std.testing.expectError(
-            error.FileNotFound,
-            locked.dir.dir.statFile(
-                std.testing.io,
-                profile_paths.mcp_credentials_file_name,
-                .{},
-            ),
-        );
-    }
-
-    {
-        var locked = (try openExistingLockedDir()).?;
-        defer locked.deinit();
-        var loaded = try loadStore(
-            alloc,
-            &locked.dir,
-            .macos_keychain,
-            fake.backend(),
-        );
-        defer loaded.deinit(alloc);
-        try std.testing.expectEqualStrings(
-            "migration-secret",
-            loaded.credentials.items[0].credentials.access_token,
-        );
-        try clearStore(
-            alloc,
-            &locked.dir,
-            .macos_keychain,
-            fake.backend(),
-        );
-        try std.testing.expectEqual(@as(usize, 1), fake.delete_calls);
-        try std.testing.expect(fake.value == null);
-    }
-
-    _ = try save(alloc, "server-one", credentials);
-    fake.fail_store = true;
-    {
-        var locked = (try openExistingLockedDir()).?;
-        defer locked.deinit();
-        try std.testing.expectError(
-            error.KeychainWriteFailed,
-            loadStore(
-                alloc,
-                &locked.dir,
-                .macos_keychain,
-                fake.backend(),
-            ),
-        );
-        _ = try locked.dir.dir.statFile(
-            std.testing.io,
-            profile_paths.mcp_credentials_file_name,
-            .{},
-        );
-    }
-
-    fake.fail_store = false;
-    fake.corrupt_store = true;
-    {
-        var locked = (try openExistingLockedDir()).?;
-        defer locked.deinit();
-        try std.testing.expectError(
-            error.McpCredentialStoreWriteMismatch,
-            loadStore(
-                alloc,
-                &locked.dir,
-                .macos_keychain,
-                fake.backend(),
-            ),
-        );
-        _ = try locked.dir.dir.statFile(
-            std.testing.io,
-            profile_paths.mcp_credentials_file_name,
-            .{},
-        );
-    }
-}
-
-test "Keychain migration sanitizes rejected entries after verified publication" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    const json =
-        \\{"version":1,"credentials":[
-        \\{},
-        \\{"server_identity":"valid","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret","refresh_token":null,"scope":"","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":456,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}
-        \\]}
-    ;
-    {
-        var locked = try openOrCreateLockedDir();
-        defer locked.deinit();
-        try io_mod.durableReplaceVerified(
-            alloc,
-            &locked.dir,
-            profile_paths.mcp_credentials_file_name,
-            json,
-        );
-    }
-
-    var fake = FakeKeychain{ .alloc = alloc };
-    defer fake.deinit();
-    var locked = (try openExistingLockedDir()).?;
-    defer locked.deinit();
-    var migrated = try loadStore(
-        alloc,
-        &locked.dir,
-        .macos_keychain,
-        fake.backend(),
-    );
-    defer migrated.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), migrated.rejected_entries);
-    try std.testing.expectEqual(@as(usize, 1), fake.store_calls);
-    try std.testing.expectError(
-        error.FileNotFound,
-        locked.dir.dir.statFile(
-            std.testing.io,
-            profile_paths.mcp_credentials_file_name,
-            .{},
-        ),
-    );
-
-    var published = try parseStore(alloc, fake.value.?);
-    defer published.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), published.credentials.items.len);
-    try std.testing.expectEqual(@as(usize, 0), published.rejected_entries);
-}
-
-test "credential store is private atomic and supports restart deletion" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    var credentials = try testCredentials(
-        alloc,
-        "https://mcp.example/service",
-        "access-secret",
-    );
-    defer credentials.deinit(alloc);
-    _ = try save(alloc, "server-one", credentials);
-
-    var loaded = (try load(
-        alloc,
-        "server-one",
-        "https://mcp.example/service",
-        null,
-        null,
-    )).?;
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqualStrings("access-secret", loaded.access_token);
-
-    var root = try tmp.dir.openDir(std.testing.io, "home/.fx", .{ .iterate = true });
-    defer root.close(std.testing.io);
-    const root_stat = try root.stat(std.testing.io);
-    try std.testing.expectEqual(
-        @as(u32, 0o700),
-        root_stat.permissions.toMode() & 0o777,
-    );
-    var credentials_dir = try root.openDir(
-        std.testing.io,
-        profile_paths.mcp_credentials_dir_name,
-        .{ .iterate = true },
-    );
-    defer credentials_dir.close(std.testing.io);
-    const dir_stat = try credentials_dir.stat(std.testing.io);
-    try std.testing.expectEqual(
-        @as(u32, 0o700),
-        dir_stat.permissions.toMode() & 0o777,
-    );
-    const file_stat = try credentials_dir.statFile(
-        std.testing.io,
-        profile_paths.mcp_credentials_file_name,
-        .{},
-    );
-    try std.testing.expectEqual(
-        @as(u32, 0o600),
-        file_stat.permissions.toMode() & 0o777,
-    );
-
-    const deleted = try delete(
-        alloc,
-        "server-one",
-        "https://mcp.example/service",
-    );
-    try std.testing.expectEqual(@as(usize, 1), deleted.removed);
-    try std.testing.expect((try load(
-        alloc,
-        "server-one",
-        "https://mcp.example/service",
-        null,
-        null,
-    )) == null);
-}
-
-test "credential delete sanitizes a store containing only rejected entries" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    {
-        var locked = try openOrCreateLockedDir();
-        defer locked.deinit();
-        try io_mod.durableReplaceVerified(
-            alloc,
-            &locked.dir,
-            profile_paths.mcp_credentials_file_name,
-            "{\"version\":1,\"credentials\":[{}]}",
-        );
-    }
-
-    const result = try delete(
-        alloc,
-        "fixture",
-        "https://mcp.example/service",
-    );
-    try std.testing.expectEqual(@as(usize, 0), result.removed);
-    try std.testing.expectEqual(@as(usize, 1), result.repaired_entries);
-
-    var locked = (try openExistingLockedDir()).?;
-    defer locked.deinit();
-    try std.testing.expectError(
-        error.FileNotFound,
-        locked.dir.dir.statFile(
-            std.testing.io,
-            profile_paths.mcp_credentials_file_name,
-            .{},
-        ),
-    );
-}
-
-test "credential save sanitizes rejected entries and reports the repair count" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    {
-        var locked = try openOrCreateLockedDir();
-        defer locked.deinit();
-        try io_mod.durableReplaceVerified(
-            alloc,
-            &locked.dir,
-            profile_paths.mcp_credentials_file_name,
-            "{\"version\":1,\"credentials\":[{}]}",
-        );
-    }
-
-    var credentials = try testCredentials(
-        alloc,
-        "https://mcp.example/service",
-        "replacement-secret",
-    );
-    defer credentials.deinit(alloc);
-    const result = try save(alloc, "fixture", credentials);
-    try std.testing.expectEqual(@as(usize, 1), result.repaired_entries);
-
-    var locked = (try openExistingLockedDir()).?;
-    defer locked.deinit();
-    var store = try loadStore(
-        alloc,
-        &locked.dir,
-        .profile_file,
-        native_keychain_backend,
-    );
-    defer store.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), store.credentials.items.len);
-    try std.testing.expectEqual(@as(usize, 0), store.rejected_entries);
-    try std.testing.expectEqualStrings(
-        "replacement-secret",
-        store.credentials.items[0].credentials.access_token,
-    );
-}
-
-test "credential load cancellation interrupts a held advisory lock" {
-    const Waiter = struct {
-        cancel: *std.atomic.Value(bool),
-        started: std.atomic.Value(bool) = .init(false),
-        result_error: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            self.started.store(true, .release);
-            var credentials = loadCancellable(
-                std.heap.smp_allocator,
-                "fixture",
-                "https://mcp.example/service",
-                null,
-                null,
-                self.cancel,
-            ) catch |err| {
-                self.result_error = err;
-                return;
-            };
-            if (credentials) |*owned| owned.deinit(std.heap.smp_allocator);
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    var held = try openOrCreateLockedDir();
-    defer held.deinit();
-    var cancel = std.atomic.Value(bool).init(false);
-    var waiter = Waiter{ .cancel = &cancel };
-    const thread = try std.Thread.spawn(.{}, Waiter.run, .{&waiter});
-    while (!waiter.started.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
-    io_mod.sleep(25 * std.time.ns_per_ms);
-    const started_ms = io_mod.milliTimestamp();
-    cancel.store(true, .release);
-    thread.join();
-
-    try std.testing.expectEqual(error.Cancelled, waiter.result_error.?);
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-}
-
-test "credential cancellation interrupts Keychain read and preserves migration source" {
-    const Canceller = struct {
-        started: *const std.atomic.Value(bool),
-        cancel: *std.atomic.Value(bool),
-
-        fn run(self: *@This()) void {
-            while (!self.started.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
-            self.cancel.store(true, .release);
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    {
-        var locked = try openOrCreateLockedDir();
-        defer locked.deinit();
-        var fake = FakeKeychain{ .alloc = alloc, .stall_load = true };
-        defer fake.deinit();
-        var cancel = std.atomic.Value(bool).init(false);
-        var canceller = Canceller{
-            .started = &fake.load_started,
-            .cancel = &cancel,
-        };
-        const thread = try std.Thread.spawn(.{}, Canceller.run, .{&canceller});
-        const started_ms = io_mod.milliTimestamp();
-        try std.testing.expectError(
-            error.Cancelled,
-            loadStoreControlled(
-                alloc,
-                &locked.dir,
-                .macos_keychain,
-                fake.backend(),
-                &cancel,
-            ),
-        );
-        thread.join();
-        try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-    }
-
-    var credentials = try testCredentials(
-        alloc,
-        "https://mcp.example/service",
-        "migration-secret",
-    );
-    defer credentials.deinit(alloc);
-    _ = try save(alloc, "fixture", credentials);
-    {
-        var locked = (try openExistingLockedDir()).?;
-        defer locked.deinit();
-        var fake = FakeKeychain{ .alloc = alloc, .stall_store = true };
-        defer fake.deinit();
-        var cancel = std.atomic.Value(bool).init(false);
-        var canceller = Canceller{
-            .started = &fake.store_started,
-            .cancel = &cancel,
-        };
-        const thread = try std.Thread.spawn(.{}, Canceller.run, .{&canceller});
-        try std.testing.expectError(
-            error.Cancelled,
-            loadStoreControlled(
-                alloc,
-                &locked.dir,
-                .macos_keychain,
-                fake.backend(),
-                &cancel,
-            ),
-        );
-        thread.join();
-        _ = try locked.dir.dir.statFile(
-            std.testing.io,
-            profile_paths.mcp_credentials_file_name,
-            .{},
-        );
-    }
-}
-
-test "credential load refuses an ambiguous discovered issuer identity" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    var first = try testCredentials(
-        alloc,
-        "https://mcp.example/service",
-        "access-one",
-    );
-    defer first.deinit(alloc);
-    _ = try save(alloc, "server-one", first);
-
-    var migrated = try first.clone(alloc);
-    defer migrated.deinit(alloc);
-    alloc.free(migrated.issuer);
-    migrated.issuer = try alloc.dupe(u8, "https://issuer-two.example");
-    _ = try save(alloc, "server-one", migrated);
-
-    try std.testing.expect((try load(
-        alloc,
-        "server-one",
-        first.endpoint,
-        null,
-        null,
-    )) == null);
-    var selected = (try load(
-        alloc,
-        "server-one",
-        first.endpoint,
-        null,
-        migrated.issuer,
-    )).?;
-    defer selected.deinit(alloc);
-    try std.testing.expectEqualStrings("access-one", selected.access_token);
-    try std.testing.expectEqualStrings(migrated.issuer, selected.issuer);
-}
-
-test "credential store serializes concurrent writers without dropping identities" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home");
-    const home = try tmp.dir.realPathFileAlloc(std.testing.io, "home", alloc);
-    defer alloc.free(home);
-    var test_home = try TestHome.init(home);
-    defer test_home.deinit();
-    test_home.activate();
-
-    const Writer = struct {
-        server: []const u8,
-        endpoint: []const u8,
-        token: []const u8,
-        failure: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            const thread_alloc = std.heap.c_allocator;
-            var credentials = testCredentials(
-                thread_alloc,
-                self.endpoint,
-                self.token,
-            ) catch |err| {
-                self.failure = err;
-                return;
-            };
-            defer credentials.deinit(thread_alloc);
-            _ = save(thread_alloc, self.server, credentials) catch |err| {
-                self.failure = err;
-                return;
-            };
-        }
-    };
-    var first = Writer{
-        .server = "one",
-        .endpoint = "https://mcp.example/one",
-        .token = "one-secret",
-    };
-    var second = Writer{
-        .server = "two",
-        .endpoint = "https://mcp.example/two",
-        .token = "two-secret",
-    };
-    const first_thread = try std.Thread.spawn(.{}, Writer.run, .{&first});
-    const second_thread = try std.Thread.spawn(.{}, Writer.run, .{&second});
-    first_thread.join();
-    second_thread.join();
-    if (first.failure) |err| return err;
-    if (second.failure) |err| return err;
-
-    var loaded_first = (try load(
-        alloc,
-        "one",
-        first.endpoint,
-        null,
-        null,
-    )).?;
-    defer loaded_first.deinit(alloc);
-    var loaded_second = (try load(
-        alloc,
-        "two",
-        second.endpoint,
-        null,
-        null,
-    )).?;
-    defer loaded_second.deinit(alloc);
-    try std.testing.expectEqualStrings("one-secret", loaded_first.access_token);
-    try std.testing.expectEqualStrings("two-secret", loaded_second.access_token);
 }

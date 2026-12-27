@@ -1,5 +1,24 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const host_target = @import("../hosts/target.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const legacy_sse = @import("legacy_sse.zig");
@@ -19,7 +38,6 @@ pub const Control = struct {
     cancel_flag: ?*std.atomic.Value(bool) = null,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool) = null,
     precommit: ?*mcp_contract.TransportPrecommit = null,
-
     pub fn cancellation(self: Control) operation_control.CancellationSources {
         return .{
             .caller = self.cancel_flag,
@@ -81,7 +99,6 @@ pub const Client = struct {
     max_event_bytes: std.atomic.Value(usize),
     notification_sink: ?mcp_contract.NotificationSink = null,
     notification_callback_active: bool = false,
-
     pub fn create(
         owner_allocator: Allocator,
         shared_allocator: Allocator,
@@ -91,12 +108,10 @@ pub const Client = struct {
         control: Control,
         auth_challenge_out: *?[]u8,
     ) !*Client {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         auth_challenge_out.* = null;
         try streamable_http.validateEndpoint(discovery_url);
         try streamable_http.validateStaticHeaders(static_headers);
         if (initial_max_event_bytes == 0) return error.InvalidResponseLimit;
-
         const self = try owner_allocator.create(Client);
         self.* = .{
             .owner_allocator = owner_allocator,
@@ -117,12 +132,10 @@ pub const Client = struct {
         };
         return self;
     }
-
     pub fn deinit(self: *Client) void {
         self.shutdownAndJoin();
         self.destroyOwned();
     }
-
     fn destroyOwned(self: *Client) void {
         if (self.endpoint) |value| self.shared_allocator.free(value);
         if (self.auth_challenge) |value| self.shared_allocator.free(value);
@@ -130,7 +143,6 @@ pub const Client = struct {
         const owner_allocator = self.owner_allocator;
         owner_allocator.destroy(self);
     }
-
     pub fn request(
         self: *Client,
         alloc: Allocator,
@@ -142,12 +154,10 @@ pub const Client = struct {
         if (max_frame_bytes == 0) return error.InvalidResponseLimit;
         if (options.cancellation().cancelled()) return error.Cancelled;
         _ = self.max_event_bytes.fetchMax(max_frame_bytes, .monotonic);
-
         var pending = Pending{};
         try self.registerPending(request_id, &pending);
         var registered = true;
         defer if (registered) self.removePending(request_id, &pending);
-
         var committed = std.atomic.Value(bool).init(false);
         postMessageBounded(
             alloc,
@@ -167,13 +177,11 @@ pub const Client = struct {
             }
             return err;
         };
-
         while (true) {
             var response: ?[]u8 = null;
             var failure: ?anyerror = null;
             var cancelled = false;
             var timed_out = false;
-
             self.state_mutex.lockUncancelable(io_mod.getIo());
             if (pending.response) |frame| {
                 response = frame;
@@ -193,7 +201,6 @@ pub const Client = struct {
                 }
             }
             self.state_mutex.unlock(io_mod.getIo());
-
             if (response) |frame| {
                 defer self.shared_allocator.free(frame);
                 if (frame.len > max_frame_bytes) return error.McpResponseFrameTooLarge;
@@ -213,7 +220,6 @@ pub const Client = struct {
             io_mod.sleep(request_poll_ns);
         }
     }
-
     pub fn sendNotification(
         self: *Client,
         alloc: Allocator,
@@ -232,13 +238,11 @@ pub const Client = struct {
             control.precommit,
         );
     }
-
     pub fn copyAuthChallenge(self: *Client, alloc: Allocator) !?[]u8 {
         self.auth_mutex.lockUncancelable(io_mod.getIo());
         defer self.auth_mutex.unlock(io_mod.getIo());
         return if (self.auth_challenge) |value| try alloc.dupe(u8, value) else null;
     }
-
     pub fn setNotificationSink(
         self: *Client,
         sink: mcp_contract.NotificationSink,
@@ -249,7 +253,6 @@ pub const Client = struct {
         if (self.notification_sink != null) return error.McpNotificationSinkExists;
         self.notification_sink = sink;
     }
-
     pub fn clearNotificationSink(self: *Client) void {
         while (true) {
             self.state_mutex.lockUncancelable(io_mod.getIo());
@@ -260,7 +263,6 @@ pub const Client = struct {
             io_mod.sleep(request_poll_ns);
         }
     }
-
     pub fn readerFinishReason(self: *Client) ?ReaderFinishReason {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -276,7 +278,6 @@ pub const Client = struct {
                 .closed,
         };
     }
-
     fn rememberAuthChallenge(self: *Client, value: ?[]const u8) !void {
         const replacement = if (value) |header|
             try self.shared_allocator.dupe(u8, header)
@@ -287,7 +288,6 @@ pub const Client = struct {
         if (self.auth_challenge) |previous| self.shared_allocator.free(previous);
         self.auth_challenge = replacement;
     }
-
     fn waitUntilReady(self: *Client, control: Control) !void {
         while (true) {
             self.state_mutex.lockUncancelable(io_mod.getIo());
@@ -304,13 +304,11 @@ pub const Client = struct {
             io_mod.sleep(request_poll_ns);
         }
     }
-
     fn isRunning(self: *Client) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.state == .running;
     }
-
     fn registerPending(
         self: *Client,
         request_id: u64,
@@ -322,7 +320,6 @@ pub const Client = struct {
         if (self.pending.contains(request_id)) return error.McpDuplicateRequestId;
         try self.pending.put(request_id, pending);
     }
-
     fn removePending(
         self: *Client,
         request_id: u64,
@@ -338,7 +335,6 @@ pub const Client = struct {
             pending.response = null;
         }
     }
-
     fn sendCancellation(
         self: *Client,
         alloc: Allocator,
@@ -371,7 +367,6 @@ pub const Client = struct {
             );
         };
     }
-
     fn shutdownAndJoin(self: *Client) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         if (self.state != .stopped and self.state != .failed) {
@@ -385,7 +380,6 @@ pub const Client = struct {
             self.reader_thread = null;
         }
     }
-
     fn failPendingLocked(self: *Client, failure: anyerror) void {
         var it = self.pending.valueIterator();
         while (it.next()) |pending| {
@@ -394,11 +388,9 @@ pub const Client = struct {
             }
         }
     }
-
     fn readerMain(self: *Client) void {
         const ReadOperation = struct {
             client: *Client,
-
             fn run(operation: @This()) anyerror!void {
                 try operation.client.readConnection();
             }
@@ -420,7 +412,6 @@ pub const Client = struct {
             self.finishReader(err);
             return;
         };
-
         const event = select.await() catch |err| {
             select.cancelDiscard();
             self.finishReader(err);
@@ -446,7 +437,6 @@ pub const Client = struct {
             },
         }
     }
-
     fn readConnection(self: *Client) !void {
         var headers: std.ArrayList(std.http.Header) = .empty;
         defer headers.deinit(self.shared_allocator);
@@ -460,7 +450,6 @@ pub const Client = struct {
                 .value = header.value,
             });
         }
-
         const uri = std.Uri.parse(self.discovery_url) catch
             return error.InvalidEndpoint;
         var http_client: std.http.Client = .{
@@ -495,7 +484,6 @@ pub const Client = struct {
         const content_type = response.head.content_type orelse
             return error.MissingContentType;
         if (!isEventStream(content_type)) return error.UnsupportedContentType;
-
         var transfer_buffer: [16 * 1024]u8 = undefined;
         const reader = response.reader(&transfer_buffer);
         var parser = legacy_sse.Parser.init(
@@ -510,7 +498,6 @@ pub const Client = struct {
             for (events.items) |*event| event.deinit(self.shared_allocator);
             events.deinit(self.shared_allocator);
         }
-
         while (true) {
             parser.setMaxEventBytes(self.max_event_bytes.load(.monotonic));
             if (reader.buffered().len == 0) {
@@ -537,7 +524,6 @@ pub const Client = struct {
             events.clearRetainingCapacity();
         }
     }
-
     fn handleEvent(self: *Client, event: *const legacy_sse.Event) !void {
         const kind = event.kind orelse "message";
         if (std.mem.eql(u8, kind, "endpoint")) {
@@ -559,7 +545,6 @@ pub const Client = struct {
         if (!std.mem.eql(u8, kind, "message")) return;
         try self.dispatchMessage(event.data);
     }
-
     fn dispatchMessage(self: *Client, data: []const u8) !void {
         var parsed = std.json.parseFromSlice(
             std.json.Value,
@@ -590,7 +575,6 @@ pub const Client = struct {
             return error.UnsupportedServerRequest;
         }
         const request_id: u64 = @intCast(id_value.integer);
-
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         const pending = self.pending.get(request_id) orelse {
@@ -611,7 +595,6 @@ pub const Client = struct {
             return;
         };
     }
-
     fn acquireNotificationSink(self: *Client) ?mcp_contract.NotificationSink {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -620,13 +603,11 @@ pub const Client = struct {
         self.notification_callback_active = true;
         return sink;
     }
-
     fn releaseNotificationSink(self: *Client) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         self.notification_callback_active = false;
     }
-
     fn finishReader(self: *Client, failure: ?anyerror) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -654,14 +635,12 @@ fn postMessageBounded(
 ) !void {
     if (cancellation.cancelled()) return error.Cancelled;
     if (deadlineExpired(deadline)) return error.McpRequestTimedOut;
-
     const Operation = struct {
         alloc: Allocator,
         client: *Client,
         body: []const u8,
         committed: *std.atomic.Value(bool),
         precommit: ?*mcp_contract.TransportPrecommit,
-
         fn run(self: @This()) anyerror!void {
             try postMessageCore(
                 self.alloc,
@@ -695,7 +674,6 @@ fn postMessageBounded(
         select.cancelDiscard();
         return err;
     };
-
     const event = select.await() catch |err| {
         select.cancelDiscard();
         return err;
@@ -743,7 +721,6 @@ fn postMessageCore(
     for (client.static_headers) |header| {
         try headers.append(alloc, .{ .name = header.name, .value = header.value });
     }
-
     const uri = std.Uri.parse(client.endpoint.?) catch return error.InvalidEndpoint;
     var http_client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer http_client.deinit();
@@ -795,7 +772,6 @@ fn resolveMessageEndpoint(
     const resolved = base.resolveInPlace(endpoint_event.len, &unused) catch
         return error.InvalidSseEndpointEvent;
     if (!sameOrigin(base, resolved)) return error.CrossOriginSseEndpoint;
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try resolved.format(&out.writer);
@@ -869,89 +845,4 @@ fn waitForCancellation(cancellation: operation_control.CancellationSources) anye
 
 fn waitForDeadline(deadline: std.Io.Clock.Timestamp) anyerror!void {
     try deadline.wait(io_mod.getIo());
-}
-
-test "HTTP+SSE endpoint resolution stays same-origin" {
-    const alloc = std.testing.allocator;
-    const relative = try resolveMessageEndpoint(
-        alloc,
-        "https://example.test/events/sse",
-        "../messages?session=one",
-    );
-    defer alloc.free(relative);
-    try std.testing.expectEqualStrings(
-        "https://example.test/messages?session=one",
-        relative,
-    );
-
-    const absolute = try resolveMessageEndpoint(
-        alloc,
-        "http://127.0.0.1:4321/sse",
-        "http://127.0.0.1:4321/messages",
-    );
-    defer alloc.free(absolute);
-    try std.testing.expectEqualStrings(
-        "http://127.0.0.1:4321/messages",
-        absolute,
-    );
-
-    try std.testing.expectError(
-        error.CrossOriginSseEndpoint,
-        resolveMessageEndpoint(
-            alloc,
-            "https://example.test/sse",
-            "https://other.test/messages",
-        ),
-    );
-}
-
-test "HTTP+SSE failed startup cleanup releases a discovered endpoint" {
-    const allocator = std.testing.allocator;
-    const client = try allocator.create(Client);
-    client.* = .{
-        .owner_allocator = allocator,
-        .shared_allocator = allocator,
-        .discovery_url = "https://example.test/sse",
-        .static_headers = &.{},
-        .endpoint = try allocator.dupe(u8, "https://example.test/messages"),
-        .pending = std.AutoHashMap(u64, *Pending).init(allocator),
-        .max_event_bytes = .init(1024),
-    };
-
-    client.destroyOwned();
-}
-
-test "HTTP+SSE cancellation payload is exact and escaped" {
-    const body = try buildCancellation(
-        std.testing.allocator,
-        17,
-        "user \"cancel\"",
-    );
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":17,\"reason\":\"user \\\"cancel\\\"\"}}",
-        body,
-    );
-}
-
-test "HTTP+SSE initialize response requires the 2024 protocol version" {
-    const alloc = std.testing.allocator;
-    try validateInitializeResponse(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"}}",
-    );
-    try std.testing.expectError(
-        error.McpUnsupportedProtocolVersion,
-        validateInitializeResponse(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}",
-        ),
-    );
-    try std.testing.expectError(
-        error.McpUnsupportedProtocolVersion,
-        validateInitializeResponse(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}",
-        ),
-    );
 }

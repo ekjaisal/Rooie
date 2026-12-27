@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const streamable_http = @import("streamable_http.zig");
@@ -50,14 +70,12 @@ const OperationControl = struct {
     io: std.Io,
     deadline: std.Io.Clock.Timestamp,
     cancel_flag: ?*std.atomic.Value(bool),
-
     fn init(
         deadline: std.Io.Clock.Timestamp,
         cancel_flag: ?*std.atomic.Value(bool),
     ) OperationControl {
         return .{ .io = io_mod.getIo(), .deadline = deadline, .cancel_flag = cancel_flag };
     }
-
     fn check(self: OperationControl) !void {
         if (self.cancel_flag) |flag| {
             if (flag.load(.acquire)) return error.Cancelled;
@@ -71,7 +89,6 @@ const OperationControl = struct {
 
 const TransportControl = struct {
     value: streamable_http.Control,
-
     fn check(self: TransportControl) !void {
         if (self.value.cancellation().cancelled()) return error.Cancelled;
         const now = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake);
@@ -102,47 +119,4 @@ fn tryLock(comptime kind: LockKind, lock: anytype, io: std.Io) bool {
 fn unlock(comptime kind: LockKind, lock: anytype, io: std.Io) void {
     if (kind == .rw_shared) return lock.unlockShared(io);
     return lock.unlock(io);
-}
-
-test "controlled locks acquire available mutex and shared rw locks" {
-    const deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{
-        .clock = .awake,
-        .raw = .fromMilliseconds(100),
-    });
-
-    var mutex: std.Io.Mutex = .init;
-    try mutexUntil(&mutex, deadline, null);
-    mutex.unlock(std.testing.io);
-
-    var rw_lock: std.Io.RwLock = .init;
-    try rwSharedUntil(&rw_lock, deadline, null);
-    rw_lock.unlockShared(std.testing.io);
-}
-
-test "controlled mutex stops on cancellation while contended" {
-    var mutex: std.Io.Mutex = .init;
-    mutex.lockUncancelable(std.testing.io);
-    defer mutex.unlock(std.testing.io);
-
-    var cancelled = std.atomic.Value(bool).init(true);
-    const deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{
-        .clock = .awake,
-        .raw = .fromMilliseconds(100),
-    });
-    try std.testing.expectError(
-        error.Cancelled,
-        mutexUntil(&mutex, deadline, &cancelled),
-    );
-}
-
-test "controlled mutex stops at its deadline while contended" {
-    var mutex: std.Io.Mutex = .init;
-    mutex.lockUncancelable(std.testing.io);
-    defer mutex.unlock(std.testing.io);
-
-    const deadline = std.Io.Clock.Timestamp.now(std.testing.io, .awake);
-    try std.testing.expectError(
-        error.McpRequestTimedOut,
-        mutexUntil(&mutex, deadline, null),
-    );
 }

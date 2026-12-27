@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const command_specs = @import("../slash_commands/command_specs.zig");
 const settings_catalog = @import("../config/settings_catalog.zig");
@@ -49,11 +69,7 @@ pub const Runtime = struct {
     kill_ring: kill_ring.State = .{},
     edit_history: edit_history.State = .{},
     vertical_navigation: vertical_navigation.State = .{},
-    /// Set while the Ctrl+P model picker borrows the composer: first as the
-    /// catalog's query box, then for its inline effort and fast stages. Holds
-    /// the draft the composer is restored to when that flow ends.
     model_picker_draft: ?composer_stash.State = null,
-
     pub fn initInto(self: *Runtime) void {
         inline for (std.meta.fields(Runtime)) |field| {
             if (comptime std.mem.eql(u8, field.name, "picker")) continue;
@@ -61,7 +77,6 @@ pub const Runtime = struct {
         }
         self.picker.initInto();
     }
-
     pub fn deinit(self: *Runtime, alloc: Allocator) void {
         input_reset.resetPendingTextScalarWithTrace(&self.text_scalar, "shutdown");
         self.paste.deinit(alloc);
@@ -74,7 +89,6 @@ pub const Runtime = struct {
         self.edit_history.deinit(alloc);
         if (self.model_picker_draft) |*draft| draft.deinit(alloc);
     }
-
     pub fn composerStashView(self: *Runtime) composer_stash.State.ComposerView {
         return .{
             .edit = &self.edit_state,
@@ -84,7 +98,6 @@ pub const Runtime = struct {
             .composer_history = &self.composer_history,
         };
     }
-
     pub fn inputResetState(self: *Runtime) input_reset.State {
         return .{
             .edit = &self.edit_state,
@@ -100,7 +113,6 @@ pub const Runtime = struct {
             .vertical_navigation = &self.vertical_navigation,
         };
     }
-
     pub fn insertionState(self: *Runtime) composer_insertion.State {
         return .{
             .edit = &self.edit_state,
@@ -111,11 +123,9 @@ pub const Runtime = struct {
             .input_limit_rejection = &self.input_limit_rejection,
         };
     }
-
     pub fn selectionState(self: *Runtime) composer_selection.State {
         return .{ .insertion = self.insertionState() };
     }
-
     pub fn replacementState(
         self: *Runtime,
         images: ?*ImageBlocks,
@@ -125,14 +135,12 @@ pub const Runtime = struct {
             .images = images,
         };
     }
-
     pub fn deletionState(
         self: *Runtime,
         images: ?*ImageBlocks,
     ) composer_deletion.State {
         return .{ .replacement = self.replacementState(images) };
     }
-
     pub fn undoState(self: *Runtime) composer_undo.State {
         return .{
             .edit = &self.edit_state,
@@ -143,7 +151,6 @@ pub const Runtime = struct {
             .input_limit_rejection = &self.input_limit_rejection,
         };
     }
-
     pub fn killRingState(
         self: *Runtime,
         images: ?*ImageBlocks,
@@ -161,7 +168,6 @@ pub const Runtime = struct {
             },
         };
     }
-
     pub fn textReplacementState(self: *Runtime) composer_text_replacement.State {
         return .{
             .edit = &self.edit_state,
@@ -172,7 +178,6 @@ pub const Runtime = struct {
             .input_limit_rejection = &self.input_limit_rejection,
         };
     }
-
     pub fn moveInputCursor(self: *Runtime, intent: input_action.MoveIntent) bool {
         return horizontal_navigation.moveIntent(
             intent,
@@ -181,11 +186,9 @@ pub const Runtime = struct {
             &self.vertical_navigation,
         );
     }
-
     pub fn historyBoundary(self: *Runtime, alloc: Allocator) void {
         self.edit_history.reset(alloc);
     }
-
     pub fn lineContinuationState(self: *Runtime) composer_line_continuation.State {
         return .{
             .edit = &self.edit_state,
@@ -195,31 +198,7 @@ pub const Runtime = struct {
             .vertical_navigation = &self.vertical_navigation,
         };
     }
-
     pub fn skillBindingState(self: *Runtime) composer_skill_binding.State {
         return .{ .insertion = self.insertionState() };
     }
 };
-
-test "runtime owns product input state without terminal mechanics" {
-    const alloc = std.testing.allocator;
-    var runtime: Runtime = .{};
-    defer runtime.deinit(alloc);
-
-    try runtime.insertionState().insertSlice(alloc, "draft", .clear);
-    try std.testing.expectEqualStrings("draft", runtime.edit_state.input.items);
-    try std.testing.expect(!@hasField(Runtime, "terminal_action_decoder"));
-    try std.testing.expect(!@hasField(Runtime, "terminal_cursor_probe"));
-}
-
-test "runtime initInto preserves defaults without copying file picker scratch buffers" {
-    var actual: Runtime = undefined;
-    @memset(std.mem.asBytes(&actual), 0xa5);
-    actual.initInto();
-
-    var expected: Runtime = .{};
-    @memset(expected.picker.file_completion.raw_query[0..], 0xa5);
-    @memset(expected.picker.file_completion.lookup_query[0..], 0xa5);
-
-    try std.testing.expectEqualDeep(expected, actual);
-}

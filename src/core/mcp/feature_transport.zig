@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const server_connection = @import("server_connection.zig");
 const io_mod = @import("../shared/io.zig");
@@ -20,13 +40,11 @@ pub const Response = struct {
     body: []u8,
     auth_identity: ?catalog_freshness.Digest = null,
     legacy_terminal: ?LegacyDirectTerminal = null,
-
     pub fn finishLegacy(self: *Response, alloc: Allocator, outcome: tool_mcp_runtime.ContinuationTerminal) void {
         const terminal = self.legacy_terminal orelse return;
         self.legacy_terminal = null;
         terminal.finish(alloc, outcome);
     }
-
     pub fn deinit(self: *Response, alloc: Allocator) void {
         self.finishLegacy(alloc, .abandoned);
         alloc.free(self.body);
@@ -44,7 +62,6 @@ pub const Operations = struct {
     generation: u64,
     catalog_mutex: *std.Io.RwLock,
     completions: *legacy_url_completion.State,
-
     pub fn send(
         self: Operations,
         server: *McpServer,

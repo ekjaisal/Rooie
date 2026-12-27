@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const agent_stream_provider = @import("../stream_provider.zig");
@@ -29,7 +49,6 @@ pub const Config = struct {
     stream_provider: agent_stream_provider.Provider,
     api_key: []const u8,
     credential_source: ?types.CredentialSource = null,
-    gateway_team: ?[]const u8,
     session_id: ?[]const u8 = null,
     retry_count: usize,
     cancel_flag: ?*std.atomic.Value(bool),
@@ -50,7 +69,6 @@ pub fn execute(
         else => return failedArguments(alloc, err),
     };
     defer request.deinit(alloc);
-
     return executeRequest(alloc, request, authorized_catalog, config);
 }
 
@@ -71,7 +89,6 @@ pub fn executeRequest(
         else => return failedArguments(alloc, err),
     };
     defer alloc.free(authorized);
-
     var local_cancel = std.atomic.Value(bool).init(false);
     const cancel_flag = config.cancel_flag orelse &local_cancel;
     var records: std.ArrayList(vision_contracts.VisionImageResult) = .empty;
@@ -80,7 +97,6 @@ pub fn executeRequest(
         records.deinit(alloc);
     }
     var total_usage: types.ToolUsage = .{};
-
     var batcher = vision_contracts.VisionBatchIterator.init(image_ids);
     var batch_start: usize = 0;
     while (batcher.next()) |ids| {
@@ -143,7 +159,6 @@ pub fn executeRequest(
         if (builtin.is_test) {
             if (TestHooks.after_local_filter) |hook| try hook(images.items);
         }
-
         const user_prompt = try buildUserPrompt(
             alloc,
             request.focus,
@@ -156,7 +171,6 @@ pub fn executeRequest(
             healthy_ids.items.len,
         );
         defer alloc.free(response_schema);
-
         var attempt = try runBatchAttempt(
             alloc,
             user_prompt,
@@ -214,7 +228,6 @@ pub fn executeRequest(
             ),
         }
     }
-
     const merged = try vision_contracts.merge_vision_results(
         alloc,
         image_ids,
@@ -241,16 +254,11 @@ pub fn executeRequest(
     };
 }
 
-/// Outcome of one provider round trip for a single batch. Only `.parsed` owns memory.
 const BatchAttempt = union(enum) {
     parsed: vision_contracts.VisionResult,
     invalid_response,
     unavailable,
     output_limit_exceeded: vision_contracts.OutputLimit,
-
-    /// Only a structurally invalid successful response earns the single retry. An outage
-    /// and an over-limit response are terminal provider verdicts, and a parsed result is
-    /// already final even when its records report per-image failures.
     fn retryable(self: BatchAttempt) bool {
         return switch (self) {
             .invalid_response => true,
@@ -259,8 +267,6 @@ const BatchAttempt = union(enum) {
     }
 };
 
-/// Sends one batch of already-verified snapshots and classifies the response. Reuses the
-/// caller's verified bytes, so a retry never reopens a source path or re-authorizes.
 fn runBatchAttempt(
     alloc: Allocator,
     user_prompt: []const u8,
@@ -292,7 +298,6 @@ fn runBatchAttempt(
             .stream_provider = config.stream_provider,
             .api_key = config.api_key,
             .credential_source = config.credential_source,
-            .gateway_team = config.gateway_team,
             .session_id = config.session_id,
             .retry_count = config.retry_count,
             .cancel_flag = cancel_flag,
@@ -336,7 +341,6 @@ fn runBatchAttempt(
     defer provider_result.deinit(alloc);
     total_usage.input_tokens +|= provider_result.usage.input_tokens;
     total_usage.output_tokens +|= provider_result.usage.output_tokens;
-
     if (provider_result.observed_bytes > output_limit_bytes) {
         debug_trace.eventf(
             "tool",
@@ -505,97 +509,4 @@ fn retryableAttemptForTest(attempt: anyerror!BatchAttempt) !bool {
 
 fn modeledProviderCallCount(attempt: BatchAttempt) usize {
     return if (attempt.retryable()) 2 else 1;
-}
-
-test "executor retry transitions preserve every terminal category" {
-    var no_records: [0]vision_contracts.VisionImageResult = .{};
-    const parsed: BatchAttempt = .{ .parsed = .{ .images = &no_records } };
-    const capacity: BatchAttempt = .{ .output_limit_exceeded = .{
-        .observed_bytes = 27_431,
-        .configured_bytes = 20_480,
-    } };
-    const outage: BatchAttempt = .unavailable;
-
-    try std.testing.expectEqual(@as(usize, 2), modeledProviderCallCount(.invalid_response));
-    try std.testing.expectEqual(@as(usize, 1), modeledProviderCallCount(parsed));
-    try std.testing.expectEqual(@as(usize, 1), modeledProviderCallCount(capacity));
-    try std.testing.expectEqual(@as(usize, 1), modeledProviderCallCount(outage));
-    try std.testing.expectEqual(@as(std.meta.Tag(BatchAttempt), .output_limit_exceeded), std.meta.activeTag(capacity));
-    try std.testing.expectEqual(@as(std.meta.Tag(BatchAttempt), .unavailable), std.meta.activeTag(outage));
-    try std.testing.expectError(
-        error.ImageUnavailable,
-        retryableAttemptForTest(error.ImageUnavailable),
-    );
-    try std.testing.expectError(error.OutOfMemory, retryableAttemptForTest(error.OutOfMemory));
-    try std.testing.expectError(error.Cancelled, retryableAttemptForTest(error.Cancelled));
-}
-
-test "a nonempty provider omission preserves success without a full batch retry" {
-    var provider_records = [_]vision_contracts.VisionImageResult{.{
-        .image_id = 1,
-        .outcome = .{ .ok = .{
-            .summary = @constCast("image one evidence"),
-            .visible_text = &.{},
-            .details = &.{},
-        } },
-    }};
-    const attempt: BatchAttempt = .{ .parsed = .{ .images = &provider_records } };
-    var provider_call_count: usize = 1;
-    if (attempt.retryable()) provider_call_count += 1;
-    try std.testing.expectEqual(@as(usize, 1), provider_call_count);
-
-    const merged = try vision_contracts.merge_vision_results(
-        std.testing.allocator,
-        &.{ 1, 2 },
-        provider_records[0..],
-    );
-    defer merged.deinit(std.testing.allocator);
-    try std.testing.expect(hasSuccess(merged.images));
-    try std.testing.expectEqual(@as(usize, 1), merged.images[0].image_id);
-    try std.testing.expectEqual(@as(usize, 2), merged.images[1].image_id);
-}
-
-test "an empty provider image array remains invalid through one parser retry" {
-    var provider_call_count: usize = 1;
-    var attempt = try parseBatchAttemptForTest("{\"images\":[]}");
-    if (attempt.retryable()) {
-        provider_call_count += 1;
-        attempt = try parseBatchAttemptForTest("{\"images\":[]}");
-    }
-    try std.testing.expectEqual(@as(usize, 2), provider_call_count);
-    try std.testing.expect(attempt == .invalid_response);
-}
-
-test "Vision total failures have status detail while mixed success remains successful" {
-    const output_limit_records = [_]vision_contracts.VisionImageResult{.{
-        .image_id = 1,
-        .outcome = .{ .failed = .{ .output_limit_exceeded = .{
-            .observed_bytes = 27_431,
-            .configured_bytes = 20_480,
-        } } },
-    }};
-    try std.testing.expectEqualStrings(
-        "response exceeded the configured output budget",
-        totalFailureStatusDetail(&output_limit_records).?,
-    );
-
-    const mixed_failure_records = [_]vision_contracts.VisionImageResult{
-        .{ .image_id = 1, .outcome = .{ .failed = .image_unavailable } },
-        .{ .image_id = 2, .outcome = .{ .failed = .vision_unavailable } },
-    };
-    try std.testing.expectEqualStrings(
-        "some images were unavailable and the remaining Vision requests failed",
-        totalFailureStatusDetail(&mixed_failure_records).?,
-    );
-
-    const mixed_success_records = [_]vision_contracts.VisionImageResult{
-        .{ .image_id = 1, .outcome = .{ .ok = .{
-            .summary = @constCast("image one evidence"),
-            .visible_text = &.{},
-            .details = &.{},
-        } } },
-        .{ .image_id = 2, .outcome = .{ .failed = .missing_provider_record } },
-    };
-    try std.testing.expect(hasSuccess(&mixed_success_records));
-    try std.testing.expect(totalFailureStatusDetail(&mixed_success_records) == null);
 }

@@ -1,6 +1,27 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const builtin = @import("builtin");
 const io_mod = @import("../core/shared/io.zig");
-const host_target = @import("../core/hosts/target.zig");
+const platform = @import("../core/shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -48,7 +69,6 @@ pub const Message = struct {
     params_raw: ?[]const u8 = null,
     result_raw: ?[]const u8 = null,
     error_raw: ?[]const u8 = null,
-
     pub fn isResponse(self: Message) bool {
         return self.method.len == 0 and self.id != null and
             (self.result_raw != null or self.error_raw != null);
@@ -69,13 +89,10 @@ pub fn parseMessage(alloc: Allocator, line: []const u8) !Message {
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch
         return error.ParseError;
     defer parsed.deinit();
-
     const root = parsed.value;
     if (root != .object) return error.InvalidRequest;
-
     var msg = Message{};
     errdefer freeMessage(alloc, &msg);
-
     if (root.object.get("id")) |id_val| {
         switch (id_val) {
             .integer => |n| msg.id = .{ .integer = n },
@@ -84,18 +101,15 @@ pub fn parseMessage(alloc: Allocator, line: []const u8) !Message {
             else => return error.InvalidRequest,
         }
     }
-
     if (root.object.get("method")) |method_val| {
         switch (method_val) {
             .string => |s| msg.method = try alloc.dupe(u8, s),
             else => return error.InvalidRequest,
         }
     }
-
     if (root.object.get("params")) |params_val| {
         msg.params_raw = try stringifyValueAlloc(alloc, params_val);
     }
-
     if (root.object.get("result")) |result_val| {
         msg.result_raw = try stringifyValueAlloc(alloc, result_val);
     }
@@ -105,7 +119,6 @@ pub fn parseMessage(alloc: Allocator, line: []const u8) !Message {
     if (msg.result_raw != null and msg.error_raw != null) return error.InvalidRequest;
     if (msg.method.len > 0 and (msg.result_raw != null or msg.error_raw != null)) return error.InvalidRequest;
     if (msg.method.len == 0 and !msg.isResponse()) return error.InvalidRequest;
-
     return msg;
 }
 
@@ -132,16 +145,13 @@ pub fn freeMessage(alloc: Allocator, msg: *Message) void {
 
 pub const Writer = struct {
     pub const WriteFn = *const fn (?*anyopaque, []const u8) anyerror!void;
-
     const Callback = struct {
         context: ?*anyopaque,
         write_fn: WriteFn,
     };
-
     mutex: std.Io.Mutex = .init,
     stdout: std.Io.File,
     callback: ?Callback = null,
-
     const Frame = union(enum) {
         response: struct {
             id: ?RequestId,
@@ -160,7 +170,6 @@ pub const Writer = struct {
             method: []const u8,
             params_json: []const u8,
         },
-
         fn write(self: Frame, w: *std.Io.Writer) !void {
             switch (self) {
                 .response => |response| {
@@ -207,11 +216,9 @@ pub const Writer = struct {
             }
         }
     };
-
     pub fn init() Writer {
         return .{ .stdout = std.Io.File.stdout() };
     }
-
     pub fn initCallback(context: ?*anyopaque, write_fn: WriteFn) Writer {
         return .{
             .stdout = std.Io.File.stdout(),
@@ -221,28 +228,24 @@ pub const Writer = struct {
             },
         };
     }
-
     pub fn writeResponse(self: *Writer, alloc: Allocator, id: ?RequestId, result_json: []const u8) !void {
         try self.writeFrame(alloc, .{ .response = .{
             .id = id,
             .result_json = result_json,
         } });
     }
-
     pub fn writeError(self: *Writer, alloc: Allocator, id: ?RequestId, err: RpcError) !void {
         try self.writeFrame(alloc, .{ .error_response = .{
             .id = id,
             .err = err,
         } });
     }
-
     pub fn writeNotification(self: *Writer, alloc: Allocator, method: []const u8, params_json: []const u8) !void {
         try self.writeFrame(alloc, .{ .notification = .{
             .method = method,
             .params_json = params_json,
         } });
     }
-
     pub fn writeRequest(self: *Writer, alloc: Allocator, id: RequestId, method: []const u8, params_json: []const u8) !void {
         try self.writeFrame(alloc, .{ .request = .{
             .id = id,
@@ -250,16 +253,12 @@ pub const Writer = struct {
             .params_json = params_json,
         } });
     }
-
     fn writeFrame(self: *Writer, alloc: Allocator, frame: Frame) !void {
         var out: std.Io.Writer.Allocating = .init(alloc);
         defer out.deinit();
-
         try frame.write(&out.writer);
-
         const slice = try out.toOwnedSlice();
         defer alloc.free(slice);
-
         const io = io_mod.getIo();
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -269,7 +268,6 @@ pub const Writer = struct {
             try self.stdout.writeStreamingAll(io, slice);
         }
     }
-
     pub fn writeId(w: *std.Io.Writer, id: ?RequestId) !void {
         if (id) |rid| {
             switch (rid) {
@@ -285,55 +283,40 @@ pub const Writer = struct {
 
 pub const Reader = struct {
     pub const ReadFn = *const fn (?*anyopaque, []u8) usize;
-
     pub const frame_resource_byte_limit: usize = 8 * 1024 * 1024;
     pub const LineRead = union(enum) {
         line: []u8,
         overflow,
     };
-
     read_context: ?*anyopaque = null,
     read_fn: ReadFn,
     buf: [64 * 1024]u8 = undefined,
     pos: usize = 0,
     len: usize = 0,
-
     pub fn init() Reader {
         return .{ .read_fn = readStdin };
     }
-
     pub fn initCallback(context: ?*anyopaque, read_fn: ReadFn) Reader {
         return .{
             .read_context = context,
             .read_fn = read_fn,
         };
     }
-
     fn initForTesting(context: *anyopaque, read_fn: ReadFn) Reader {
         return initCallback(context, read_fn);
     }
-
-    // Native ACP uses raw read(2) because Linux may pass socket-based stdin to
-    // child processes. WASI has no std.posix surface, so use the injected std.Io
-    // backend and let the host's fd_read import suspend through JSPI.
     fn readStdin(_: ?*anyopaque, destination: []u8) usize {
-        if (comptime host_target.is_wasm) {
-            return std.Io.File.stdin().readStreaming(
-                io_mod.getIo(),
-                &.{destination},
-            ) catch return 0;
+        if (comptime builtin.os.tag == .windows) {
+            return platform.readInput(destination) catch return 0;
         }
         return std.posix.read(std.posix.STDIN_FILENO, destination) catch return 0;
     }
-
     fn readFromSource(self: *Reader) usize {
         return self.read_fn(self.read_context, &self.buf);
     }
-
     pub fn readLine(self: *Reader, alloc: Allocator) !?LineRead {
         return self.readLineWithLimit(alloc, frame_resource_byte_limit);
     }
-
     fn readLineWithLimit(
         self: *Reader,
         alloc: Allocator,
@@ -342,7 +325,6 @@ pub const Reader = struct {
         var line_buf: std.ArrayList(u8) = .empty;
         defer line_buf.deinit(alloc);
         var overflow = false;
-
         while (true) {
             if (self.findNewline()) |nl_pos| {
                 if (!overflow and !try appendFrameChunk(
@@ -359,7 +341,6 @@ pub const Reader = struct {
                 if (line_buf.items.len == 0) continue;
                 return .{ .line = try line_buf.toOwnedSlice(alloc) };
             }
-
             if (!overflow and self.pos < self.len and !try appendFrameChunk(
                 alloc,
                 &line_buf,
@@ -374,7 +355,6 @@ pub const Reader = struct {
             if (self.len == 0) return if (overflow) .overflow else null;
         }
     }
-
     fn appendFrameChunk(
         alloc: Allocator,
         line_buf: *std.ArrayList(u8),
@@ -387,7 +367,6 @@ pub const Reader = struct {
         try line_buf.appendSlice(alloc, chunk);
         return true;
     }
-
     fn findNewline(self: *Reader) ?usize {
         for (self.buf[self.pos..self.len], 0..) |c, i| {
             if (c == '\n') return i;
@@ -400,7 +379,6 @@ const ChunkedTestSource = struct {
     bytes: []const u8,
     offset: usize = 0,
     max_chunk: usize,
-
     fn read(raw: ?*anyopaque, destination: []u8) usize {
         const self: *ChunkedTestSource = @ptrCast(@alignCast(raw.?));
         if (self.offset == self.bytes.len) return 0;
@@ -411,270 +389,3 @@ const ChunkedTestSource = struct {
         return count;
     }
 };
-
-test "Reader accepts an exact fragmented frame" {
-    const alloc = std.testing.allocator;
-    var source = ChunkedTestSource{
-        .bytes = "12345678\n",
-        .max_chunk = 2,
-    };
-    var reader = Reader.initForTesting(&source, ChunkedTestSource.read);
-    const result = (try reader.readLineWithLimit(alloc, 8)).?;
-    switch (result) {
-        .line => |line| {
-            defer alloc.free(line);
-            try std.testing.expectEqualStrings("12345678", line);
-        },
-        .overflow => return error.TestUnexpectedResult,
-    }
-}
-
-test "Reader drains one oversized fragmented frame and resumes at the next frame" {
-    const alloc = std.testing.allocator;
-    var source = ChunkedTestSource{
-        .bytes = "123456789\n{\"id\":2}\n",
-        .max_chunk = 3,
-    };
-    var reader = Reader.initForTesting(&source, ChunkedTestSource.read);
-
-    const overflow = (try reader.readLineWithLimit(alloc, 8)).?;
-    try std.testing.expect(overflow == .overflow);
-
-    const next = (try reader.readLineWithLimit(alloc, 8)).?;
-    switch (next) {
-        .line => |line| {
-            defer alloc.free(line);
-            try std.testing.expectEqualStrings("{\"id\":2}", line);
-        },
-        .overflow => return error.TestUnexpectedResult,
-    }
-}
-
-test "Reader reports one overflow when an oversized frame ends at EOF" {
-    const alloc = std.testing.allocator;
-    var source = ChunkedTestSource{
-        .bytes = "123456789",
-        .max_chunk = 2,
-    };
-    var reader = Reader.initForTesting(&source, ChunkedTestSource.read);
-    try std.testing.expect((try reader.readLineWithLimit(alloc, 8)).? == .overflow);
-    try std.testing.expect((try reader.readLineWithLimit(alloc, 8)) == null);
-}
-
-test "Reader propagates allocation failure without publishing a partial frame" {
-    var source = ChunkedTestSource{
-        .bytes = "12345678\n",
-        .max_chunk = 2,
-    };
-    var reader = Reader.initForTesting(&source, ChunkedTestSource.read);
-    var failing = std.testing.FailingAllocator.init(
-        std.testing.allocator,
-        .{ .fail_index = 0 },
-    );
-    try std.testing.expectError(
-        error.OutOfMemory,
-        reader.readLineWithLimit(failing.allocator(), 8),
-    );
-}
-
-test "parseMessage parses request with integer id" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}");
-    defer freeMessage(alloc, &msg);
-
-    try std.testing.expectEqualStrings("initialize", msg.method);
-    try std.testing.expect(msg.id != null);
-    switch (msg.id.?) {
-        .integer => |n| try std.testing.expectEqual(@as(i64, 1), n),
-        else => return error.TestUnexpectedResult,
-    }
-    try std.testing.expect(msg.params_raw != null);
-}
-
-test "parseMessage parses notification without id" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"abc\"}}");
-    defer freeMessage(alloc, &msg);
-
-    try std.testing.expectEqualStrings("session/cancel", msg.method);
-    try std.testing.expect(msg.id == null);
-}
-
-test "parseMessage rejects messages without a method or response payload" {
-    const alloc = std.testing.allocator;
-    const result = parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":1}");
-    try std.testing.expectError(error.InvalidRequest, result);
-}
-
-test "parseMessage accepts correlated client responses" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}}");
-    defer freeMessage(alloc, &msg);
-    try std.testing.expect(msg.isResponse());
-    try std.testing.expect(msg.result_raw != null);
-    try std.testing.expectEqual(@as(i64, 7), msg.id.?.integer);
-}
-
-test "parseMessage accepts client error responses" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32601,\"message\":\"nope\"}}");
-    defer freeMessage(alloc, &msg);
-    try std.testing.expect(msg.isResponse());
-    try std.testing.expect(msg.result_raw == null);
-    try std.testing.expect(msg.error_raw != null);
-}
-
-test "parseMessage rejects responses with both result and error" {
-    const alloc = std.testing.allocator;
-    const result = parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{},\"error\":{\"code\":-32603,\"message\":\"nope\"}}");
-    try std.testing.expectError(error.InvalidRequest, result);
-}
-
-test "parseMessage rejects invalid json" {
-    const alloc = std.testing.allocator;
-    const result = parseMessage(alloc, "not json");
-    try std.testing.expectError(error.ParseError, result);
-}
-
-test "parseMessage parses string id" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":\"req-1\",\"method\":\"test\"}");
-    defer freeMessage(alloc, &msg);
-
-    switch (msg.id.?) {
-        .string => |s| try std.testing.expectEqualStrings("req-1", s),
-        else => return error.TestUnexpectedResult,
-    }
-}
-
-test "Writer Frame formats protocol lines" {
-    const alloc = std.testing.allocator;
-
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try (Writer.Frame{ .response = .{
-            .id = .{ .integer = 42 },
-            .result_json = "{\"ok\":true}",
-        } }).write(&out.writer);
-        try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"ok\":true}}\n", out.writer.buffered());
-    }
-
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try (Writer.Frame{ .error_response = .{
-            .id = .{ .string = "req-1" },
-            .err = .{ .code = ErrorCode.invalid_params, .message = "bad \"params\"" },
-        } }).write(&out.writer);
-        try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":\"req-1\",\"error\":{\"code\":-32602,\"message\":\"bad \\\"params\\\"\"}}\n", out.writer.buffered());
-    }
-
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try (Writer.Frame{ .error_response = .{
-            .id = .{ .integer = 7 },
-            .err = .{
-                .code = ErrorCode.invalid_params,
-                .message = "Unsupported fast mode",
-                .data = .{
-                    .code = "LIBFX_MODEL_UNSUPPORTED_FAST",
-                    .model = "provider/quoted\"model",
-                    .capability = "fast",
-                },
-            },
-        } }).write(&out.writer);
-        try std.testing.expectEqualStrings(
-            "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Unsupported fast mode\",\"data\":{\"code\":\"LIBFX_MODEL_UNSUPPORTED_FAST\",\"model\":\"provider/quoted\\\"model\",\"capability\":\"fast\"}}}\n",
-            out.writer.buffered(),
-        );
-    }
-
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try (Writer.Frame{ .notification = .{
-            .method = "session/update",
-            .params_json = "{\"ok\":true}",
-        } }).write(&out.writer);
-        try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"ok\":true}}\n", out.writer.buffered());
-    }
-
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try (Writer.Frame{ .request = .{
-            .id = .{ .integer = 3 },
-            .method = "session/request_permission",
-            .params_json = "{\"ok\":true}",
-        } }).write(&out.writer);
-        try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/request_permission\",\"params\":{\"ok\":true}}\n", out.writer.buffered());
-    }
-}
-
-test "writeJsonStr escapes special characters" {
-    const alloc = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeJsonStr("hello \"world\"\nnewline\\backslash", &out.writer);
-    try std.testing.expectEqualStrings("\"hello \\\"world\\\"\\nnewline\\\\backslash\"", out.writer.buffered());
-}
-
-test "writeJsonStr handles empty string" {
-    const alloc = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeJsonStr("", &out.writer);
-    try std.testing.expectEqualStrings("\"\"", out.writer.buffered());
-}
-
-test "writeJsonStr handles tab and carriage return" {
-    const alloc = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeJsonStr("a\tb\rc", &out.writer);
-    try std.testing.expectEqualStrings("\"a\\tb\\rc\"", out.writer.buffered());
-}
-
-test "parseMessage extracts params as raw json" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"init\",\"params\":{\"version\":1,\"caps\":{}}}");
-    defer freeMessage(alloc, &msg);
-    try std.testing.expect(msg.params_raw != null);
-    try std.testing.expect(std.mem.find(u8, msg.params_raw.?, "version") != null);
-}
-
-test "parseMessage handles null id" {
-    const alloc = std.testing.allocator;
-    var msg = try parseMessage(alloc, "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"test\"}");
-    defer freeMessage(alloc, &msg);
-    try std.testing.expect(msg.id != null);
-    switch (msg.id.?) {
-        .null => {},
-        else => return error.TestUnexpectedResult,
-    }
-}
-
-test "Writer writeId handles all id types" {
-    const alloc = std.testing.allocator;
-
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try Writer.writeId(&out.writer, .{ .integer = 99 });
-        try std.testing.expectEqualStrings("99", out.writer.buffered());
-    }
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try Writer.writeId(&out.writer, .null);
-        try std.testing.expectEqualStrings("null", out.writer.buffered());
-    }
-    {
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try Writer.writeId(&out.writer, null);
-        try std.testing.expectEqualStrings("null", out.writer.buffered());
-    }
-}

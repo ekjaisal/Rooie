@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const lifecycle_hooks = @import("../../hooks/hooks.zig");
 const types = @import("../../shared/types.zig");
@@ -123,7 +143,6 @@ fn persistInterruptedTurnWithPresentation(
     cancellation_origin: types.CancellationOrigin,
 ) !void {
     if (persisted.*) return;
-
     const durable_active_tool_call = if (active_tool_call) |call|
         try execution_memory_helpers.dupePersistedToolCall(
             std.heap.c_allocator,
@@ -144,7 +163,6 @@ fn persistInterruptedTurnWithPresentation(
     defer projection_arena.deinit();
     const execution = try finalization.compacted_execution.project(projection_arena.allocator(), full_execution);
     terminal_materializing.* = true;
-
     if (retained_candidate) |candidate| {
         const assistant = try runtime_finalization.stopTerminalText(
             std.heap.c_allocator,
@@ -169,7 +187,6 @@ fn persistInterruptedTurnWithPresentation(
                 .presentation_text = assistant.presentation,
             },
         );
-
         persisted.* = true;
         var propagation_error: ?anyerror = null;
         hooks.propagate_history_turn(hooks.ctx, turn) catch |err| {
@@ -193,7 +210,6 @@ fn persistInterruptedTurnWithPresentation(
         if (propagation_error) |err| return err;
         return;
     }
-
     persisted.* = true;
     const turn: HistoryTurn = .{ .interrupted = .{
         .user = .{ .text = job.prompt, .images = job.images },
@@ -204,7 +220,6 @@ fn persistInterruptedTurnWithPresentation(
         .cancelled_command = cancelled_command,
         .cancellation_origin = cancellation_origin,
     } };
-
     var propagation_error: ?anyerror = null;
     hooks.propagate_history_turn(hooks.ctx, turn) catch |err| {
         propagation_error = err;
@@ -235,7 +250,6 @@ pub fn persistFailedPartialTurnOnce(
 ) !void {
     if (persisted.*) return;
     if (partial_assistant.len == 0) return;
-
     const full_execution = try runtime_execution_memory.buildInterruptedExecutionMemory(
         std.heap.c_allocator,
         current_turn_messages,
@@ -246,7 +260,6 @@ pub fn persistFailedPartialTurnOnce(
     defer projection_arena.deinit();
     const execution = try finalization.compacted_execution.project(projection_arena.allocator(), full_execution);
     terminal_materializing.* = true;
-
     const turn: HistoryTurn = .{ .interrupted = .{
         .user = .{ .text = job.prompt, .images = job.images },
         .assistant = @constCast(partial_assistant),
@@ -260,7 +273,6 @@ pub fn persistFailedPartialTurnOnce(
             .terminal_projection = .assistant_text,
         },
     );
-
     persisted.* = true;
     var propagation_error: ?anyerror = null;
     hooks.propagate_history_turn(hooks.ctx, turn) catch |err| {

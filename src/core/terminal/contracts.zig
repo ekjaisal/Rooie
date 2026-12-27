@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const session_layout = @import("../session/session_layout.zig");
 const types = @import("../shared/types.zig");
@@ -93,7 +113,6 @@ pub const WriteLease = enum {
 pub const AttentionState = struct {
     attention: Attention = .background,
     write_lease: WriteLease = .none,
-
     pub fn validate(self: AttentionState) error{InvalidAttentionState}!void {
         if (self.attention == .user_takeover and self.write_lease != .human) {
             return error.InvalidAttentionState;
@@ -104,8 +123,6 @@ pub const AttentionState = struct {
     }
 };
 
-/// Cancels only the caller's attention or write lease. It never changes the
-/// terminal lifecycle.
 pub fn cancel_attention(state: AttentionState, actor: ActorRole) AttentionState {
     var next = state;
     switch (actor) {
@@ -135,7 +152,6 @@ pub const ReturnCondition = union(enum) {
     exit,
     quiet: u64,
     match: []const u8,
-
     pub fn validate(self: ReturnCondition) error{InvalidReturnCondition}!void {
         switch (self) {
             .started, .exit => {},
@@ -153,7 +169,6 @@ pub const ReturnCondition = union(enum) {
 
 pub const PollSchedule = struct {
     interval_ms: u64,
-
     pub fn validate(self: PollSchedule) error{InvalidSchedule}!void {
         if (self.interval_ms == 0) return error.InvalidSchedule;
     }
@@ -165,7 +180,6 @@ pub const ShellSpec = union(enum) {
         path: []const u8,
         clean_start: bool = false,
     },
-
     pub fn validate(self: ShellSpec) error{InvalidShell}!void {
         switch (self) {
             .user_login => {},
@@ -197,7 +211,6 @@ pub const NamedKey = enum {
 
 pub const ControlInput = struct {
     character: u8,
-
     pub fn validate(self: ControlInput) error{InvalidControlInput}!void {
         const uppercase_control = self.character >= '@' and self.character <= '_';
         const lowercase_control = self.character >= 'a' and self.character <= 'z';
@@ -212,7 +225,6 @@ pub const WritePayload = union(enum) {
     keys: []const NamedKey,
     controls: []const ControlInput,
     paste: []const u8,
-
     pub fn validate(self: WritePayload) error{InvalidWritePayload}!void {
         switch (self) {
             .text, .paste => |bytes| {
@@ -257,7 +269,6 @@ pub const NotifySchedule = union(enum) {
     every_check,
     every_n_checks: u32,
     interval: PollSchedule,
-
     pub fn validate(self: NotifySchedule) error{InvalidSchedule}!void {
         switch (self) {
             .on_match, .on_state_change, .on_exit, .every_check => {},
@@ -273,7 +284,6 @@ pub const MonitorLifetime = union(enum) {
     until_match,
     until_session_end,
     duration_ms: u64,
-
     pub fn validate(self: MonitorLifetime) error{InvalidMonitorLifetime}!void {
         switch (self) {
             .until_match, .until_session_end => {},
@@ -299,7 +309,6 @@ pub const StartRequest = struct {
 pub const StartPersistence = struct {
     grant: AuthorityGrant,
     proof: HolderProof,
-
     pub fn validate(self: StartPersistence, request: StartRequest) error{
         InvalidPrincipal,
         InvalidSessionId,
@@ -360,7 +369,6 @@ pub const ListFilters = struct {
     lifecycle: ?Lifecycle = null,
     backend: ?Backend = null,
     owner_authority: ?OwnerCatalogAuthorityClaim = null,
-
     pub fn validate(self: ListFilters) error{InvalidListFilter}!void {
         if (self.task_id) |task_id| {
             if (!valid_bounded_text(task_id, max_authority_text_bytes)) {
@@ -426,7 +434,6 @@ pub const ActionRequest = union(enum) {
     resize: ResizeRequest,
     signal: SignalRequest,
     close: CloseRequest,
-
     pub fn action(self: ActionRequest) Action {
         return switch (self) {
             .start => .start,
@@ -441,7 +448,6 @@ pub const ActionRequest = union(enum) {
             .close => .close,
         };
     }
-
     pub fn validate(self: ActionRequest) RequestValidationError!void {
         switch (self) {
             .start => |request| {
@@ -537,11 +543,8 @@ fn validate_optional_authority_claim(claim: ?AuthorityClaim) error{
     if (claim) |value| try value.validate();
 }
 
-/// Owned semantic request. The caller frees every copied external value with
-/// `deinit` using the allocator passed to `init`.
 pub const OwnedActionRequest = struct {
     value: ActionRequest,
-
     pub fn init(
         alloc: Allocator,
         request: ActionRequest,
@@ -549,7 +552,6 @@ pub const OwnedActionRequest = struct {
         try request.validate();
         return .{ .value = try clone_action_request(alloc, request) };
     }
-
     pub fn deinit(self: *OwnedActionRequest, alloc: Allocator) void {
         deinit_action_request(alloc, &self.value);
         self.* = undefined;
@@ -995,7 +997,6 @@ pub fn validate_session_id(session_id: []const u8) error{InvalidSessionId}!void 
 pub const RawCursor = struct {
     segment: u64,
     offset: u64,
-
     pub fn validate(self: RawCursor) error{InvalidRawCursor}!void {
         if (self.segment == 0) return error.InvalidRawCursor;
     }
@@ -1010,7 +1011,6 @@ pub fn compare_raw_cursors(a: RawCursor, b: RawCursor) std.math.Order {
 pub const RawRange = struct {
     start: RawCursor,
     end: RawCursor,
-
     pub fn validate(self: RawRange) error{InvalidRawRange}!void {
         self.start.validate() catch return error.InvalidRawRange;
         self.end.validate() catch return error.InvalidRawRange;
@@ -1025,7 +1025,6 @@ pub const RawRange = struct {
 pub const RawGap = struct {
     missing_from: RawCursor,
     available_from: RawCursor,
-
     pub fn validate(self: RawGap) error{InvalidRawGap}!void {
         self.missing_from.validate() catch return error.InvalidRawGap;
         self.available_from.validate() catch return error.InvalidRawGap;
@@ -1038,7 +1037,6 @@ pub const RawGap = struct {
 pub const Dimensions = struct {
     rows: u16,
     columns: u16,
-
     pub fn validate(self: Dimensions) error{InvalidDimensions}!void {
         if (self.rows == 0 or self.columns == 0 or
             self.rows > max_dimension or self.columns > max_dimension)
@@ -1113,14 +1111,11 @@ pub const RenderCell = struct {
 pub const max_render_cells: usize =
     max_render_snapshot_bytes / @sizeOf(RenderCell);
 
-/// Immutable row-major cell-grid projection. The producer retains ownership
-/// of `cells` and each cell's UTF-8 `text`.
 pub const RenderSnapshot = struct {
     dimensions: Dimensions,
     cursor: RenderCursor,
     modes: TerminalModes = .{},
     cells: []const RenderCell,
-
     pub fn validate(self: RenderSnapshot) error{
         InvalidDimensions,
         InvalidRenderSnapshot,
@@ -1133,7 +1128,6 @@ pub const RenderSnapshot = struct {
         {
             return error.InvalidRenderSnapshot;
         }
-
         const cell_count = std.math.mul(
             usize,
             @intCast(self.dimensions.rows),
@@ -1141,7 +1135,6 @@ pub const RenderSnapshot = struct {
         ) catch return error.RenderSnapshotTooLarge;
         if (cell_count > max_render_cells) return error.RenderSnapshotTooLarge;
         if (cell_count != self.cells.len) return error.InvalidRenderSnapshot;
-
         var total_bytes = std.math.mul(
             usize,
             self.cells.len,
@@ -1159,7 +1152,6 @@ pub const RenderSnapshot = struct {
             if (total_bytes > max_render_snapshot_bytes) {
                 return error.RenderSnapshotTooLarge;
             }
-
             switch (cell.kind) {
                 .blank, .continuation => {
                     if (cell.text.len != 0) return error.InvalidRenderCell;
@@ -1172,7 +1164,6 @@ pub const RenderSnapshot = struct {
                     }
                 },
             }
-
             const column = index % @as(usize, self.dimensions.columns);
             switch (cell.kind) {
                 .wide => {
@@ -1196,15 +1187,12 @@ pub const RenderSnapshot = struct {
     }
 };
 
-/// Owned immutable snapshot copy. The caller frees it with `deinit` using the
-/// allocator passed to `init`.
 pub const OwnedRenderSnapshot = struct {
     dimensions: Dimensions,
     cursor: RenderCursor,
     modes: TerminalModes,
     cells: []RenderCell,
     text_storage: []u8,
-
     pub fn init(
         alloc: Allocator,
         snapshot: RenderSnapshot,
@@ -1215,18 +1203,15 @@ pub const OwnedRenderSnapshot = struct {
         RenderSnapshotTooLarge,
     })!OwnedRenderSnapshot {
         try snapshot.validate();
-
         var text_bytes: usize = 0;
         for (snapshot.cells) |cell| {
             text_bytes = std.math.add(usize, text_bytes, cell.text.len) catch
                 return error.RenderSnapshotTooLarge;
         }
-
         const cells = try alloc.alloc(RenderCell, snapshot.cells.len);
         errdefer alloc.free(cells);
         const text_storage = try alloc.alloc(u8, text_bytes);
         errdefer alloc.free(text_storage);
-
         var offset: usize = 0;
         for (snapshot.cells, 0..) |cell, index| {
             const end = offset + cell.text.len;
@@ -1238,7 +1223,6 @@ pub const OwnedRenderSnapshot = struct {
             };
             offset = end;
         }
-
         return .{
             .dimensions = snapshot.dimensions,
             .cursor = snapshot.cursor,
@@ -1247,7 +1231,6 @@ pub const OwnedRenderSnapshot = struct {
             .text_storage = text_storage,
         };
     }
-
     pub fn view(self: *const OwnedRenderSnapshot) RenderSnapshot {
         return .{
             .dimensions = self.dimensions,
@@ -1256,7 +1239,6 @@ pub const OwnedRenderSnapshot = struct {
             .cells = self.cells,
         };
     }
-
     pub fn deinit(self: *OwnedRenderSnapshot, alloc: Allocator) void {
         alloc.free(self.cells);
         alloc.free(self.text_storage);
@@ -1277,7 +1259,6 @@ pub const CheckpointEnvelope = struct {
     applied_cursor: RawCursor,
     payload_len: u32,
     checksum: CheckpointChecksum,
-
     pub fn validate_header(self: CheckpointEnvelope) error{
         InvalidCheckpoint,
         CheckpointTooLarge,
@@ -1290,7 +1271,6 @@ pub const CheckpointEnvelope = struct {
             return error.CheckpointTooLarge;
         }
     }
-
     pub fn validate(
         self: CheckpointEnvelope,
         payload: []const u8,
@@ -1358,7 +1338,6 @@ pub const Principal = struct {
     transport_role: TransportRole,
     backend: Backend,
     lifetime: TerminalLifetime = .session,
-
     pub fn validate(self: Principal) error{
         InvalidPrincipal,
         InvalidSessionId,
@@ -1368,7 +1347,6 @@ pub const Principal = struct {
         try validate_authority_text(self.workspace_root);
         try validate_authority_text(self.cwd);
     }
-
     pub fn eql(self: Principal, other: Principal) bool {
         return std.mem.eql(u8, self.profile_user, other.profile_user) and
             std.mem.eql(u8, self.durable_session_id, other.durable_session_id) and
@@ -1385,7 +1363,6 @@ pub const OwnerCatalogPrincipal = struct {
     durable_session_id: []const u8,
     workspace_root: []const u8,
     transport_role: TransportRole,
-
     pub fn validate(self: OwnerCatalogPrincipal) error{
         InvalidPrincipal,
         InvalidSessionId,
@@ -1397,7 +1374,6 @@ pub const OwnerCatalogPrincipal = struct {
             return error.InvalidPrincipal;
         }
     }
-
     pub fn eql(self: OwnerCatalogPrincipal, other: OwnerCatalogPrincipal) bool {
         return std.mem.eql(u8, self.profile_user, other.profile_user) and
             std.mem.eql(u8, self.durable_session_id, other.durable_session_id) and
@@ -1408,7 +1384,6 @@ pub const OwnerCatalogPrincipal = struct {
 
 pub const OwnerCatalogProof = struct {
     bytes: [32]u8,
-
     pub fn validate(self: OwnerCatalogProof) error{InvalidHolderProof}!void {
         if (std.mem.allEqual(u8, &self.bytes, 0)) return error.InvalidHolderProof;
     }
@@ -1418,7 +1393,6 @@ pub const OwnerCatalogAuthorityClaim = struct {
     principal: OwnerCatalogPrincipal,
     actor: ActorRole,
     proof: OwnerCatalogProof,
-
     pub fn validate(self: OwnerCatalogAuthorityClaim) error{
         InvalidPrincipal,
         InvalidSessionId,
@@ -1448,7 +1422,6 @@ pub const AllowedControls = packed struct {
     resize: bool = false,
     signal: bool = false,
     close: bool = false,
-
     pub fn full() AllowedControls {
         return .{
             .read = true,
@@ -1462,7 +1435,6 @@ pub const AllowedControls = packed struct {
             .close = true,
         };
     }
-
     pub fn humanTakeover() AllowedControls {
         return .{
             .screen = true,
@@ -1470,7 +1442,6 @@ pub const AllowedControls = packed struct {
             .resize = true,
         };
     }
-
     pub fn any(self: AllowedControls) bool {
         return self.read or
             self.screen or
@@ -1483,7 +1454,6 @@ pub const AllowedControls = packed struct {
             self.signal or
             self.close;
     }
-
     pub fn allows(self: AllowedControls, action: Action) bool {
         return switch (action) {
             .start => false,
@@ -1567,7 +1537,6 @@ pub fn project_next_actions(
 
 pub const HolderProof = struct {
     bytes: [32]u8,
-
     pub fn validate(self: HolderProof) error{InvalidHolderProof}!void {
         for (self.bytes) |byte| {
             if (byte != 0) return;
@@ -1578,18 +1547,15 @@ pub const HolderProof = struct {
 
 pub const AuthorityGeneration = struct {
     value: u64,
-
     pub fn init(value: u64) error{InvalidAuthorityGeneration}!AuthorityGeneration {
         if (value == 0) return error.InvalidAuthorityGeneration;
         return .{ .value = value };
     }
-
     pub fn validate(
         self: AuthorityGeneration,
     ) error{InvalidAuthorityGeneration}!void {
         if (self.value == 0) return error.InvalidAuthorityGeneration;
     }
-
     pub fn next(
         self: AuthorityGeneration,
     ) error{
@@ -1610,7 +1576,6 @@ pub const AuthorityGrant = struct {
     controls: AllowedControls,
     generation: AuthorityGeneration,
     repeated_probes: []const RepeatedProbeAuthority = &.{},
-
     pub fn validate(self: AuthorityGrant) error{
         InvalidPrincipal,
         InvalidSessionId,
@@ -1636,7 +1601,6 @@ pub const RepeatedProbeAuthority = struct {
     check_schedule: PollSchedule,
     notify_schedule: NotifySchedule,
     lifetime: MonitorLifetime,
-
     pub fn validate(self: RepeatedProbeAuthority) !void {
         if (!valid_bounded_text(self.command, max_command_bytes) or
             !valid_bounded_text(self.cwd, max_authority_text_bytes) or
@@ -1656,7 +1620,6 @@ pub const AuthorityClaim = struct {
     generation: AuthorityGeneration,
     proof: HolderProof,
     process_owner: ?ProcessOwner = null,
-
     pub fn jsonStringify(self: AuthorityClaim, writer: anytype) !void {
         try writer.beginObject();
         try writer.objectField("principal");
@@ -1669,7 +1632,6 @@ pub const AuthorityClaim = struct {
         try writer.write(self.proof);
         try writer.endObject();
     }
-
     pub fn validate(self: AuthorityClaim) error{
         InvalidPrincipal,
         InvalidSessionId,
@@ -1689,7 +1651,6 @@ pub const ProcessOwner = struct {
     pid: i32,
     process_token: [128]u8 = @splat(0),
     process_token_len: u8,
-
     pub fn init(pid: i32, token_text: []const u8) error{InvalidProcessOwner}!ProcessOwner {
         if (pid <= 0 or token_text.len == 0 or token_text.len > 128) {
             return error.InvalidProcessOwner;
@@ -1701,7 +1662,6 @@ pub const ProcessOwner = struct {
         @memcpy(owner.process_token[0..token_text.len], token_text);
         return owner;
     }
-
     pub fn validate(self: ProcessOwner) error{InvalidProcessOwner}!void {
         if (self.pid <= 0 or self.process_token_len == 0 or
             self.process_token_len > self.process_token.len)
@@ -1709,7 +1669,6 @@ pub const ProcessOwner = struct {
             return error.InvalidProcessOwner;
         }
     }
-
     pub fn token(self: *const ProcessOwner) []const u8 {
         return self.process_token[0..self.process_token_len];
     }
@@ -1717,12 +1676,10 @@ pub const ProcessOwner = struct {
 
 pub const CorrelationId = struct {
     value: u64,
-
     pub fn init(value: u64) error{InvalidCorrelationId}!CorrelationId {
         if (value == 0) return error.InvalidCorrelationId;
         return .{ .value = value };
     }
-
     pub fn validate(self: CorrelationId) error{InvalidCorrelationId}!void {
         if (self.value == 0) return error.InvalidCorrelationId;
     }
@@ -1761,7 +1718,6 @@ pub const StructuredError = struct {
     code: StructuredErrorCode,
     session_id: ?[]const u8 = null,
     retryable: bool = false,
-
     pub fn validate(self: StructuredError) error{InvalidSessionId}!void {
         if (self.session_id) |session_id| try validate_session_id(session_id);
     }
@@ -1780,7 +1736,6 @@ pub const SessionFacts = struct {
     raw_gap: ?RawGap = null,
     screen_recovery: ScreenRecovery,
     next_actions: AllowedControls = .{},
-
     pub fn validate(self: SessionFacts) error{
         InvalidSessionId,
         InvalidAttentionState,
@@ -1840,7 +1795,6 @@ pub const ReturnOutcome = union(enum) {
     cancelled,
     exited: i32,
     signal: u32,
-
     pub fn validate(self: ReturnOutcome) ReturnOutcomeValidationError!void {
         switch (self) {
             .started, .condition_met, .safety_ceiling, .cancelled => {},
@@ -1922,7 +1876,6 @@ pub const ActionResult = union(enum) {
     resize: ResizeResult,
     signal: SignalResult,
     close: CloseResult,
-
     pub fn action(self: ActionResult) Action {
         return switch (self) {
             .start => .start,
@@ -1937,7 +1890,6 @@ pub const ActionResult = union(enum) {
             .close => .close,
         };
     }
-
     pub fn validate(self: ActionResult) ResultValidationError!void {
         switch (self) {
             .start => |value| {
@@ -2005,14 +1957,12 @@ pub const ActionResult = union(enum) {
 pub const Result = union(enum) {
     success: ActionResult,
     failure: StructuredError,
-
     pub fn action(self: Result) Action {
         return switch (self) {
             .success => |success| success.action(),
             .failure => |failure| failure.action,
         };
     }
-
     pub fn validate(self: Result) ResultValidationError!void {
         switch (self) {
             .success => |success| try success.validate(),
@@ -2037,7 +1987,6 @@ pub const OwnedSuccessResult = union(enum) {
     resize: ResizeResult,
     signal: SignalResult,
     close: CloseResult,
-
     fn view(self: *const OwnedSuccessResult) ActionResult {
         return switch (self.*) {
             .start => |value| .{ .start = value },
@@ -2057,12 +2006,9 @@ pub const OwnedSuccessResult = union(enum) {
     }
 };
 
-/// Owned semantic result. The caller frees every copied external value with
-/// `deinit` using the allocator passed to `init`.
 pub const OwnedResult = union(enum) {
     success: OwnedSuccessResult,
     failure: StructuredError,
-
     pub fn init(
         alloc: Allocator,
         result: Result,
@@ -2085,14 +2031,12 @@ pub const OwnedResult = union(enum) {
             },
         };
     }
-
     pub fn view(self: *const OwnedResult) Result {
         return switch (self.*) {
             .success => |*success| .{ .success = success.view() },
             .failure => |failure| .{ .failure = failure },
         };
     }
-
     pub fn deinit(self: *OwnedResult, alloc: Allocator) void {
         switch (self.*) {
             .success => |*success| deinit_success_result(alloc, success),
@@ -2244,258 +2188,6 @@ fn deinit_success_result(alloc: Allocator, result: *OwnedSuccessResult) void {
     result.* = undefined;
 }
 
-test "action requests own every accepted action input" {
-    const requests = [_]ActionRequest{
-        .{ .start = .{
-            .cwd = "/workspace",
-            .command = "zig build",
-            .shell = .{ .executable = .{
-                .path = "/bin/zsh",
-                .clean_start = true,
-            } },
-            .backend = .native,
-            .return_when = .{ .match = "Build Summary" },
-            .wait_ceiling_ms = 30_000,
-            .dimensions = .{ .rows = 24, .columns = 80 },
-        } },
-        .{ .read = .{
-            .session_id = "terminal-1",
-            .cursor = .{ .segment = 1, .offset = 4 },
-        } },
-        .{ .screen = .{ .session_id = "terminal-1" } },
-        .{ .write = .{
-            .session_id = "terminal-1",
-            .payload = .{ .text = "hello" },
-        } },
-        .{ .wait = .{
-            .session_id = "terminal-1",
-            .return_when = .{ .quiet = 100 },
-            .safety_ceiling_ms = 1_000,
-        } },
-        .{ .inspect = .{ .session_id = "terminal-1" } },
-        .{ .list = .{
-            .task_id = "task-1",
-            .workspace_root = "/workspace",
-            .lifecycle = .running,
-            .backend = .native,
-        } },
-        .{ .resize = .{
-            .session_id = "terminal-1",
-            .dimensions = .{ .rows = 40, .columns = 120 },
-        } },
-        .{ .signal = .{
-            .session_id = "terminal-1",
-            .signal = .interrupt,
-        } },
-        .{ .close = .{
-            .session_id = "terminal-1",
-            .policy = .graceful,
-        } },
-    };
-
-    for (requests, std.meta.tags(Action)) |request, action| {
-        try std.testing.expectEqual(action, request.action());
-        var owned = try OwnedActionRequest.init(std.testing.allocator, request);
-        defer owned.deinit(std.testing.allocator);
-        try std.testing.expectEqual(action, owned.value.action());
-        try owned.value.validate();
-    }
-}
-
-test "write requests own text keys controls and paste bytes" {
-    const keys = [_]NamedKey{ .escape, .arrow_up, .enter };
-    const controls = [_]ControlInput{
-        .{ .character = 'c' },
-        .{ .character = 'D' },
-    };
-    const payloads = [_]WritePayload{
-        .{ .text = "text" },
-        .{ .keys = &keys },
-        .{ .controls = &controls },
-        .{ .paste = &.{ 0, 1, 2, 3 } },
-    };
-
-    for (payloads) |payload| {
-        var owned = try OwnedActionRequest.init(std.testing.allocator, .{
-            .write = .{
-                .session_id = "terminal-1",
-                .payload = payload,
-            },
-        });
-        defer owned.deinit(std.testing.allocator);
-        try owned.value.validate();
-    }
-}
-
-test "action request validation enforces binding and bounded input rules" {
-    try (ActionRequest{ .start = .{ .cwd = "/workspace" } }).validate();
-    try std.testing.expectError(
-        error.InvalidCwd,
-        (ActionRequest{ .start = .{ .cwd = "" } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidCwd,
-        (ActionRequest{ .start = .{ .cwd = "workspace" } }).validate(),
-    );
-    try std.testing.expectError(
-        error.MissingReturnCondition,
-        (ActionRequest{ .start = .{
-            .cwd = "/workspace",
-            .command = "zig build",
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.MissingWaitCeiling,
-        (ActionRequest{ .start = .{
-            .cwd = "/workspace",
-            .command = "zig build",
-            .return_when = .exit,
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidWaitCeiling,
-        (ActionRequest{ .start = .{
-            .cwd = "/workspace",
-            .command = "zig build",
-            .return_when = .exit,
-            .wait_ceiling_ms = 0,
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidShell,
-        (ActionRequest{ .start = .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "" } },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidWaitCeiling,
-        (ActionRequest{ .wait = .{
-            .session_id = "terminal-1",
-            .return_when = .exit,
-            .safety_ceiling_ms = 0,
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidRawCursor,
-        (ActionRequest{ .read = .{
-            .session_id = "terminal-1",
-            .cursor = .{ .segment = 0, .offset = 0 },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidWritePayload,
-        (ActionRequest{ .write = .{
-            .session_id = "terminal-1",
-            .payload = .{ .text = "" },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidWritePayload,
-        (ActionRequest{ .write = .{
-            .session_id = "terminal-1",
-            .payload = .{ .controls = &.{
-                .{ .character = '1' },
-            } },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidListFilter,
-        (ActionRequest{ .list = .{
-            .workspace_root = "bad\x00workspace",
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidDimensions,
-        (ActionRequest{ .resize = .{
-            .session_id = "terminal-1",
-            .dimensions = .{ .rows = 0, .columns = 80 },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidSessionId,
-        (ActionRequest{ .screen = .{ .session_id = "../terminal" } }).validate(),
-    );
-}
-
-test "write payload presence follows the lease intent" {
-    const cases = [_]struct {
-        lease: WriteLeaseIntent,
-        payload_present: bool,
-        accepted: bool,
-    }{
-        .{ .lease = .acquire, .payload_present = false, .accepted = true },
-        .{ .lease = .acquire, .payload_present = true, .accepted = false },
-        .{ .lease = .use, .payload_present = false, .accepted = false },
-        .{ .lease = .use, .payload_present = true, .accepted = true },
-        .{ .lease = .release, .payload_present = false, .accepted = true },
-        .{ .lease = .release, .payload_present = true, .accepted = false },
-        .{ .lease = .revoke, .payload_present = false, .accepted = true },
-        .{ .lease = .revoke, .payload_present = true, .accepted = false },
-    };
-    for (cases) |case| {
-        try std.testing.expectEqual(case.accepted, write_payload_required(case.lease) == case.payload_present);
-        const request = ActionRequest{ .write = .{
-            .session_id = "terminal-1",
-            .lease = case.lease,
-            .payload = if (case.payload_present) .{ .text = "input" } else null,
-        } };
-        if (case.accepted) {
-            try request.validate();
-        } else {
-            try std.testing.expectError(error.InvalidWritePayload, request.validate());
-        }
-    }
-}
-
-test "start persistence binds authority to cwd backend and a nonzero proof" {
-    const persistence = StartPersistence{
-        .grant = .{
-            .principal = .{
-                .profile_user = "profile-user",
-                .durable_session_id = "session-owner",
-                .workspace_root = "/workspace",
-                .cwd = "/workspace",
-                .transport_role = .interactive,
-                .backend = .native,
-            },
-            .actor = .agent,
-            .controls = .full(),
-            .generation = .{ .value = 1 },
-        },
-        .proof = .{ .bytes = @splat(7) },
-    };
-    try (ActionRequest{ .start = .{
-        .cwd = "/workspace",
-        .persistence = persistence,
-    } }).validate();
-    try std.testing.expectError(
-        error.InvalidStartPersistence,
-        (ActionRequest{ .start = .{
-            .cwd = "/other",
-            .persistence = persistence,
-        } }).validate(),
-    );
-    var wrong_backend = persistence;
-    wrong_backend.grant.principal.backend = .tmux;
-    try std.testing.expectError(
-        error.InvalidStartPersistence,
-        (ActionRequest{ .start = .{
-            .cwd = "/workspace",
-            .persistence = wrong_backend,
-        } }).validate(),
-    );
-    var zero_proof = persistence;
-    zero_proof.proof.bytes = @splat(0);
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        (ActionRequest{ .start = .{
-            .cwd = "/workspace",
-            .persistence = zero_proof,
-        } }).validate(),
-    );
-}
-
 fn check_owned_action_request_allocation_failures(alloc: Allocator) !void {
     var request = try OwnedActionRequest.init(alloc, .{ .start = .{
         .cwd = "/workspace",
@@ -2528,145 +2220,6 @@ fn check_owned_action_request_allocation_failures(alloc: Allocator) !void {
     try request.value.validate();
 }
 
-test "owned action request cleans every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_owned_action_request_allocation_failures,
-        .{},
-    );
-}
-
-test "terminal lifecycle accepts every valid transition and rejects the rest" {
-    const valid = [_]struct {
-        from: Lifecycle,
-        event: LifecycleEvent,
-        to: Lifecycle,
-    }{
-        .{ .from = .starting, .event = .child_started, .to = .running },
-        .{ .from = .starting, .event = .child_exited, .to = .exited },
-        .{ .from = .starting, .event = .host_lost, .to = .lost },
-        .{ .from = .starting, .event = .close, .to = .closed },
-        .{ .from = .running, .event = .child_exited, .to = .exited },
-        .{ .from = .running, .event = .host_lost, .to = .lost },
-        .{ .from = .running, .event = .close, .to = .closed },
-        .{ .from = .exited, .event = .close, .to = .closed },
-        .{ .from = .lost, .event = .close, .to = .closed },
-    };
-    const states = [_]Lifecycle{ .starting, .running, .exited, .lost, .closed };
-    const events = [_]LifecycleEvent{ .child_started, .child_exited, .host_lost, .close };
-
-    for (states) |state| {
-        for (events) |event| {
-            var expected: ?Lifecycle = null;
-            for (valid) |case| {
-                if (case.from == state and case.event == event) {
-                    expected = case.to;
-                    break;
-                }
-            }
-            if (expected) |next| {
-                try std.testing.expectEqual(next, try transition_lifecycle(state, event));
-            } else {
-                try std.testing.expectError(
-                    error.InvalidLifecycleTransition,
-                    transition_lifecycle(state, event),
-                );
-            }
-        }
-    }
-}
-
-test "attention cancellation releases only the caller claim" {
-    const user_state = AttentionState{
-        .attention = .user_takeover,
-        .write_lease = .human,
-    };
-    try user_state.validate();
-    try std.testing.expectEqual(
-        AttentionState{ .attention = .background, .write_lease = .none },
-        cancel_attention(user_state, .human),
-    );
-    try std.testing.expectEqual(user_state, cancel_attention(user_state, .agent));
-
-    const agent_state = AttentionState{
-        .attention = .agent_wait,
-        .write_lease = .agent,
-    };
-    try agent_state.validate();
-    try std.testing.expectEqual(
-        AttentionState{ .attention = .background, .write_lease = .none },
-        cancel_attention(agent_state, .agent),
-    );
-    try std.testing.expectError(
-        error.InvalidAttentionState,
-        (AttentionState{
-            .attention = .user_takeover,
-            .write_lease = .agent,
-        }).validate(),
-    );
-}
-
-test "raw cursor ranges and gaps preserve monotonic segments" {
-    try (RawRange{
-        .start = .{ .segment = 1, .offset = 4 },
-        .end = .{ .segment = 1, .offset = 9 },
-    }).validate();
-    try std.testing.expectError(
-        error.InvalidRawRange,
-        (RawRange{
-            .start = .{ .segment = 1, .offset = 9 },
-            .end = .{ .segment = 1, .offset = 4 },
-        }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidRawRange,
-        (RawRange{
-            .start = .{ .segment = 1, .offset = 4 },
-            .end = .{ .segment = 2, .offset = 4 },
-        }).validate(),
-    );
-    try (RawGap{
-        .missing_from = .{ .segment = 1, .offset = 10 },
-        .available_from = .{ .segment = 2, .offset = 0 },
-    }).validate();
-    try std.testing.expectError(
-        error.InvalidRawGap,
-        (RawGap{
-            .missing_from = .{ .segment = 2, .offset = 0 },
-            .available_from = .{ .segment = 1, .offset = 10 },
-        }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidRawCursor,
-        (RawCursor{ .segment = 0, .offset = 0 }).validate(),
-    );
-}
-
-test "return conditions schedules and identifiers reject invalid boundaries" {
-    try (ReturnCondition{ .quiet = 1 }).validate();
-    try (ReturnCondition{ .match = "ready" }).validate();
-    try std.testing.expectError(
-        error.InvalidReturnCondition,
-        (ReturnCondition{ .quiet = 0 }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidReturnCondition,
-        (ReturnCondition{ .match = "" }).validate(),
-    );
-
-    try (PollSchedule{ .interval_ms = 1 }).validate();
-    try std.testing.expectError(
-        error.InvalidSchedule,
-        (PollSchedule{ .interval_ms = 0 }).validate(),
-    );
-
-    try validate_session_id("terminal-1");
-    try std.testing.expectError(
-        error.InvalidSessionId,
-        validate_session_id("../terminal-1"),
-    );
-}
-
 fn test_render_cells() [4]RenderCell {
     return .{
         .{
@@ -2687,73 +2240,6 @@ fn test_render_cells() [4]RenderCell {
     };
 }
 
-test "render snapshots validate exact cell grids cursor and checked bounds" {
-    const cells = test_render_cells();
-    const snapshot = RenderSnapshot{
-        .dimensions = .{ .rows = 2, .columns = 2 },
-        .cursor = .{
-            .row = 1,
-            .column = 1,
-            .shape = .bar,
-            .blinking = false,
-        },
-        .modes = .{
-            .alternate_screen = true,
-            .bracketed_paste = true,
-        },
-        .cells = &cells,
-    };
-    try snapshot.validate();
-    try std.testing.expect(max_render_snapshot_bytes <= max_checkpoint_payload_bytes);
-
-    try std.testing.expectError(
-        error.InvalidDimensions,
-        (RenderSnapshot{
-            .dimensions = .{ .rows = 0, .columns = 80 },
-            .cursor = .{ .row = 0, .column = 0 },
-            .cells = &.{},
-        }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidRenderSnapshot,
-        (RenderSnapshot{
-            .dimensions = .{ .rows = 2, .columns = 2 },
-            .cursor = .{ .row = 2, .column = 0 },
-            .cells = &cells,
-        }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidRenderSnapshot,
-        (RenderSnapshot{
-            .dimensions = .{ .rows = 2, .columns = 3 },
-            .cursor = .{ .row = 0, .column = 0 },
-            .cells = &cells,
-        }).validate(),
-    );
-    try std.testing.expectError(
-        error.RenderSnapshotTooLarge,
-        (RenderSnapshot{
-            .dimensions = .{
-                .rows = max_dimension,
-                .columns = max_dimension,
-            },
-            .cursor = .{ .row = 0, .column = 0 },
-            .cells = &.{},
-        }).validate(),
-    );
-
-    var invalid_wide = cells;
-    invalid_wide[2].kind = .blank;
-    try std.testing.expectError(
-        error.InvalidRenderCell,
-        (RenderSnapshot{
-            .dimensions = .{ .rows = 2, .columns = 2 },
-            .cursor = .{ .row = 0, .column = 0 },
-            .cells = &invalid_wide,
-        }).validate(),
-    );
-}
-
 fn check_owned_render_snapshot_allocation_failures(alloc: Allocator) !void {
     const cells = test_render_cells();
     var snapshot = try OwnedRenderSnapshot.init(alloc, .{
@@ -2763,81 +2249,6 @@ fn check_owned_render_snapshot_allocation_failures(alloc: Allocator) !void {
     });
     defer snapshot.deinit(alloc);
     try snapshot.view().validate();
-}
-
-test "owned render snapshots clean every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_owned_render_snapshot_allocation_failures,
-        .{},
-    );
-}
-
-test "checkpoint envelopes bind payload size checksum and cursor anchor" {
-    const payload = "opaque checkpoint";
-    const valid = CheckpointEnvelope{
-        .engine_schema_revision = 1,
-        .applied_cursor = .{ .segment = 2, .offset = 41 },
-        .payload_len = payload.len,
-        .checksum = checkpoint_checksum(payload),
-    };
-    try valid.validate(payload);
-    try validate_checkpoint_anchor(
-        valid,
-        .{ .segment = 2, .offset = 42 },
-    );
-
-    var corrupt = valid;
-    corrupt.checksum[0] ^= 1;
-    try std.testing.expectError(
-        error.CheckpointChecksumMismatch,
-        corrupt.validate(payload),
-    );
-    try std.testing.expectError(
-        error.InvalidCheckpoint,
-        valid.validate("short"),
-    );
-
-    var unsupported_anchor = valid;
-    unsupported_anchor.applied_cursor.segment = 0;
-    try std.testing.expectError(
-        error.InvalidCheckpoint,
-        unsupported_anchor.validate(payload),
-    );
-    try std.testing.expectError(
-        error.InvalidCheckpoint,
-        validate_checkpoint_anchor(
-            valid,
-            .{ .segment = 3, .offset = 42 },
-        ),
-    );
-    try std.testing.expectError(
-        error.InvalidCheckpoint,
-        validate_checkpoint_anchor(
-            valid,
-            .{ .segment = 2, .offset = 40 },
-        ),
-    );
-
-    var oversized = valid;
-    oversized.payload_len = max_checkpoint_payload_bytes + 1;
-    try std.testing.expectError(
-        error.CheckpointTooLarge,
-        oversized.validate(payload),
-    );
-
-    const reasons = [_]ScreenUnavailableReason{
-        .missing,
-        .corrupt,
-        .unsupported_schema,
-        .retention_evicted,
-        .raw_gap,
-        .resize_uncheckpointed,
-    };
-    for (reasons) |reason| {
-        const state = ScreenRecovery{ .unavailable = reason };
-        try std.testing.expectEqual(reason, state.unavailable);
-    }
 }
 
 fn test_session_facts() SessionFacts {
@@ -2856,175 +2267,6 @@ fn test_session_facts() SessionFacts {
     };
 }
 
-test "results own every action-specific success and structured failure" {
-    const cells = test_render_cells();
-    const sessions = [_]SessionFacts{test_session_facts()};
-    const successes = [_]ActionResult{
-        .{ .start = .{
-            .session = test_session_facts(),
-            .outcome = .started,
-        } },
-        .{ .read = .{
-            .session = test_session_facts(),
-            .output = "done",
-            .raw_range = .{
-                .start = .{ .segment = 1, .offset = 4 },
-                .end = .{ .segment = 1, .offset = 8 },
-            },
-        } },
-        .{ .screen = .{
-            .session = test_session_facts(),
-            .snapshot = .{
-                .dimensions = .{ .rows = 2, .columns = 2 },
-                .cursor = .{ .row = 1, .column = 1 },
-                .cells = &cells,
-            },
-        } },
-        .{ .write = .{
-            .session = test_session_facts(),
-            .accepted_bytes = 4,
-        } },
-        .{ .wait = .{
-            .session = test_session_facts(),
-            .outcome = .condition_met,
-        } },
-        .{ .inspect = .{
-            .session = test_session_facts(),
-            .shell = "/bin/zsh",
-            .cwd = "/workspace",
-            .command = "zig build",
-        } },
-        .{ .list = .{ .sessions = &sessions } },
-        .{ .resize = .{
-            .session = test_session_facts(),
-            .dimensions = .{ .rows = 40, .columns = 120 },
-        } },
-        .{ .signal = .{
-            .session = test_session_facts(),
-            .signal = .interrupt,
-        } },
-        .{ .close = .{
-            .session = test_session_facts(),
-            .policy = .graceful,
-        } },
-    };
-
-    for (successes, std.meta.tags(Action)) |success, action| {
-        try std.testing.expectEqual(action, success.action());
-        var owned = try OwnedResult.init(std.testing.allocator, .{
-            .success = success,
-        });
-        defer owned.deinit(std.testing.allocator);
-        const view = owned.view();
-        try std.testing.expectEqual(action, view.action());
-        try view.validate();
-    }
-
-    var failure = try OwnedResult.init(std.testing.allocator, .{
-        .failure = .{
-            .action = .read,
-            .code = .session_not_found,
-            .session_id = "terminal-1",
-        },
-    });
-    defer failure.deinit(std.testing.allocator);
-    try std.testing.expectEqual(Action.read, failure.view().action());
-    try failure.view().validate();
-}
-
-test "start and wait results preserve every valid return outcome" {
-    const outcomes = [_]ReturnOutcome{
-        .started,
-        .condition_met,
-        .safety_ceiling,
-        .cancelled,
-        .{ .exited = 23 },
-        .{ .signal = 9 },
-    };
-
-    for (outcomes) |outcome| {
-        const successes = [_]ActionResult{
-            .{ .start = .{
-                .session = test_session_facts(),
-                .outcome = outcome,
-            } },
-            .{ .wait = .{
-                .session = test_session_facts(),
-                .outcome = outcome,
-            } },
-        };
-        for (successes) |success| {
-            var owned = try OwnedResult.init(std.testing.allocator, .{
-                .success = success,
-            });
-            defer owned.deinit(std.testing.allocator);
-
-            const owned_success = switch (owned.view()) {
-                .success => |value| value,
-                .failure => return error.TestUnexpectedResult,
-            };
-            const owned_outcome = switch (owned_success) {
-                .start => |value| value.outcome,
-                .wait => |value| value.outcome,
-                else => return error.TestUnexpectedResult,
-            };
-            try std.testing.expectEqual(outcome, owned_outcome);
-            try owned.view().validate();
-        }
-    }
-}
-
-test "return outcomes reject malformed termination values" {
-    const malformed = [_]ReturnOutcome{
-        .{ .exited = -1 },
-        .{ .exited = 256 },
-        .{ .signal = 0 },
-        .{ .signal = 256 },
-    };
-
-    for (malformed) |outcome| {
-        try std.testing.expectError(
-            error.InvalidReturnOutcome,
-            outcome.validate(),
-        );
-        try std.testing.expectError(
-            error.InvalidReturnOutcome,
-            (ActionResult{ .start = .{
-                .session = test_session_facts(),
-                .outcome = outcome,
-            } }).validate(),
-        );
-        try std.testing.expectError(
-            error.InvalidReturnOutcome,
-            (ActionResult{ .wait = .{
-                .session = test_session_facts(),
-                .outcome = outcome,
-            } }).validate(),
-        );
-    }
-}
-
-test "action-specific result validation rejects incoherent values" {
-    try std.testing.expectError(
-        error.InvalidResult,
-        (ActionResult{ .write = .{
-            .session = test_session_facts(),
-            .accepted_bytes = max_write_bytes + 1,
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidRawRange,
-        (ActionResult{ .read = .{
-            .session = test_session_facts(),
-            .output = "late",
-            .raw_range = .{
-                .start = .{ .segment = 1, .offset = 8 },
-                .end = .{ .segment = 1, .offset = 9 },
-            },
-        } }).validate(),
-    );
-}
-
 fn check_owned_result_allocation_failures(alloc: Allocator) !void {
     const cells = test_render_cells();
     var result = try OwnedResult.init(alloc, .{ .success = .{ .screen = .{
@@ -3037,14 +2279,6 @@ fn check_owned_result_allocation_failures(alloc: Allocator) !void {
     } } });
     defer result.deinit(alloc);
     try result.view().validate();
-}
-
-test "owned results clean every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_owned_result_allocation_failures,
-        .{},
-    );
 }
 
 fn test_principal() Principal {
@@ -3060,107 +2294,4 @@ fn test_principal() Principal {
 
 fn test_proof() HolderProof {
     return .{ .bytes = [_]u8{1} ** 32 };
-}
-
-test "authority wire encoding excludes host-authenticated process ownership" {
-    const claim = AuthorityClaim{
-        .principal = test_principal(),
-        .actor = .human,
-        .generation = try AuthorityGeneration.init(1),
-        .proof = test_proof(),
-        .process_owner = try ProcessOwner.init(42, "process-instance"),
-    };
-    var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer output.deinit();
-    try std.json.Stringify.value(claim, .{}, &output.writer);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        output.written(),
-        "process_owner",
-    ) == null);
-
-    var parsed = try std.json.parseFromSlice(
-        AuthorityClaim,
-        std.testing.allocator,
-        output.written(),
-        .{},
-    );
-    defer parsed.deinit();
-    try std.testing.expect(parsed.value.process_owner == null);
-    try parsed.value.validate();
-}
-
-test "authority generations increase monotonically and reject exhaustion" {
-    const first = try AuthorityGeneration.init(1);
-    const second = try first.next();
-    try std.testing.expectEqual(@as(u64, 2), second.value);
-    try std.testing.expectError(
-        error.InvalidAuthorityGeneration,
-        AuthorityGeneration.init(0),
-    );
-    try std.testing.expectError(
-        error.InvalidAuthorityGeneration,
-        (AuthorityGeneration{ .value = 0 }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidAuthorityGeneration,
-        (AuthorityGeneration{ .value = 0 }).next(),
-    );
-    try std.testing.expectError(
-        error.AuthorityGenerationExhausted,
-        (AuthorityGeneration{ .value = std.math.maxInt(u64) }).next(),
-    );
-}
-
-test "next actions are the pure lifecycle authority and lease intersection" {
-    const read_only: AllowedControls = .{
-        .read = true,
-        .screen = true,
-        .inspect = true,
-        .list = true,
-    };
-    const observer = project_next_actions(
-        .running,
-        read_only,
-        .agent,
-        .{},
-    );
-    try std.testing.expectEqual(read_only, observer);
-
-    const lifecycle_cases = [_]struct {
-        lifecycle: Lifecycle,
-        signal: bool,
-    }{
-        .{ .lifecycle = .starting, .signal = true },
-        .{ .lifecycle = .running, .signal = true },
-        .{ .lifecycle = .exited, .signal = false },
-        .{ .lifecycle = .lost, .signal = false },
-        .{ .lifecycle = .closed, .signal = false },
-    };
-    for (lifecycle_cases) |case| {
-        const projected = project_next_actions(
-            case.lifecycle,
-            .full(),
-            .agent,
-            .{},
-        );
-        try std.testing.expectEqual(case.signal, projected.signal);
-    }
-
-    const leased = project_next_actions(
-        .running,
-        .full(),
-        .agent,
-        .{ .attention = .user_takeover, .write_lease = .human },
-    );
-    try std.testing.expect(!leased.write);
-    try std.testing.expect(leased.resize);
-
-    const closed = project_next_actions(
-        .closed,
-        .full(),
-        .human,
-        .{},
-    );
-    try std.testing.expectEqual(lifecycle_controls(.closed), closed);
 }

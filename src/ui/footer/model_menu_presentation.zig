@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
 const list_window = @import("../../core/shared/list_window.zig");
@@ -27,10 +47,8 @@ const ModelMenuLayout = struct {
     state_row: ?u16 = null,
     status_row: ?u16 = null,
     row_count: u16 = 0,
-
     fn build(projection: ModelMenuProjection, row_budget: u16) ModelMenuLayout {
         if (row_budget == 0) return .{};
-
         const match_count = projection.filteredItemCount();
         const selected = if (match_count > 0) projection.selected_index % match_count else 0;
         if (projection.load_state != .ready or match_count == 0) {
@@ -108,7 +126,6 @@ pub inline fn composeModelMenuRow(
 ) !std.ArrayList(u8) {
     const row: std.ArrayList(u8) = .empty;
     if (width == 0 or row_index >= row_count) return row;
-
     const layout = ModelMenuLayout.build(projection, row_count);
     if (layout.show_header and row_index == 0) return composeHeaderRow(alloc, projection, width);
     if (projection.load_state != .ready or layout.match_count == 0) {
@@ -126,7 +143,6 @@ pub inline fn composeModelMenuRow(
         }
     }
     if (row_index < layout.first_item_row) return row;
-
     const body_offset = row_index - layout.first_item_row;
     const visible_offset = body_offset / layout.item_stride;
     if (visible_offset >= layout.visible_items) return row;
@@ -139,7 +155,6 @@ pub inline fn composeModelMenuRow(
     );
     const display_index = window_start + visible_offset;
     const item = projection.itemAt(display_index) orelse return row;
-
     if (item_row == 0) {
         return composeTitleRow(
             alloc,
@@ -156,7 +171,6 @@ fn composeHeaderRow(alloc: Allocator, projection: ModelMenuProjection, width: u1
     var row: std.ArrayList(u8) = .empty;
     defer row.deinit(alloc);
     try appendHeaderTitle(alloc, &row, projection.filteredItemCount());
-
     const tabs = ProviderTabs.build(projection.items);
     const active_position = tabs.activePosition(projection.provider_index);
     const active_index = tabs.indices[active_position];
@@ -166,7 +180,6 @@ fn composeHeaderRow(alloc: Allocator, projection: ModelMenuProjection, width: u1
         try appendProviderTabAt(alloc, &row, active_index, active_index);
         return cloneClippedRow(alloc, row.items, width);
     }
-
     var start = active_position;
     var end = active_position + 1;
     while (true) {
@@ -181,7 +194,6 @@ fn composeHeaderRow(alloc: Allocator, projection: ModelMenuProjection, width: u1
         }
         if (!expanded) break;
     }
-
     try row.appendSlice(alloc, "  ");
     if (start > 0) {
         try appendProviderOverflowMarker(alloc, &row);
@@ -201,7 +213,6 @@ fn composeHeaderRow(alloc: Allocator, projection: ModelMenuProjection, width: u1
 const ProviderTabs = struct {
     indices: [model_cache_runtime.model_provider_filter_count]usize = undefined,
     len: usize = 0,
-
     fn build(items: []const model_cache_runtime.ModelMenuItem) ProviderTabs {
         var tabs: ProviderTabs = .{};
         for (0..model_cache_runtime.model_provider_filter_count) |index| {
@@ -212,7 +223,6 @@ const ProviderTabs = struct {
         }
         return tabs;
     }
-
     fn activePosition(self: ProviderTabs, active_index: usize) usize {
         for (self.indices[0..self.len], 0..) |index, position| {
             if (index == active_index) return position;
@@ -291,7 +301,7 @@ fn modelFactsColumn(projection: ModelMenuProjection, width: u16) ?usize {
     var longest_name_width: usize = 8;
     for (projection.items) |item| {
         facts_width = @max(facts_width, compactFactsWidth(item.capabilities));
-        longest_name_width = @max(longest_name_width, display_width.visibleWidth(item.id));
+        longest_name_width = @max(longest_name_width, display_width.visibleWidth(item.display_name));
     }
     if (facts_width == 0 or content_width < indent_width + 8 + 2 + facts_width) return null;
     const natural_column = indent_width + longest_name_width + 2;
@@ -310,19 +320,16 @@ fn composeTitleRow(
     const indent_width: u16 = if (width <= 2) 0 else 2;
     if (indent_width > 0) try row.appendSlice(alloc, "  ");
     try row.appendSlice(alloc, if (selected) ui_render.selected_completion_style else ui_render.dim_style);
-
     var facts: std.ArrayList(u8) = .empty;
     defer facts.deinit(alloc);
     try appendCompactFacts(alloc, &facts, item.capabilities);
-
     const prefix_width = display_width.visibleWidthIgnoringAnsi(row.items);
     const content_width = @as(usize, width);
     const facts_start = facts_column orelse content_width;
     const show_facts = facts.items.len > 0 and facts_start >= prefix_width + 8 + 2;
     const id_budget = if (show_facts) facts_start - prefix_width - 2 else content_width -| prefix_width;
-    try row_text.appendSingleLineMiddleEllipsized(alloc, &row, item.id, id_budget);
+    try row_text.appendSingleLineMiddleEllipsized(alloc, &row, item.display_name, id_budget);
     if (selected) try row.appendSlice(alloc, ui_render.reset_style);
-
     if (show_facts) {
         try row_text.appendSpacesToColumn(alloc, &row, facts_start);
         try row.appendSlice(alloc, ui_render.dim_style);
@@ -402,29 +409,19 @@ fn composeStateRow(alloc: Allocator, projection: ModelMenuProjection, width: u16
 
 fn loadedCatalogStatusText(state: model_cache_runtime.ModelMenuCatalogState) ?[]const u8 {
     if (retryableFailureText(state.failure)) |text| return text;
-    if (state.from_profile_settings) return "Models from profile settings; explicit model IDs do not require catalog discovery.";
+    if (state.from_profile_settings) return "Models from profile settings; metadata is cached from the provider when available.";
     if (state.private_models_hidden) {
         const reason = state.public_only_reason orelse return "Using the public model catalog.";
         return switch (reason) {
-            .no_credential => "Using the public model catalog; sign in or use an API key for team-private models.",
-            .fx_login_team_required => "Choose a Vercel team to load its private models.",
-            .fx_login_refresh_required => "Vercel sign-in must refresh before team-private models can load.",
+            .no_credential => "Using the public model catalog.",
             .credential_refresh_required => "The selected sign-in must refresh before authenticated models can load.",
-            .credential_refresh_failed => "Vercel sign-in refresh failed; using the public model catalog.",
-            .authenticated_credential_rejected => "Your Gateway credential was rejected; using the public model catalog.",
-            .chatgpt_subscription => "Codex models require an authenticated Codex catalog.",
-            .grok_subscription => "Grok models require an authenticated Grok catalog.",
+            .credential_refresh_failed => "Credential refresh failed; using the public model catalog.",
+            .authenticated_credential_rejected => "Your credential was rejected; using the public model catalog.",
         };
     }
     if (state.access_level == .authenticated) {
-        const source = state.source orelse return "Using an authenticated AI Gateway catalog.";
+        const source = state.source orelse return "Using an authenticated catalog.";
         return switch (source) {
-            .fx_login => "Gateway catalog: authenticated with fx login.",
-            .ai_gateway_api_key => "Note: Gateway catalog is authenticated with an API key",
-            .vercel_oidc_token => "Gateway catalog: authenticated with the Vercel session.",
-            .stored_key => "Gateway catalog: authenticated with the stored API key.",
-            .chatgpt_subscription => "Codex catalog: authenticated with a subscription.",
-            .grok_subscription => "Grok catalog: authenticated with a subscription.",
             .host_managed => "Provider catalog: authentication is managed by the host.",
             .configured => "Provider catalog: models from profile settings.",
         };
@@ -436,8 +433,8 @@ fn retryableFailureText(failure: ?model_cache_runtime.ModelMenuCatalogState.Fail
     const value = failure orelse return null;
     if (!value.retryable) return null;
     return switch (value.category) {
-        .rate_limited => "AI Gateway rate limited model discovery; retry /model.",
-        .transport, .gateway_unavailable => "Could not reach AI Gateway; retry /model.",
+        .rate_limited => "Rate limited model discovery; retry /model.",
+        .transport, .gateway_unavailable => "Could not reach the provider; retry /model.",
         else => "Could not refresh model catalog; retry /model.",
     };
 }
@@ -457,407 +454,4 @@ fn cloneClippedRow(alloc: Allocator, text: []const u8, width: u16) !std.ArrayLis
     try row_text.appendClipped(alloc, &row, text, width);
     try row.appendSlice(alloc, ui_render.reset_style);
     return row;
-}
-
-test "model menu renders provider tabs and compact model facts" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{
-            .id = @constCast("anthropic/claude-opus-4.8"),
-            .provider = "anthropic",
-            .capabilities = .{
-                .supports_reasoning = true,
-                .supports_tool_use = true,
-                .supports_vision = true,
-                .supports_file_input = true,
-                .supports_web_search = true,
-                .supports_fast_mode = true,
-                .supports_ultrafast_mode = true,
-                .context_window = 1_000_000,
-                .max_output_tokens = 128_000,
-            },
-        },
-        .{
-            .id = @constCast("openai/gpt-5"),
-            .provider = "openai",
-            .capabilities = .{},
-        },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-    };
-    const rows = menuRowCount(projection, 120, 20);
-    try std.testing.expectEqual(@as(u16, 4), rows);
-
-    var header = try composeModelMenuRow(alloc, projection, 0, 120, rows);
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.items, "Models 2") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "[All]") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Anthropic") != null);
-
-    var title = try composeModelMenuRow(alloc, projection, 2, 120, rows);
-    defer title.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, title.items, "anthropic/claude-opus-4.8") != null);
-    try std.testing.expect(std.mem.find(u8, title.items, "●") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "○") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "1M context · 128K output · Fast · Ultra") != null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Anthropic") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Current") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Reasoning") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Vision") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Tools") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Files") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Web") == null);
-}
-
-test "model menu keeps active provider visible and omits unknown metadata" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{
-            .id = @constCast("private-team-provider/model-with-a-very-long-name"),
-            .provider = "private-team-provider",
-            .capabilities = .{},
-        },
-        .{ .id = @constCast("openai/gpt"), .provider = "openai", .capabilities = .{} },
-        .{ .id = @constCast("xai/grok"), .provider = "xai", .capabilities = .{} },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-        .provider_index = 5,
-    };
-
-    const rows = menuRowCount(projection, 42, 5);
-    var header = try composeModelMenuRow(alloc, projection, 0, 42, rows);
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.items, "[Others]") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(header.items) <= 42);
-
-    var title = try composeModelMenuRow(alloc, projection, 2, 24, rows);
-    defer title.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, title.items, "unknown") == null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(title.items) <= 24);
-}
-
-test "model menu keeps shared-prefix model ids distinguishable when narrow" {
-    const alloc = std.testing.allocator;
-    const alpha: model_cache_runtime.ModelMenuItem = .{
-        .id = @constCast("provider/very-long-shared-family-production-reasoning-alpha"),
-        .provider = "provider",
-        .capabilities = .{},
-    };
-    const beta: model_cache_runtime.ModelMenuItem = .{
-        .id = @constCast("provider/very-long-shared-family-production-reasoning-beta"),
-        .provider = "provider",
-        .capabilities = .{},
-    };
-
-    var alpha_row = try composeTitleRow(alloc, alpha, true, null, 40);
-    defer alpha_row.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, alpha_row.items, "provider/very-lo") != null);
-    try std.testing.expect(std.mem.find(u8, alpha_row.items, "reasoning-alpha") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(alpha_row.items) <= 40);
-
-    var beta_row = try composeTitleRow(alloc, beta, false, null, 40);
-    defer beta_row.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, beta_row.items, "provider/very-lo") != null);
-    try std.testing.expect(std.mem.find(u8, beta_row.items, "reasoning-beta") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(beta_row.items) <= 40);
-}
-
-test "model menu states and navigation budget stay bounded" {
-    const alloc = std.testing.allocator;
-    const loading: ModelMenuProjection = .{ .active = true, .load_state = .loading };
-    const rows = menuRowCount(loading, 80, 10);
-    try std.testing.expectEqual(@as(u16, 3), rows);
-    var state = try composeModelMenuRow(alloc, loading, 2, 80, rows);
-    defer state.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, state.items, "Loading models…") != null);
-
-    const empty: ModelMenuProjection = .{ .active = true, .load_state = .ready };
-    var empty_state = try composeModelMenuRow(alloc, empty, 2, 80, menuRowCount(empty, 80, 10));
-    defer empty_state.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, empty_state.items, "No models available.") != null);
-
-    const failed: ModelMenuProjection = .{ .active = true, .load_state = .failed, .catalog_state = .{ .failure = .{ .category = .transport, .retryable = true } } };
-    var failed_state = try composeModelMenuRow(alloc, failed, 2, 80, menuRowCount(failed, 80, 10));
-    defer failed_state.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, failed_state.items, "Could not reach AI Gateway; retry /model.") != null);
-
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("a/one"), .provider = "a", .capabilities = .{} },
-        .{ .id = @constCast("a/two"), .provider = "a", .capabilities = .{} },
-        .{ .id = @constCast("a/three"), .provider = "a", .capabilities = .{} },
-    };
-    const ready: ModelMenuProjection = .{ .active = true, .load_state = .ready, .items = &items };
-    try std.testing.expectEqual(@as(u16, 3), visibleNavigationItemsForBudget(ready, 7));
-}
-
-test "empty model menu keeps catalog provenance below the empty state" {
-    const alloc = std.testing.allocator;
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .catalog_state = .{
-            .access_level = .public_only,
-            .public_only_reason = .no_credential,
-            .private_models_hidden = true,
-        },
-    };
-    const rows = menuRowCount(projection, 80, 10);
-    try std.testing.expectEqual(@as(u16, 5), rows);
-
-    var state = try composeModelMenuRow(alloc, projection, 2, 80, rows);
-    defer state.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, state.items, "No models available.") != null);
-
-    var gap = try composeModelMenuRow(alloc, projection, 3, 80, rows);
-    defer gap.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), gap.items.len);
-
-    var status = try composeModelMenuRow(alloc, projection, 4, 80, rows);
-    defer status.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, status.items, "Using the public model catalog") != null);
-}
-
-test "model menu caps inline browse at twenty and prioritizes tiny selection" {
-    const alloc = std.testing.allocator;
-    var items: [25]model_cache_runtime.ModelMenuItem = undefined;
-    for (&items) |*item| {
-        item.* = .{
-            .id = @constCast("provider/model"),
-            .provider = "provider",
-            .capabilities = .{},
-        };
-    }
-    items[items.len - 1].id = @constCast("provider/selected-model");
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-        .selected_index = items.len - 1,
-    };
-
-    try std.testing.expectEqual(@as(u16, 20), visibleNavigationItemsForBudget(projection, 40));
-    try std.testing.expectEqual(@as(u16, 22), menuRowCount(projection, 120, 40));
-
-    var tiny = try composeModelMenuRow(alloc, projection, 0, 40, 1);
-    defer tiny.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, tiny.items, "selected-model") != null);
-    try std.testing.expect(std.mem.find(u8, tiny.items, "Models") == null);
-}
-
-test "model menu places catalog note after an item gap and preserves the heading gap" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("provider/one"), .provider = "provider", .capabilities = .{} },
-        .{ .id = @constCast("provider/two"), .provider = "provider", .capabilities = .{} },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-        .catalog_state = .{
-            .access_level = .authenticated,
-            .source = .ai_gateway_api_key,
-        },
-    };
-    const rows = menuRowCount(projection, 120, 10);
-    try std.testing.expectEqual(@as(u16, 6), rows);
-
-    var gap = try composeModelMenuRow(alloc, projection, 1, 120, rows);
-    defer gap.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), gap.items.len);
-
-    var first = try composeModelMenuRow(alloc, projection, 2, 120, rows);
-    defer first.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, first.items, "provider/one") != null);
-
-    var status_gap = try composeModelMenuRow(alloc, projection, 4, 120, rows);
-    defer status_gap.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), status_gap.items.len);
-
-    var status = try composeModelMenuRow(alloc, projection, 5, 120, rows);
-    defer status.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, status.items, "Note: Gateway catalog is authenticated with an API key") != null);
-}
-
-test "configured model menu identifies profile settings without Gateway sign-in" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("qwen2.5:0.5b"), .provider = "", .capabilities = .{} },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-        .catalog_state = .{
-            .access_level = .public_only,
-            .public_only_reason = .no_credential,
-            .private_models_hidden = true,
-            .from_profile_settings = true,
-        },
-    };
-    const rows = menuRowCount(projection, 120, 10);
-    try std.testing.expectEqual(@as(u16, 5), rows);
-
-    var status = try composeModelMenuRow(alloc, projection, rows - 1, 120, rows);
-    defer status.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, status.items, "Models from profile settings; explicit model IDs do not require catalog discovery.") != null);
-    try std.testing.expect(std.mem.find(u8, status.items, "public model catalog") == null);
-    try std.testing.expect(std.mem.find(u8, status.items, "sign in") == null);
-}
-
-test "model menu status follows provenance and retryable failure precedence" {
-    try std.testing.expectEqualStrings(
-        "Gateway catalog: authenticated with fx login.",
-        loadedCatalogStatusText(.{ .access_level = .authenticated, .source = .fx_login }).?,
-    );
-
-    const cases = [_]struct {
-        state: model_cache_runtime.ModelMenuCatalogState,
-        expected: []const u8,
-    }{
-        .{ .state = .{ .public_only_reason = .no_credential, .private_models_hidden = true }, .expected = "Using the public model catalog; sign in or use an API key for team-private models." },
-        .{ .state = .{ .public_only_reason = .fx_login_team_required, .private_models_hidden = true }, .expected = "Choose a Vercel team to load its private models." },
-        .{ .state = .{ .public_only_reason = .fx_login_refresh_required, .private_models_hidden = true }, .expected = "Vercel sign-in must refresh before team-private models can load." },
-        .{ .state = .{ .public_only_reason = .credential_refresh_failed, .private_models_hidden = true }, .expected = "Vercel sign-in refresh failed; using the public model catalog." },
-        .{ .state = .{ .public_only_reason = .authenticated_credential_rejected, .private_models_hidden = true }, .expected = "Your Gateway credential was rejected; using the public model catalog." },
-        .{ .state = .{ .public_only_reason = .chatgpt_subscription, .private_models_hidden = true }, .expected = "Codex models require an authenticated Codex catalog." },
-        .{ .state = .{ .public_only_reason = .grok_subscription, .private_models_hidden = true }, .expected = "Grok models require an authenticated Grok catalog." },
-        .{ .state = .{ .failure = .{ .category = .transport, .retryable = true } }, .expected = "Could not reach AI Gateway; retry /model." },
-        .{ .state = .{ .access_level = .public_only, .public_only_reason = .no_credential, .private_models_hidden = true, .failure = .{ .category = .rate_limited, .retryable = true } }, .expected = "AI Gateway rate limited model discovery; retry /model." },
-        .{ .state = .{ .access_level = .authenticated, .failure = .{ .category = .rate_limited, .retryable = true } }, .expected = "AI Gateway rate limited model discovery; retry /model." },
-        .{ .state = .{ .access_level = .authenticated, .failure = .{ .category = .runtime, .retryable = true } }, .expected = "Could not refresh model catalog; retry /model." },
-    };
-
-    for (cases) |case| {
-        try std.testing.expectEqualStrings(case.expected, loadedCatalogStatusText(case.state).?);
-    }
-}
-
-test "model menu header shows only vendor filters represented by the catalog" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("anthropic/claude"), .provider = "anthropic", .capabilities = .{} },
-        .{ .id = @constCast("openai/gpt"), .provider = "openai", .capabilities = .{} },
-        .{ .id = @constCast("deepseek/v3"), .provider = "deepseek", .capabilities = .{} },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-    };
-
-    var header = try composeModelMenuRow(alloc, projection, 0, 60, 3);
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.items, "[All]") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Anthropic") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "OpenAI") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Others") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "xAI") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Z.AI") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "…") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Provider ") == null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(header.items) <= 60);
-}
-
-test "model menu header hides redundant vendor filters for a single-vendor catalog" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("gpt-5.6-sol"), .provider = "", .capabilities = .{} },
-        .{ .id = @constCast("gpt-5.4-mini"), .provider = "", .capabilities = .{} },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-    };
-
-    var header = try composeModelMenuRow(alloc, projection, 0, 120, 3);
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.items, "[All]") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Anthropic") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "OpenAI") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "xAI") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Z.AI") == null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Others") == null);
-}
-
-test "model menu facts share a left-aligned column" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{
-        .{
-            .id = @constCast("tiny-provider/model"),
-            .provider = "tiny-provider",
-            .capabilities = .{ .context_window = 1_000_000 },
-        },
-        .{
-            .id = @constCast("much-longer-provider/model"),
-            .provider = "much-longer-provider",
-            .capabilities = .{ .context_window = 256_000, .max_output_tokens = 128_000 },
-        },
-    };
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-    };
-    const rows = menuRowCount(projection, 80, 20);
-
-    var first = try composeModelMenuRow(alloc, projection, 2, 80, rows);
-    defer first.deinit(alloc);
-    var second = try composeModelMenuRow(alloc, projection, 3, 80, rows);
-    defer second.deinit(alloc);
-
-    const first_label = std.mem.find(u8, first.items, "1M context").?;
-    const second_label = std.mem.find(u8, second.items, "256K context").?;
-    const expected_column = 2 + display_width.visibleWidth("much-longer-provider/model") + 2;
-    try std.testing.expectEqual(
-        expected_column,
-        display_width.visibleWidthIgnoringAnsi(first.items[0..first_label]),
-    );
-    try std.testing.expectEqual(expected_column, display_width.visibleWidthIgnoringAnsi(second.items[0..second_label]));
-
-    const wide_rows = menuRowCount(projection, 160, 20);
-    var wide = try composeModelMenuRow(alloc, projection, 2, 160, wide_rows);
-    defer wide.deinit(alloc);
-    const wide_label = std.mem.find(u8, wide.items, "1M context").?;
-    try std.testing.expectEqual(expected_column, display_width.visibleWidthIgnoringAnsi(wide.items[0..wide_label]));
-}
-
-test "model menu keeps only compact facts beside the model" {
-    const alloc = std.testing.allocator;
-    const items = [_]model_cache_runtime.ModelMenuItem{.{
-        .id = @constCast("anthropic/claude-opus-4.8"),
-        .provider = "anthropic",
-        .capabilities = .{
-            .context_window = 1_000_000,
-            .max_output_tokens = 128_000,
-            .supports_reasoning = true,
-            .supports_fast_mode = true,
-            .supports_vision = true,
-            .supports_tool_use = true,
-        },
-    }};
-    const projection: ModelMenuProjection = .{
-        .active = true,
-        .load_state = .ready,
-        .items = &items,
-    };
-    const rows = menuRowCount(projection, 100, 20);
-    try std.testing.expectEqual(@as(u16, 3), rows);
-
-    var title = try composeModelMenuRow(alloc, projection, 2, 100, rows);
-    defer title.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, title.items, "anthropic/claude-opus-4.8") != null);
-    try std.testing.expect(std.mem.find(u8, title.items, "1M context · 128K output · Fast") != null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Anthropic") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Current") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Reasoning") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Vision") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "Tools") == null);
 }

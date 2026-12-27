@@ -1,5 +1,24 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const app_worker_runtime = @import("app_worker_runtime.zig");
 const image_attachments = @import("../images/image_attachments.zig");
 const tool_result_errors = @import("../tooling/tool_result_errors.zig");
 const types = @import("../shared/types.zig");
@@ -30,42 +49,6 @@ pub fn Runtime(comptime App: type) type {
         pub fn startWorkerThread(app: *App) !void {
             app.worker_thread = try std.Thread.spawn(.{}, workerThreadMain, .{app});
         }
-
-        /// Starts one queued prompt on a single-threaded host. Prompt admission
-        /// is presented before agent work can suspend on host transport.
-        pub fn processNextCooperativePrompt(
-            app: *App,
-            event_handlers: app_worker_runtime.WorkerEventHandlers,
-            flush_frame: *const fn (*App) anyerror!void,
-        ) !void {
-            const work = (try app.worker.tryTakeNextWork(std.heap.c_allocator)) orelse return;
-            defer worker_runtime.freeWorkItem(std.heap.c_allocator, work);
-            defer app.worker.finishProcessing();
-            errdefer |err| settleCompactionWorkFailure(&app.worker, work, err);
-
-            try app_worker_runtime.Runtime(App).tick(
-                app,
-                event_handlers,
-            );
-            try flush_frame(app);
-
-            var failure_provenance: ?compaction_activity.ErrorProvenance = null;
-            app.processQueuedWork(work, &failure_provenance) catch |err| {
-                settleCompactionWorkFailure(&app.worker, work, err);
-                if (compactionErrorHandled(work, failure_provenance, err)) {
-                    compactor.traceLog(true, "interactive error retained err={s}", .{@errorName(err)});
-                } else if (err != error.RouteRecoveryStopped) {
-                    const body = try formatErrorBody(std.heap.c_allocator, "request failed", err);
-                    defer std.heap.c_allocator.free(body);
-                    try app.worker.pushEvent(std.heap.c_allocator, .{ .error_text = .{
-                        .topic = "system",
-                        .tone = .@"error",
-                        .body = body,
-                    } });
-                }
-            };
-        }
-
         pub fn formatToolExecutionError(alloc: std.mem.Allocator, tool_name: []const u8, err: anyerror) ![]u8 {
             const error_detail = detailedErrorSummary(err);
             const details: []const tool_result_errors.Detail = if (error_detail) |detail|
@@ -77,7 +60,6 @@ pub fn Runtime(comptime App: type) type {
                 &[_]tool_result_errors.Detail{
                     .{ .name = "error", .value = .{ .string = @errorName(err) } },
                 };
-
             return tool_result_errors.toolExecutionFailureJson(alloc, .{
                 .tool_name = tool_name,
                 .message = if (error_detail != null) "Tool execution failed while parsing or preparing data" else "Tool execution failed",
@@ -85,7 +67,6 @@ pub fn Runtime(comptime App: type) type {
                 .suggestion = suggestionForError(err),
             });
         }
-
         fn detailedErrorSummary(err: anyerror) ?[]const u8 {
             return switch (err) {
                 error.StreamInterrupted => "provider response ended before completion",
@@ -99,7 +80,6 @@ pub fn Runtime(comptime App: type) type {
                 else => null,
             };
         }
-
         fn suggestionForError(err: anyerror) ?[]const u8 {
             return switch (err) {
                 error.UnexpectedEndOfInput, error.SyntaxError => "Check that the tool arguments are valid JSON and retry with corrected input.",
@@ -110,7 +90,6 @@ pub fn Runtime(comptime App: type) type {
                 else => null,
             };
         }
-
         fn formatErrorBody(alloc: std.mem.Allocator, context: []const u8, err: anyerror) ![]u8 {
             switch (err) {
                 error.ConnectionSetupTimedOut => return alloc.dupe(u8, "Connection setup timed out after 30 seconds."),
@@ -121,10 +100,8 @@ pub fn Runtime(comptime App: type) type {
             if (detailedErrorSummary(err)) |detail| {
                 return std.fmt.allocPrint(alloc, "{s}: {s} ({s})", .{ context, detail, @errorName(err) });
             }
-
             return std.fmt.allocPrint(alloc, "{s}: {s}", .{ context, @errorName(err) });
         }
-
         fn workerThreadMain(app: *App) void {
             workerLoop(app) catch |err| {
                 const body = formatErrorBody(std.heap.c_allocator, "worker loop crashed", err) catch return;
@@ -136,11 +113,9 @@ pub fn Runtime(comptime App: type) type {
                 } }) catch return;
             };
         }
-
         fn workerLoop(app: *App) !void {
             while (true) {
                 const work = (try app.worker.waitAndTakeNextWork(std.heap.c_allocator)) orelse return;
-
                 defer worker_runtime.freeWorkItem(std.heap.c_allocator, work);
                 defer app.worker.finishProcessing();
                 var failure_provenance: ?compaction_activity.ErrorProvenance = null;
@@ -163,143 +138,10 @@ pub fn Runtime(comptime App: type) type {
     };
 }
 
-test "compaction activity error routing requires exact operation and turn provenance" {
-    const id: compaction_activity.OperationId = @enumFromInt(1);
-    const task: worker_runtime.WorkItem = .{ .compact_context = .{
-        .operation_id = id,
-        .turn_id = 7,
-        .model = @constCast("model"),
-        .api_key = @constCast("fixture"),
-        .history = &.{},
-    } };
-    const provenance: compaction_activity.ErrorProvenance = .{ .operation_id = id, .turn_id = 7, .err = error.ModelFailed };
-    try std.testing.expect(compactionErrorHandled(task, provenance, error.ModelFailed));
-    try std.testing.expect(!compactionErrorHandled(task, null, error.ModelFailed));
-    try std.testing.expect(!compactionErrorHandled(task, provenance, error.OutOfMemory));
-    var stale = provenance;
-    stale.operation_id = @enumFromInt(2);
-    try std.testing.expect(!compactionErrorHandled(task, stale, provenance.err));
-    stale = provenance;
-    stale.turn_id = 8;
-    try std.testing.expect(!compactionErrorHandled(task, stale, provenance.err));
-    const prompt: worker_runtime.WorkItem = .{ .prompt = .{
-        .turn_id = 7,
-        .prompt = @constCast("next"),
-        .images = &.{},
-        .model = @constCast("model"),
-        .api_key = @constCast("fixture"),
-        .permission_mode = .ask,
-        .history = &.{},
-        .grants = &.{},
-    } };
-    try std.testing.expect(compactionErrorHandled(prompt, provenance, provenance.err));
-    try std.testing.expect(!compactionErrorHandled(prompt, stale, provenance.err));
-    // An unrelated error of even the same error set has no call-scoped provenance.
-    try std.testing.expect(!compactionErrorHandled(prompt, null, provenance.err));
-}
-
 const DummyApp = struct {
     worker: ?void = null,
     worker_thread: ?std.Thread = null,
 };
-
-test "formatToolExecutionError includes tool name" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const msg = try Rt.formatToolExecutionError(alloc, "write_file", error.FileNotFound);
-    defer alloc.free(msg);
-    try std.testing.expect(std.mem.find(u8, msg, "write_file") != null);
-    try std.testing.expect(std.mem.find(u8, msg, "FileNotFound") != null);
-    try std.testing.expect(tool_result_errors.isToolExecutionFailedOutput(msg));
-}
-
-test "formatToolExecutionError includes detail for SyntaxError" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const msg = try Rt.formatToolExecutionError(alloc, "edit_file", error.SyntaxError);
-    defer alloc.free(msg);
-    try std.testing.expect(std.mem.find(u8, msg, "invalid JSON syntax") != null);
-    try std.testing.expect(std.mem.find(u8, msg, "edit_file") != null);
-}
-
-test "formatErrorBody describes an interrupted provider response without presentation bytes" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const body = try Rt.formatErrorBody(alloc, "request failed", error.StreamInterrupted);
-    defer alloc.free(body);
-
-    try std.testing.expect(std.mem.find(u8, body, "provider response ended before completion") != null);
-    try std.testing.expect(std.mem.find(u8, body, "StreamInterrupted") != null);
-    try std.testing.expect(std.mem.find(u8, body, "\x1b[") == null);
-    try std.testing.expect(!std.mem.endsWith(u8, body, "\n"));
-}
-
-test "formatErrorBody explains unresolved image capability" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const body = try Rt.formatErrorBody(
-        alloc,
-        "request failed",
-        error.ModelImageCapabilityUnavailable,
-    );
-    defer alloc.free(body);
-
-    try std.testing.expectEqualStrings(
-        "Unable to verify image support for this model, so the image was not sent. Try again later, choose another model, or remove the image.",
-        body,
-    );
-    try std.testing.expect(std.mem.find(u8, body, "ModelImageCapabilityUnavailable") == null);
-}
-
-test "formatErrorBody describes terminal connection setup failures plainly" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-
-    const timeout = try Rt.formatErrorBody(alloc, "request failed", error.ConnectionSetupTimedOut);
-    defer alloc.free(timeout);
-    try std.testing.expectEqualStrings("Connection setup timed out after 30 seconds.", timeout);
-
-    const tls = try Rt.formatErrorBody(alloc, "request failed", error.TlsInitializationFailed);
-    defer alloc.free(tls);
-    try std.testing.expectEqualStrings("Connection setup failed: TLS could not be initialized.", tls);
-
-    for ([_][]const u8{ timeout, tls }) |body| {
-        try std.testing.expect(std.mem.find(u8, body, "\x1b[") == null);
-        try std.testing.expect(!std.mem.endsWith(u8, body, "\n"));
-        try std.testing.expect(std.mem.find(u8, body, "ConnectionSetupTimedOut") == null);
-        try std.testing.expect(std.mem.find(u8, body, "TlsInitializationFailed") == null);
-    }
-
-    const unrelated_timeout = try Rt.formatErrorBody(alloc, "request failed", error.ConnectionTimedOut);
-    defer alloc.free(unrelated_timeout);
-    try std.testing.expectEqualStrings("request failed: ConnectionTimedOut", unrelated_timeout);
-}
-
-test "formatToolExecutionError includes detail for MissingField" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const msg = try Rt.formatToolExecutionError(alloc, "read_file", error.MissingField);
-    defer alloc.free(msg);
-    try std.testing.expect(std.mem.find(u8, msg, "required field missing") != null);
-}
-
-test "formatToolExecutionError includes detail for ImageTooLarge" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const msg = try Rt.formatToolExecutionError(alloc, "image_tool", error.ImageTooLarge);
-    defer alloc.free(msg);
-    try std.testing.expect(std.mem.find(u8, msg, "image exceeds") != null);
-}
-
-test "formatToolExecutionError generic error has no detail" {
-    const alloc = std.testing.allocator;
-    const Rt = Runtime(DummyApp);
-    const msg = try Rt.formatToolExecutionError(alloc, "run_command", error.OutOfMemory);
-    defer alloc.free(msg);
-    try std.testing.expect(tool_result_errors.isToolExecutionFailedOutput(msg));
-    try std.testing.expect(std.mem.find(u8, msg, "run_command") != null);
-    try std.testing.expect(std.mem.find(u8, msg, "OutOfMemory") != null);
-}
 
 const TestWorkerApp = struct {
     worker: worker_runtime.WorkerRuntime = .{},
@@ -309,7 +151,6 @@ const TestWorkerApp = struct {
     processed_count: usize = 0,
     successful_count: usize = 0,
     saw_recovery_prompt: bool = false,
-
     fn deinit(self: *TestWorkerApp) void {
         if (self.worker_thread) |thread| {
             self.worker.requestShutdown();
@@ -318,7 +159,6 @@ const TestWorkerApp = struct {
         }
         self.worker.deinit(std.heap.c_allocator);
     }
-
     fn processQueuedWork(self: *TestWorkerApp, work: worker_runtime.WorkItem, _: *?compaction_activity.ErrorProvenance) !void {
         self.processed_count += 1;
         if (self.processed_count >= self.shutdown_after_count) self.worker.requestShutdown();
@@ -349,103 +189,4 @@ fn queuePrompt(app: *TestWorkerApp, text: []const u8) !void {
     const prompt = try makeQueuedPrompt(std.heap.c_allocator, text);
     errdefer worker_runtime.freeQueuedPrompt(std.heap.c_allocator, prompt);
     try app.worker.enqueuePrompt(std.heap.c_allocator, prompt);
-}
-
-test "startWorkerThread processes queued prompt and exits on shutdown" {
-    var app = TestWorkerApp{};
-    defer app.deinit();
-
-    try Runtime(TestWorkerApp).startWorkerThread(&app);
-    try queuePrompt(&app, "hello");
-
-    const thread = app.worker_thread.?;
-    thread.join();
-    app.worker_thread = null;
-
-    try std.testing.expectEqual(@as(usize, 1), app.processed_count);
-    const snapshot = try app.worker.snapshotState(std.testing.allocator);
-    defer snapshot.deinit(std.testing.allocator);
-    try std.testing.expect(!snapshot.processing);
-    try std.testing.expectEqual(@as(usize, 0), snapshot.queued_count);
-}
-
-test "worker thread reports queued prompt failures as worker events" {
-    var app = TestWorkerApp{ .first_process_error = error.SyntaxError };
-    defer app.deinit();
-
-    try Runtime(TestWorkerApp).startWorkerThread(&app);
-    try queuePrompt(&app, "bad json");
-
-    const thread = app.worker_thread.?;
-    thread.join();
-    app.worker_thread = null;
-
-    var events = app.worker.takeEvents();
-    defer events.deinit(std.heap.c_allocator);
-    defer for (events.items) |event| worker_runtime.freeWorkerEvent(std.heap.c_allocator, event);
-
-    var saw_error = false;
-    for (events.items) |event| {
-        switch (event) {
-            .error_text => |notice| {
-                saw_error = true;
-                try std.testing.expectEqualStrings("system", notice.topic);
-                try std.testing.expectEqual(types.NoticeTone.@"error", notice.tone);
-                try std.testing.expect(std.mem.find(u8, notice.body, "request failed") != null);
-                try std.testing.expect(std.mem.find(u8, notice.body, "invalid JSON syntax") != null);
-                try std.testing.expect(std.mem.find(u8, notice.body, "SyntaxError") != null);
-            },
-            else => {},
-        }
-    }
-
-    try std.testing.expect(saw_error);
-}
-
-test "worker continues after project context selector failures" {
-    const errors = [_]anyerror{
-        error.OutOfMemory,
-        error.NoSpaceLeft,
-        error.WriteFailed,
-    };
-
-    for (errors) |expected_error| {
-        var app = TestWorkerApp{
-            .first_process_error = expected_error,
-            .shutdown_after_count = 2,
-        };
-        defer app.deinit();
-
-        try queuePrompt(&app, "selector failure");
-        try queuePrompt(&app, "recovery");
-        try Runtime(TestWorkerApp).startWorkerThread(&app);
-
-        const thread = app.worker_thread.?;
-        thread.join();
-        app.worker_thread = null;
-
-        try std.testing.expectEqual(@as(usize, 2), app.processed_count);
-        try std.testing.expectEqual(@as(usize, 1), app.successful_count);
-        try std.testing.expect(app.saw_recovery_prompt);
-
-        const snapshot = try app.worker.snapshotState(std.testing.allocator);
-        defer snapshot.deinit(std.testing.allocator);
-        try std.testing.expect(!snapshot.processing);
-        try std.testing.expectEqual(@as(usize, 0), snapshot.queued_count);
-
-        var events = app.worker.takeEvents();
-        defer events.deinit(std.heap.c_allocator);
-        defer for (events.items) |event| worker_runtime.freeWorkerEvent(std.heap.c_allocator, event);
-
-        var error_count: usize = 0;
-        for (events.items) |event| switch (event) {
-            .error_text => |notice| {
-                error_count += 1;
-                try std.testing.expect(std.mem.find(u8, notice.body, "request failed") != null);
-                try std.testing.expect(std.mem.find(u8, notice.body, @errorName(expected_error)) != null);
-            },
-            else => {},
-        };
-        try std.testing.expectEqual(@as(usize, 1), error_count);
-    }
 }

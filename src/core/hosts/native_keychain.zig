@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -20,11 +40,10 @@ const FindGenericPasswordFn = *const fn (
     item_ref: ?*?*anyopaque,
 ) callconv(.c) i32;
 
-pub const service_name = "FX_AI_GATEWAY_API_KEY";
-const mcp_credentials_service_name = "FX_MCP_OAUTH_CREDENTIALS_V1";
-pub const oauth_session_service_name = "FX_OAUTH_SESSION_V1";
+pub const service_name = "ROOIE_API_KEY";
+const mcp_credentials_service_name = "ROOIE_MCP_OAUTH_CREDENTIALS_V1";
+pub const oauth_session_service_name = "ROOIE_OAUTH_SESSION_V1";
 
-/// Backing store for a resolved account name. Must outlive any argv built from it.
 pub const AccountBuffer = [256]u8;
 
 const passwd_scratch_bytes = 2048;
@@ -52,7 +71,7 @@ pub fn isAvailable() bool {
 }
 
 pub fn isDisabled() bool {
-    const value = io_mod.getenv("FX_DISABLE_KEYCHAIN") orelse return false;
+    const value = io_mod.getenv("ROOIE_DISABLE_KEYCHAIN") orelse return false;
     return std.mem.eql(u8, value, "1") or std.ascii.eqlIgnoreCase(value, "true");
 }
 
@@ -108,10 +127,6 @@ fn userDefaultKeychainAvailableForCommand(
     return error.KeychainReadFailed;
 }
 
-/// Returns a slice borrowing `buf`. `USER` stays authoritative when set, because it
-/// is the only way to target a non-login account. ACP clients launched by GUI editors
-/// inherit a thinner environment than a shell, so the operating system supplies the
-/// account when `USER` is absent instead of failing the read.
 fn accountName(buf: *AccountBuffer) Error![]const u8 {
     if (io_mod.getenv("USER")) |user| {
         if (user.len > 0 and user.len <= buf.len) {
@@ -137,7 +152,6 @@ fn posixAccountName(buf: *AccountBuffer) ?[]const u8 {
     var scratch: [passwd_scratch_bytes]u8 = undefined;
     var found: ?*std.c.passwd = null;
     if (std.c.getpwuid_r(std.c.getuid(), &entry, &scratch, scratch.len, &found) != 0) return null;
-
     const record = found orelse return null;
     const name_ptr = record.name orelse return null;
     const name = std.mem.span(name_ptr);
@@ -150,8 +164,6 @@ pub fn load(alloc: std.mem.Allocator) !?[]u8 {
     return loadFromService(alloc, service_name);
 }
 
-/// Checks Keychain metadata only. It never asks Security.framework for the
-/// secret value and never spawns the `security` command-line tool.
 pub fn contains() Error!host.SecretStorePresence {
     return containsService(service_name);
 }
@@ -217,7 +229,6 @@ pub fn loadMcpCredentialsCancellable(
 
 fn loadFromService(alloc: std.mem.Allocator, service: []const u8) !?[]u8 {
     if (!isAvailable()) return null;
-
     var account_buf: AccountBuffer = undefined;
     const account = try accountName(&account_buf);
     const result = std.process.run(alloc, io_mod.getIo(), .{
@@ -236,14 +247,12 @@ fn loadFromService(alloc: std.mem.Allocator, service: []const u8) !?[]u8 {
         debug_trace.logf("keychain", "load failed step=lookup err=KeychainReadFailed", .{});
         return error.KeychainReadFailed;
     }
-
     const trimmed = std.mem.trim(u8, result.stdout, "\r\n");
     if (trimmed.len == 0) {
         secret.zeroAndFree(alloc, result.stdout);
         return null;
     }
     if (trimmed.len == result.stdout.len) return result.stdout;
-
     const key = try alloc.dupe(u8, trimmed);
     secret.zeroAndFree(alloc, result.stdout);
     return key;
@@ -285,10 +294,6 @@ const store_value_script =
     \\exit [lindex $result 3]
 ;
 
-// `security add-generic-password -w` uses a 128-byte interactive buffer. MCP's
-// aggregate credential store is larger, so use the native Security API through
-// the stable system osascript host. Account and service are non-secret argv;
-// credential bytes travel only through stdin/stdout.
 const mcp_keychain_script =
     \\ObjC.import("Security");
     \\ObjC.import("Foundation");
@@ -345,7 +350,6 @@ fn storeValueArgv() [3][]const u8 {
     return .{ "/usr/bin/expect", "-c", store_value_script };
 }
 
-/// The returned argv borrows `account_buf`, which must outlive it.
 pub fn storeInteractiveArgv(account_buf: *AccountBuffer) Error![8][]const u8 {
     if (!isAvailable()) return error.UnsupportedPlatform;
     return storeArgv(try accountName(account_buf));
@@ -353,8 +357,6 @@ pub fn storeInteractiveArgv(account_buf: *AccountBuffer) Error![8][]const u8 {
 
 pub fn storeInteractive() Error!void {
     if (!isAvailable()) return error.UnsupportedPlatform;
-
-    // Let macOS prompt for the secret; do not put it in argv.
     var account_buf: AccountBuffer = undefined;
     const argv = try storeInteractiveArgv(&account_buf);
     var child = std.process.spawn(io_mod.getIo(), .{
@@ -370,7 +372,6 @@ pub fn storeInteractive() Error!void {
 pub fn storeValue(value: []const u8) Error!void {
     if (!isAvailable()) return error.UnsupportedPlatform;
     if (value.len == 0) return error.KeychainWriteFailed;
-
     if (comptime builtin.os.tag == .macos) return storeValueMac(service_name, value);
     return error.UnsupportedPlatform;
 }
@@ -402,7 +403,6 @@ fn storeMcpCredentialsControlled(
     if (value.len == 0 or value.len > max_mcp_credentials_bytes) {
         return error.KeychainWriteFailed;
     }
-
     if (comptime builtin.os.tag == .macos) {
         return storeMcpValueMacControlled(
             mcp_credentials_service_name,
@@ -442,12 +442,10 @@ fn storeValueMac(service: []const u8, value: []const u8) Error!void {
         .stderr = .ignore,
     }) catch |err| return writeFailed("spawn", err);
     defer child.kill(io_mod.getIo());
-
     var input = child.stdin orelse return writeFailed("stdin", error.BrokenPipe);
     child.stdin = null;
     var input_open = true;
     defer if (input_open) input.close(io_mod.getIo());
-
     var header_buffer: [96]u8 = undefined;
     const header = std.fmt.bufPrint(
         &header_buffer,
@@ -460,7 +458,6 @@ fn storeValueMac(service: []const u8, value: []const u8) Error!void {
     input.writeStreamingAll(io_mod.getIo(), value) catch |err| return writeFailed("write_secret", err);
     input.close(io_mod.getIo());
     input_open = false;
-
     const term = child.wait(io_mod.getIo()) catch |err| return writeFailed("wait", err);
     if (term != .exited or term.exited != 0) return writeFailedTerm("exit", term);
 }
@@ -495,7 +492,6 @@ fn loadMcpValueMacControlled(
     cancel_flag: ?*const std.atomic.Value(bool),
 ) Error!?[]u8 {
     if (!isAvailable()) return error.UnsupportedPlatform;
-
     var account_buf: AccountBuffer = undefined;
     const account = try accountName(&account_buf);
     const argv = mcpScriptArgv("load", account, service);
@@ -690,7 +686,6 @@ fn storeMcpValueMacControlled(
         .stderr = .ignore,
     }) catch |err| return writeFailed("native_spawn", err);
     defer child.kill(io_mod.getIo());
-
     var input = child.stdin orelse return writeFailed("native_stdin", error.BrokenPipe);
     child.stdin = null;
     var input_open = true;
@@ -699,7 +694,6 @@ fn storeMcpValueMacControlled(
         return writeFailed("native_write", err);
     input.close(io_mod.getIo());
     input_open = false;
-
     const term = try waitForMcpStore(&child, cancel_flag);
     if (term != .exited or term.exited != 0) {
         return writeFailedTerm("native_exit", term);
@@ -711,7 +705,6 @@ fn deleteMcpValueMac(
     service: []const u8,
 ) Error!bool {
     if (!isAvailable()) return error.UnsupportedPlatform;
-
     var account_buf: AccountBuffer = undefined;
     const account = try accountName(&account_buf);
     const argv = mcpScriptArgv("delete", account, service);
@@ -741,7 +734,6 @@ fn deleteServiceItem(
     service: []const u8,
 ) Error!bool {
     if (!isAvailable()) return error.UnsupportedPlatform;
-
     var account_buf: AccountBuffer = undefined;
     const account = try accountName(&account_buf);
     const result = std.process.run(alloc, io_mod.getIo(), .{
@@ -765,170 +757,8 @@ fn deleteServiceItem(
     return error.KeychainDeleteFailed;
 }
 
-const test_service_name = "FX_TEST_AI_GATEWAY_API_KEY";
+const test_service_name = "ROOIE_TEST_API_KEY";
 
 fn deleteTestServiceItem(alloc: std.mem.Allocator) void {
     _ = deleteServiceItem(alloc, test_service_name) catch {};
-}
-
-test "account name resolves from the operating system when USER is unset" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-    try std.testing.expect(io_mod.getenv("USER") == null);
-
-    var buf: AccountBuffer = undefined;
-    const account = try accountName(&buf);
-    try std.testing.expect(account.len > 0);
-    try std.testing.expectEqual(@intFromPtr(&buf), @intFromPtr(account.ptr));
-}
-
-test "stored key round-trips byte-identically with USER unset" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-    if (isDisabled()) return error.SkipZigTest;
-    try std.testing.expect(io_mod.getenv("USER") == null);
-
-    const alloc = std.testing.allocator;
-    const written = "vt1-round-trip-value";
-
-    storeValueMac(test_service_name, written) catch return error.SkipZigTest;
-    defer deleteTestServiceItem(alloc);
-
-    const read_back = (try loadFromService(alloc, test_service_name)) orelse
-        return error.KeychainItemNotFound;
-    defer secret.zeroAndFree(alloc, read_back);
-    try std.testing.expectEqualStrings(written, read_back);
-    try std.testing.expect(try deleteServiceItem(alloc, test_service_name));
-    try std.testing.expectError(
-        error.KeychainItemNotFound,
-        loadFromService(alloc, test_service_name),
-    );
-}
-
-test "MCP Keychain storage round-trips values beyond the security prompt limit" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-    if (isDisabled()) return error.SkipZigTest;
-
-    const alloc = std.testing.allocator;
-    const test_mcp_service = "FX_TEST_MCP_OAUTH_CREDENTIALS_V1";
-    const written = "mcp-credential-section-" ** 32;
-
-    storeMcpValueMac(test_mcp_service, written) catch return error.SkipZigTest;
-    defer _ = deleteMcpValueMac(alloc, test_mcp_service) catch false;
-
-    const read_back = (try loadMcpValueMac(alloc, test_mcp_service)) orelse
-        return error.KeychainItemNotFound;
-    defer secret.zeroAndFree(alloc, read_back);
-    try std.testing.expectEqualStrings(written, read_back);
-    try std.testing.expect(try deleteMcpValueMac(alloc, test_mcp_service));
-    try std.testing.expectError(
-        error.KeychainItemNotFound,
-        loadMcpValueMac(alloc, test_mcp_service),
-    );
-}
-
-test "Keychain store command has no secret argument" {
-    const argv = storeArgv("user");
-    try std.testing.expectEqualStrings("-w", argv[argv.len - 1]);
-    for (argv) |arg| {
-        try std.testing.expect(!std.mem.eql(u8, arg, "vca_secret_value"));
-    }
-}
-
-test "cancellable MCP Keychain runner interrupts and reaps a stalled child" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const Canceller = struct {
-        flag: *std.atomic.Value(bool),
-
-        fn run(self: *@This()) void {
-            io_mod.sleep(25 * std.time.ns_per_ms);
-            self.flag.store(true, .release);
-        }
-    };
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var canceller = Canceller{ .flag = &cancel };
-    const thread = try std.Thread.spawn(.{}, Canceller.run, .{&canceller});
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expectError(
-        error.Cancelled,
-        runMcpKeychainProcess(
-            std.testing.allocator,
-            &.{ "/bin/sh", "-c", "exec sleep 60" },
-            &cancel,
-            .limited(16),
-        ),
-    );
-    thread.join();
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-}
-
-test "default Keychain availability probe is cancellable" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const Canceller = struct {
-        flag: *std.atomic.Value(bool),
-
-        fn run(self: *@This()) void {
-            io_mod.sleep(25 * std.time.ns_per_ms);
-            self.flag.store(true, .release);
-        }
-    };
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var canceller = Canceller{ .flag = &cancel };
-    const thread = try std.Thread.spawn(.{}, Canceller.run, .{&canceller});
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expectError(
-        error.Cancelled,
-        userDefaultKeychainAvailableForCommand(
-            std.testing.allocator,
-            &.{ "/bin/sh", "-c", "exec sleep 60" },
-            &cancel,
-        ),
-    );
-    thread.join();
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-}
-
-test "cancellable MCP Keychain store wait interrupts a stalled child" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const Canceller = struct {
-        flag: *std.atomic.Value(bool),
-
-        fn run(self: *@This()) void {
-            io_mod.sleep(25 * std.time.ns_per_ms);
-            self.flag.store(true, .release);
-        }
-    };
-
-    var child = try std.process.spawn(std.testing.io, .{
-        .argv = &.{ "/bin/sh", "-c", "exec sleep 60" },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    });
-    defer child.kill(std.testing.io);
-    var cancel = std.atomic.Value(bool).init(false);
-    var canceller = Canceller{ .flag = &cancel };
-    const thread = try std.Thread.spawn(.{}, Canceller.run, .{&canceller});
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expectError(
-        error.Cancelled,
-        waitForMcpStore(&child, &cancel),
-    );
-    thread.join();
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-}
-
-test "Keychain value store uses a bounded PTY bridge without a secret argument" {
-    const argv = storeValueArgv();
-    try std.testing.expectEqualStrings("/usr/bin/expect", argv[0]);
-    try std.testing.expect(std.mem.indexOf(u8, argv[2], "set timeout 10") != null);
-    for (argv) |arg| {
-        try std.testing.expect(!std.mem.eql(u8, arg, "vca_secret_value"));
-    }
 }

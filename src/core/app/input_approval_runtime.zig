@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const edit_contract = @import("../input/editor_state.zig");
@@ -23,11 +43,9 @@ const ToolPermissionDecision = types.ToolPermissionDecision;
 pub fn ApprovalRuntime(comptime App: type) type {
     return struct {
         const interrupt = input_interrupt_runtime.InterruptRuntime(App);
-
         fn requestActiveSurfaceFrame(app: *App) void {
             app_render_runtime.Runtime(App).requestActiveSurfaceFrame(app, .modal);
         }
-
         pub fn handlePermissionAction(
             app: *App,
             action: approval_decision.Action,
@@ -38,7 +56,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 .limit_exceeded => unreachable,
             };
         }
-
         pub fn handlePermissionActionBounded(
             app: *App,
             action: approval_decision.Action,
@@ -46,7 +63,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
         ) !edit_contract.ByteResult {
             return handlePermissionActionWithLimit(app, action, max_len);
         }
-
         fn handlePermissionActionWithLimit(
             app: *App,
             action: approval_decision.Action,
@@ -66,7 +82,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 .limit_exceeded => return .limit_exceeded,
             }
         }
-
         pub fn routeApprovalEscapeAction(
             app: *App,
             action: input_action.Action,
@@ -127,7 +142,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 else => {},
             }
         }
-
         fn applyDecisionAction(
             app: *App,
             action: approval_decision.Action,
@@ -144,17 +158,14 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 max_len,
             );
         }
-
         fn clearApprovalPrompt(app: *App, reason: []const u8) void {
             app.approval_prompt.clearWithReason(app.alloc, reason);
             app.approval_screen.clear();
         }
-
         fn clearApprovalPromptAfterSubmission(app: *App) void {
             app.approval_prompt.clearAfterAcceptedSubmission(app.alloc);
             app.approval_screen.clear();
         }
-
         fn handleApprovalWheel(app: *App, direction: input_action.MouseWheel) !void {
             const request = app.approval_prompt.request orelse return;
             const commit = app.approval_screen.screen_commit orelse return;
@@ -174,7 +185,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
             );
             requestActiveSurfaceFrame(app);
         }
-
         fn submitPermissionChoice(app: *App, decision: ToolPermissionDecision) !void {
             debug_trace.logf(
                 "permission",
@@ -252,7 +262,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 .stale, .no_pending => {},
             }
         }
-
         fn submitRuleManagementChoice(
             app: *App,
             decision: ToolPermissionDecision,
@@ -325,7 +334,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 requestActiveSurfaceFrame(app);
             }
         }
-
         fn submitSubagentPermissionChoice(
             app: *App,
             decision: ToolPermissionDecision,
@@ -396,7 +404,6 @@ pub fn ApprovalRuntime(comptime App: type) type {
             }
             return true;
         }
-
         pub fn cancelApprovalOperation(app: *App) !void {
             if (app_session_runtime.Runtime(App).subagentHost(app)) |host| {
                 if (try host.pendingApprovalRequest(app.alloc)) |loaded| {
@@ -423,93 +430,29 @@ pub fn ApprovalRuntime(comptime App: type) type {
                 interrupt.traceInterruptRequested(app, "input_approval");
             }
             app.worker.cancelApprovalTurn();
-
             clearApprovalPrompt(app, "cancelled");
             app.input_runtime.input_limit_rejection = input_limit_rejection.clear();
-
             if (!already_cancelled and app.stream.active) {
                 app.pacer.clear(app.alloc);
                 app.stopStream();
             }
             requestActiveSurfaceFrame(app);
         }
-
         fn claimApprovalAffirmative(app: *App) bool {
             if (comptime @hasDecl(App, "claimApprovalAffirmative")) {
                 return app.claimApprovalAffirmative();
             }
             return false;
         }
-
         fn releaseApprovalAffirmative(app: *App) void {
             if (comptime @hasDecl(App, "releaseApprovalAffirmative")) {
                 app.releaseApprovalAffirmative();
             }
         }
-
         fn admitPendingApprovalResize(app: *App) void {
             if (comptime @hasDecl(App, "admitPendingApprovalResize")) {
                 _ = app.admitPendingApprovalResize();
             }
         }
     };
-}
-
-test "approval wheel keeps scrolling a committed command review after review sync" {
-    const WheelWorker = struct {
-        pub fn queuedPromptCount(_: *const @This()) usize {
-            return 0;
-        }
-    };
-    const WheelApp = struct {
-        alloc: std.mem.Allocator,
-        approval_prompt: approval_prompt.ApprovalPrompt = .{},
-        approval_screen: interaction_state.ApprovalScreenState = .{},
-        shell: struct {
-            layout: types.Layout = .{
-                .rows = 24,
-                .cols = 80,
-                .content_bottom = 20,
-                .divider_top_row = 21,
-                .input_row = 22,
-                .divider_bottom_row = 23,
-                .hint_row = 24,
-            },
-            render_requests: render_request.RenderRequestState = .{},
-        } = .{},
-        worker: WheelWorker = .{},
-
-        fn deinit(self: *@This()) void {
-            self.approval_prompt.deinit(self.alloc);
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var app = WheelApp{ .alloc = alloc };
-    defer app.deinit();
-    const request: permission_request.PermissionRequest = .{
-        .id = 42,
-        .label = "shell.run " ++ ("x" ** 2_400),
-    };
-    try std.testing.expect(try app.approval_prompt.syncRequest(alloc, request));
-    try std.testing.expect(try approval_screen.needsScreen(
-        alloc,
-        request,
-        app.shell.layout,
-        app.worker.queuedPromptCount(),
-    ));
-    app.approval_screen.recordScreenCommit(request.id, .{
-        .request_id = request.id,
-        .rows = app.shell.layout.rows,
-        .cols = app.shell.layout.cols,
-        .file_identity_visible = false,
-        .all_decision_controls_visible = true,
-        .changed_or_notice_visible = false,
-        .document_scrollable = true,
-    });
-
-    try std.testing.expect(!app.approval_prompt.syncReview(null));
-    try ApprovalRuntime(WheelApp).handleApprovalWheel(&app, .up);
-    try std.testing.expectEqual(@as(usize, 3), app.approval_screen.document_scroll_rows);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
 }

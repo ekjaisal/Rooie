@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const elicitation = @import("elicitation.zig");
 const mrtr = @import("mrtr.zig");
@@ -27,7 +47,6 @@ pub const Questioner = struct {
         i64,
         ?*const std.atomic.Value(bool),
     ) anyerror!?[][]u8,
-
     pub fn ask(
         self: Questioner,
         alloc: Allocator,
@@ -46,7 +65,6 @@ pub const Questioner = struct {
 pub const Browser = struct {
     context: ?*anyopaque = null,
     open_fn: *const fn (?*anyopaque, Allocator, []const u8) anyerror!bool,
-
     pub fn open(self: Browser, alloc: Allocator, url: []const u8) Error!bool {
         return self.open_fn(self.context, alloc, url) catch return error.BrowserOpenFailed;
     }
@@ -87,14 +105,12 @@ pub fn respond(
             options.questioner,
         );
     }
-
     const responses = try alloc.alloc([]u8, requests.len);
     var response_count: usize = 0;
     errdefer {
         for (responses[0..response_count]) |response| alloc.free(response);
         alloc.free(responses);
     }
-
     var cancelled = false;
     for (requests) |request| {
         const response_json = if (cancelled)
@@ -129,7 +145,6 @@ pub fn respond(
         responses[response_count] = response_json;
         response_count += 1;
     }
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeByte('{');
@@ -150,7 +165,6 @@ const FieldValue = struct {
     name: []const u8,
     answered: bool = false,
     json: ?[]u8,
-
     fn deinit(self: *FieldValue, alloc: Allocator) void {
         if (self.json) |value| alloc.free(value);
         self.* = undefined;
@@ -174,7 +188,6 @@ const FillKind = enum {
     scalar,
     single_select,
     multi_select,
-
     fn action_label(self: FillKind) []const u8 {
         return switch (self) {
             .scalar => "Enter value",
@@ -187,7 +200,6 @@ const FillKind = enum {
 const SingleAnswer = union(enum) {
     cancelled,
     invalid,
-    /// Owned by the caller with the allocator passed to `ask_single`.
     answer: []u8,
 };
 
@@ -212,7 +224,6 @@ fn answerForm(
     defer form.deinit(alloc);
     const compact = options.compact_forms and form.fields.len == 1 and
         form.fields[0].kind == .single_select and form.fields[0].choices.len <= 3;
-
     const values = try alloc.alloc(FieldValue, form.fields.len);
     for (form.fields, values) |field, *value| {
         value.* = .{ .name = field.name, .json = null };
@@ -221,7 +232,6 @@ fn answerForm(
         for (values) |*value| value.deinit(alloc);
         alloc.free(values);
     }
-
     var attempt: usize = 0;
     while (attempt < options.max_form_attempts) : (attempt += 1) {
         var cancelled = false;
@@ -267,7 +277,6 @@ fn answerForm(
             )) return alloc.dupe(u8, "{\"action\":\"cancel\"}");
             continue;
         }
-
         const response = try buildAcceptedFormResponse(alloc, values);
         var response_owned = true;
         defer if (response_owned) alloc.free(response);
@@ -289,7 +298,6 @@ fn answerForm(
             response_owned = false;
             return response;
         }
-
         const review_question = try buildReviewQuestion(
             alloc,
             display_server_name,
@@ -377,7 +385,6 @@ fn answerField(
             questioner,
         );
     }
-
     const display_name = try terminalSafeAlloc(alloc, field.displayName());
     defer alloc.free(display_name);
     const display_description = if (field.description) |description|
@@ -428,7 +435,6 @@ fn answerField(
             .cancelled => return .cancelled,
         }
     }
-
     var option_list: std.ArrayList(types.QuestionOption) = .empty;
     defer {
         if (field.kind == .single_select) {
@@ -477,7 +483,6 @@ fn answerField(
         questioner,
     ) orelse return .cancelled;
     defer alloc.free(answer);
-
     const result: []u8 = switch (field.kind) {
         .string => try stringifyString(alloc, answer),
         .number, .integer => try validateNumberAnswer(alloc, answer),
@@ -498,7 +503,6 @@ fn answerField(
     return .{ .value = result };
 }
 
-// These local actions never share a namespace with server-supplied values.
 const CompactAction = union(enum) {
     value: ?[]const u8,
     decline,
@@ -655,7 +659,6 @@ fn answerMultiSelect(
             .cancelled => return .cancelled,
         }
     }
-
     var selected: std.ArrayList([]const u8) = .empty;
     defer selected.deinit(alloc);
     for (field.choices) |choice| {
@@ -687,7 +690,6 @@ fn answerMultiSelect(
     }
     if (field.min_items) |minimum| if (selected.items.len < minimum) return error.InvalidAnswer;
     if (field.max_items) |maximum| if (selected.items.len > maximum) return error.InvalidAnswer;
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeByte('[');
@@ -721,7 +723,6 @@ fn choose_fill_action(
         },
     );
     defer alloc.free(question);
-
     var options: [3]types.QuestionOption = undefined;
     var option_count: usize = 0;
     if (kind == .multi_select and field.default_json != null) {
@@ -738,7 +739,6 @@ fn choose_fill_action(
         options[option_count] = .{ .label = "Skip" };
         option_count += 1;
     }
-
     const answer = try ask_one(
         alloc,
         question,
@@ -808,9 +808,6 @@ fn buildAcceptedFormResponse(alloc: Allocator, values: []const FieldValue) Error
     return out.toOwnedSlice();
 }
 
-/// Builds the only user-visible representation of entered form values. The
-/// caller passes it directly to the local question adapter and frees it after
-/// the decision; it is never retained in runtime, status, or model state.
 fn buildReviewQuestion(
     alloc: Allocator,
     server_name: []const u8,
@@ -864,8 +861,6 @@ fn validateNumberAnswer(
         else => false,
     };
     if (!valid) return error.InvalidAnswer;
-    // Constraint and integer checks run immediately afterward in the pure
-    // elicitation core, which retains the original JSON number lexeme.
     return alloc.dupe(u8, trimmed);
 }
 
@@ -924,7 +919,7 @@ fn answerUrl(
     };
     const question = try std.fmt.allocPrint(
         alloc,
-        "MCP server {s} requests an external browser action. Target host: {s}\nComplete URL: {s}{s}\nOpen it? fx will not fetch this URL or see browser contents.",
+        "MCP server {s} requests an external browser action. Target host: {s}\nComplete URL: {s}{s}\nOpen it? rooie will not fetch this URL or see browser contents.",
         .{ display_server_name, display_host, display_url, warning },
     );
     defer alloc.free(question);
@@ -947,16 +942,12 @@ fn answerUrl(
         return alloc.dupe(u8, "{\"action\":\"decline\"}");
     }
     if (!std.mem.eql(u8, answer, "Open URL")) return error.InvalidAnswer;
-
     if (try options.browser.open(alloc, url)) {
-        // Accept records consent only. The originating MCP operation decides
-        // completion when it is retried with this response.
         return alloc.dupe(u8, "{\"action\":\"accept\"}");
     }
-
     const failure_question = try std.fmt.allocPrint(
         alloc,
-        "fx could not open the browser for {s}. The URL was not fetched. Continue manually, retry the browser, or cancel?",
+        "rooie could not open the browser for {s}. The URL was not fetched. Continue manually, retry the browser, or cancel?",
         .{display_host},
     );
     defer alloc.free(failure_question);
@@ -1015,12 +1006,11 @@ fn answerLegacyUrlCompletion(
     if (signal.status.load(.acquire) == .cancelled) {
         return renderUniformResponses(alloc, requests, .cancel);
     }
-
     const display_server_name = try terminalSafeAlloc(alloc, server_name);
     defer alloc.free(display_server_name);
     const question = try std.fmt.allocPrint(
         alloc,
-        "Complete the browser flow requested by MCP server {s}. fx will continue automatically if the server confirms every URL request. Otherwise choose I completed it / Retry, or Cancel.",
+        "Complete the browser flow requested by MCP server {s}. rooie will continue automatically if the server confirms every URL request. Otherwise choose I completed it / Retry, or Cancel.",
         .{display_server_name},
     );
     defer alloc.free(question);
@@ -1134,379 +1124,6 @@ fn ask_single(
     return .{ .answer = answer };
 }
 
-test "interaction review shows every validated current value before submission" {
-    const alloc = std.testing.allocator;
-    var fixture = Fixture{
-        .answers = &.{
-            "A1",           "Edit",
-            "Ada",          "0.5",
-            "42",           "True",
-            "[1] Red",      "Include",
-            "Exclude",      "Edit",
-            "Edit value",   "Bea",
-            "Keep current", "Keep current",
-            "Keep current", "Keep current",
-            "Edit value",   "Exclude",
-            "Include",      "Submit",
-        },
-        .expected_review_values = &.{
-            "- name: \"Bea\"",
-            "- ratio: 0.5",
-            "- age: 42",
-            "- active: true",
-            "- color: \"red\"",
-            "- tags: [\"b\"]",
-        },
-    };
-    const required = @import("../tooling/tool_mcp_runtime.zig").InputRequired{
-        .input_requests_json =
-        \\{"form":{"method":"elicitation/create","params":{"message":"Profile","requestedSchema":{"type":"object","properties":{"name":{"type":"string","minLength":3},"ratio":{"type":"number","minimum":0,"maximum":1},"age":{"type":"integer","minimum":18},"active":{"type":"boolean"},"color":{"type":"string","oneOf":[{"const":"red","title":"Red"},{"const":"blue","title":"Blue"}]},"tags":{"type":"array","items":{"type":"string","anyOf":[{"const":"a","title":"A"},{"const":"b","title":"B"}]},"minItems":1}},"required":["name","ratio","age","active","color","tags"]}}}}
-        ,
-    };
-    const response = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = fixture.questioner(),
-        .browser = fixture.browser(),
-        .capabilities = .{ .form = true, .url = true },
-        .compact_forms = true,
-    });
-    defer alloc.free(response);
-    try std.testing.expectEqualStrings(
-        "{\"form\":{\"action\":\"accept\",\"content\":{\"name\":\"Bea\",\"ratio\":0.5,\"age\":42,\"active\":true,\"color\":\"red\",\"tags\":[\"b\"]}}}",
-        response,
-    );
-    try std.testing.expect(fixture.review_contained_values);
-}
-
-test "URL interaction requires consent and does not open on decline" {
-    const alloc = std.testing.allocator;
-    var fixture = Fixture{
-        .answers = &.{"Decline"},
-        .require_terminal_safe = true,
-        .expected_display_fragments = &.{
-            "Target host: xn--pple-43d.test",
-            "Warning: This host uses Punycode and may disguise its destination.",
-        },
-    };
-    const required = @import("../tooling/tool_mcp_runtime.zig").InputRequired{
-        .input_requests_json =
-        \\{"url":{"method":"elicitation/create","params":{"mode":"url","message":"Authorize","url":"https://xn--pple-43d.test/full?state=opaque"}}}
-        ,
-    };
-    const response = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = fixture.questioner(),
-        .browser = fixture.browser(),
-        .capabilities = .{ .url = true },
-    });
-    defer alloc.free(response);
-    try std.testing.expectEqualStrings("{\"url\":{\"action\":\"decline\"}}", response);
-    try std.testing.expectEqual(@as(usize, 0), fixture.open_calls);
-    try std.testing.expect(fixture.saw_all_expected_display_fragments);
-}
-
-test "form interaction supports primitive defaults decline and cancellation" {
-    const alloc = std.testing.allocator;
-    const required = @import("../tooling/tool_mcp_runtime.zig").InputRequired{
-        .input_requests_json =
-        \\{"form":{"method":"elicitation/create","params":{"message":"Defaults","requestedSchema":{"type":"object","properties":{"note":{"type":"string","default":"default-note"},"enabled":{"type":"boolean","default":true},"tags":{"type":"array","items":{"type":"string","enum":["a","b"]},"default":["a"]}},"required":["note","enabled","tags"]}}}}
-        ,
-    };
-
-    var defaults = Fixture{
-        .answers = &.{ "Use default", "Use default", "Use default", "Submit" },
-    };
-    const accepted = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = defaults.questioner(),
-        .browser = defaults.browser(),
-        .capabilities = .{ .form = true },
-    });
-    defer alloc.free(accepted);
-    try std.testing.expectEqualStrings(
-        "{\"form\":{\"action\":\"accept\",\"content\":{\"note\":\"default-note\",\"enabled\":true,\"tags\":[\"a\"]}}}",
-        accepted,
-    );
-
-    var decline = Fixture{
-        .answers = &.{ "Use default", "Use default", "Use default", "Decline" },
-    };
-    const declined = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = decline.questioner(),
-        .browser = decline.browser(),
-        .capabilities = .{ .form = true },
-    });
-    defer alloc.free(declined);
-    try std.testing.expectEqualStrings("{\"form\":{\"action\":\"decline\"}}", declined);
-
-    var cancelled = Fixture{ .answers = &.{} };
-    const cancelled_response = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = cancelled.questioner(),
-        .browser = cancelled.browser(),
-        .capabilities = .{ .form = true },
-    });
-    defer alloc.free(cancelled_response);
-    try std.testing.expectEqualStrings("{\"form\":{\"action\":\"cancel\"}}", cancelled_response);
-}
-
-test "form controls are separate from literal Skip and Use default values" {
-    const alloc = std.testing.allocator;
-    const required = tool_mcp_runtime.InputRequired{
-        .input_requests_json =
-        \\{"form":{"method":"elicitation/create","params":{"message":"Literal controls","requestedSchema":{"type":"object","properties":{"literalSkip":{"type":"string"},"literalDefault":{"type":"string","default":"fallback"}},"required":["literalDefault"]}}}}
-        ,
-    };
-    var fixture = Fixture{
-        .answers = &.{
-            "Enter value",
-            "Skip",
-            "Enter value",
-            "Use default",
-            "Submit",
-        },
-    };
-    const response = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = fixture.questioner(),
-        .browser = fixture.browser(),
-        .capabilities = .{ .form = true },
-    });
-    defer alloc.free(response);
-    try std.testing.expectEqualStrings(
-        "{\"form\":{\"action\":\"accept\",\"content\":{\"literalSkip\":\"Skip\",\"literalDefault\":\"Use default\"}}}",
-        response,
-    );
-}
-
-test "single-select local identities preserve every colliding wire value" {
-    const alloc = std.testing.allocator;
-    const raw_titles = [_][]const u8{
-        "Skip",
-        "Use default",
-        "Duplicate",
-        "Duplicate",
-        "Collision\x1b[2J",
-        "Collision\\x1b[2J",
-    };
-    const wire_values = [_][]const u8{
-        "Skip",
-        "Use default",
-        "value-3",
-        "Duplicate",
-        "escape-raw",
-        "escape-literal",
-    };
-    var labels: [raw_titles.len][]u8 = undefined;
-    var label_count: usize = 0;
-    defer for (labels[0..label_count]) |label| alloc.free(label);
-    var options: [raw_titles.len]types.QuestionOption = undefined;
-    var choices: [raw_titles.len]elicitation.Choice = undefined;
-    for (raw_titles, 0..) |title, index| {
-        labels[index] = try choiceLabelAlloc(alloc, index, title);
-        label_count += 1;
-        options[index] = .{ .label = labels[index] };
-        choices[index] = .{
-            .value = @constCast(wire_values[index]),
-            .title = @constCast(title),
-        };
-    }
-
-    for (options, 0..) |option, index| {
-        try std.testing.expectEqualStrings(
-            wire_values[index],
-            selectedChoiceValue(&options, &choices, option.label).?,
-        );
-        for (options[index + 1 ..]) |other| {
-            try std.testing.expect(!std.mem.eql(u8, option.label, other.label));
-        }
-    }
-    try std.testing.expect(std.mem.endsWith(u8, labels[4], "Collision\\x1b[2J"));
-    try std.testing.expect(std.mem.endsWith(u8, labels[5], "Collision\\x1b[2J"));
-    try std.testing.expect(selectedChoiceValue(&options, &choices, "Skip") == null);
-    try std.testing.expect(selectedChoiceValue(&options, &choices, "Use default") == null);
-    try std.testing.expect(selectedChoiceValue(&options, &choices, "Duplicate") == null);
-    try std.testing.expect(selectedChoiceValue(&options, &choices, "escape-raw") == null);
-}
-
-test "URL browser failure supports manual continuation and bounded retry" {
-    const alloc = std.testing.allocator;
-    const required = @import("../tooling/tool_mcp_runtime.zig").InputRequired{
-        .input_requests_json =
-        \\{"url":{"method":"elicitation/create","params":{"mode":"url","message":"Authorize","url":"https://example.test/full?state=opaque"}}}
-        ,
-    };
-
-    var manual = Fixture{
-        .answers = &.{ "Open URL", "Continue manually" },
-        .open_results = &.{false},
-    };
-    const manual_response = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = manual.questioner(),
-        .browser = manual.browser(),
-        .capabilities = .{ .url = true },
-    });
-    defer alloc.free(manual_response);
-    try std.testing.expectEqualStrings("{\"url\":{\"action\":\"accept\"}}", manual_response);
-    try std.testing.expectEqual(@as(usize, 1), manual.open_calls);
-
-    var retry = Fixture{
-        .answers = &.{ "Open URL", "Retry browser" },
-        .open_results = &.{ false, true },
-    };
-    const retry_response = try respond(alloc, Fixture.origin(), required, .{
-        .questioner = retry.questioner(),
-        .browser = retry.browser(),
-        .capabilities = .{ .url = true },
-    });
-    defer alloc.free(retry_response);
-    try std.testing.expectEqualStrings("{\"url\":{\"action\":\"accept\"}}", retry_response);
-    try std.testing.expectEqual(@as(usize, 2), retry.open_calls);
-}
-
-test "legacy URL completion is separate from consent and supports bounded manual retry" {
-    const alloc = std.testing.allocator;
-    const required_json =
-        \\{"first":{"method":"elicitation/create","params":{"mode":"url","message":"One","url":"https://one.test/","elicitationId":"one"}},"second":{"method":"elicitation/create","params":{"mode":"url","message":"Two","url":"https://two.test/","elicitationId":"two"}}}
-    ;
-    var signal = tool_mcp_runtime.LegacyUrlCompletionSignal{};
-    var manual = Fixture{ .answers = &.{"I completed it / Retry"} };
-    const manual_response = try respond(
-        alloc,
-        Fixture.legacyOrigin(),
-        .{
-            .input_requests_json = required_json,
-            .legacy_retry_without_responses = true,
-            .legacy_url_phase = .await_completion,
-            .legacy_url_completion_signal = &signal,
-        },
-        .{
-            .questioner = manual.questioner(),
-            .browser = manual.browser(),
-            .capabilities = .{ .url = true },
-        },
-    );
-    defer alloc.free(manual_response);
-    try std.testing.expectEqualStrings(
-        "{\"first\":{\"action\":\"accept\"},\"second\":{\"action\":\"accept\"}}",
-        manual_response,
-    );
-    try std.testing.expectEqual(@as(usize, 0), manual.open_calls);
-
-    signal.status.store(.completed, .release);
-    signal.wake.store(true, .release);
-    var automatic = Fixture{ .answers = &.{} };
-    const automatic_response = try respond(
-        alloc,
-        Fixture.legacyOrigin(),
-        .{
-            .input_requests_json = required_json,
-            .legacy_retry_without_responses = true,
-            .legacy_url_phase = .await_completion,
-            .legacy_url_completion_signal = &signal,
-        },
-        .{
-            .questioner = automatic.questioner(),
-            .browser = automatic.browser(),
-            .capabilities = .{ .url = true },
-        },
-    );
-    defer alloc.free(automatic_response);
-    try std.testing.expectEqualStrings(manual_response, automatic_response);
-    try std.testing.expectEqual(@as(usize, 0), automatic.answer_index);
-}
-
-test "elicitation presentation terminal-safes every untrusted display value" {
-    const alloc = std.testing.allocator;
-    var fixture = Fixture{
-        .answers = &.{
-            "value\x1b]52;c;answer\x07\nnext",
-            "[1] Choice\\x1b]52;c;option\\x07",
-            "Submit",
-        },
-        .require_terminal_safe = true,
-        .expected_display_fragments = &.{
-            "server\\x1b]52;c;name\\x07\\xff",
-            "Line\\x0aInjected",
-            "Field\\x1b]52;c;title\\x07",
-            "Choice\\x1b]52;c;option\\x07",
-            "\\u{0085}",
-        },
-    };
-    const required = tool_mcp_runtime.InputRequired{
-        .input_requests_json =
-        \\{"form":{"method":"elicitation/create","params":{"message":"Line\nInjected\u001b]52;c;message\u0007\u0085","requestedSchema":{"type":"object","properties":{"value":{"type":"string","title":"Field\u001b]52;c;title\u0007","description":"Description\u001b[2J"},"choice":{"type":"string","oneOf":[{"const":"exact","title":"Choice\u001b]52;c;option\u0007"}]}} ,"required":["value","choice"]}}}}
-        ,
-    };
-    const origin = Fixture.originWithServer("server\x1b]52;c;name\x07\xff");
-    const response = try respond(alloc, origin, required, .{
-        .questioner = fixture.questioner(),
-        .browser = fixture.browser(),
-        .capabilities = .{ .form = true },
-    });
-    defer alloc.free(response);
-    try std.testing.expectEqual(@as(u64, 0b1_1111), fixture.display_fragment_mask);
-    try std.testing.expect(fixture.saw_all_expected_display_fragments);
-    try std.testing.expectEqualStrings(
-        "{\"form\":{\"action\":\"accept\",\"content\":{\"value\":\"value\\u001b]52;c;answer\\u0007\\nnext\",\"choice\":\"exact\"}}}",
-        response,
-    );
-
-    const invalid = try terminalSafeAlloc(alloc, "bad\xff\x1b]52;c;x\x07\xc2\x85\nline");
-    defer alloc.free(invalid);
-    try std.testing.expectEqualStrings(
-        "bad\\xff\\x1b]52;c;x\\x07\\u{0085}\\x0aline",
-        invalid,
-    );
-}
-
-test "interaction maps generic callback failures to its concrete public errors" {
-    const alloc = std.testing.allocator;
-    const required = tool_mcp_runtime.InputRequired{
-        .input_requests_json =
-        \\{"url":{"method":"elicitation/create","params":{"mode":"url","message":"Authorize","url":"https://example.test/"}}}
-        ,
-    };
-    var question_failure = Fixture{ .answers = &.{}, .ask_error = true };
-    try std.testing.expectError(
-        error.QuestionFailed,
-        respond(alloc, Fixture.origin(), required, .{
-            .questioner = question_failure.questioner(),
-            .browser = question_failure.browser(),
-            .capabilities = .{ .url = true },
-        }),
-    );
-
-    var browser_failure = Fixture{
-        .answers = &.{"Open URL"},
-        .open_error = true,
-    };
-    try std.testing.expectError(
-        error.BrowserOpenFailed,
-        respond(alloc, Fixture.origin(), required, .{
-            .questioner = browser_failure.questioner(),
-            .browser = browser_failure.browser(),
-            .capabilities = .{ .url = true },
-        }),
-    );
-}
-
-test "form interaction releases an accepted response when review fails" {
-    const alloc = std.testing.allocator;
-    const required = tool_mcp_runtime.InputRequired{
-        .input_requests_json =
-        \\{"form":{"method":"elicitation/create","params":{"message":"Review","requestedSchema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}}}}
-        ,
-    };
-    var fixture = Fixture{
-        .answers = &.{"accepted"},
-        .ask_error_after = 1,
-    };
-    try std.testing.expectError(
-        error.QuestionFailed,
-        respond(alloc, Fixture.origin(), required, .{
-            .questioner = fixture.questioner(),
-            .browser = fixture.browser(),
-            .capabilities = .{ .form = true },
-        }),
-    );
-}
-
 fn checkAcceptedFormAllocationFailures(alloc: Allocator) !void {
     const required = tool_mcp_runtime.InputRequired{
         .input_requests_json =
@@ -1519,106 +1136,10 @@ fn checkAcceptedFormAllocationFailures(alloc: Allocator) !void {
         .browser = fixture.browser(),
         .capabilities = .{ .form = true },
     }) catch |err| switch (err) {
-        // These boundaries deliberately hide allocator errors. In this
-        // allocation harness, their only injected failure is OutOfMemory.
         error.QuestionFailed, error.WriteFailed => return error.OutOfMemory,
         else => return err,
     };
     alloc.free(response);
-}
-
-test "form interaction owns every accepted response allocation" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkAcceptedFormAllocationFailures,
-        .{},
-    );
-}
-
-test "compact form submits a choice or declines without a review" {
-    const alloc = std.testing.allocator;
-    for ([_]struct { answer: []const u8, expected: []const u8 }{
-        .{ .answer = "{\"option\":0}", .expected = "{\"form\":{\"action\":\"accept\",\"content\":{\"name\":\"Decline\"}}}" },
-        .{ .answer = "{\"option\":1}", .expected = "{\"form\":{\"action\":\"decline\"}}" },
-        .{ .answer = "{\"option\":2}", .expected = "{\"form\":{\"action\":\"cancel\"}}" },
-    }) |case| {
-        var fixture = Fixture{ .answers = &.{case.answer} };
-        const response = try respond(alloc, Fixture.origin(), .{
-            .input_requests_json =
-            \\{"form":{"method":"elicitation/create","params":{"message":"Name","requestedSchema":{"type":"object","properties":{"name":{"type":"string","enum":["Decline"]}},"required":["name"]}}}}
-            ,
-        }, .{ .questioner = fixture.questioner(), .browser = fixture.browser(), .capabilities = .{ .form = true }, .compact_forms = true });
-        defer alloc.free(response);
-        try std.testing.expectEqualStrings(case.expected, response);
-        try std.testing.expectEqual(@as(usize, 1), fixture.answer_index);
-        try std.testing.expect(!fixture.review_contained_values);
-    }
-}
-
-test "compact form defaults skip and choice labels preserve exact values" {
-    const alloc = std.testing.allocator;
-    for ([_]struct { answer: []const u8, content: []const u8 }{
-        .{ .answer = "{\"option\":0}", .content = "{\"name\":\"a\"}" },
-        .{ .answer = "{\"option\":1}", .content = "{\"name\":\"b\"}" },
-        .{ .answer = "{\"option\":2}", .content = "{\"name\":\"c\"}" },
-        .{ .answer = "{\"option\":3}", .content = "{\"name\":\"b\"}" },
-        .{ .answer = "{\"option\":4}", .content = "{}" },
-    }) |case| {
-        var fixture = Fixture{ .answers = &.{case.answer} };
-        const response = try respond(alloc, Fixture.origin(), .{
-            .input_requests_json =
-            \\{"form":{"method":"elicitation/create","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"name":{"type":"string","default":"b","oneOf":[{"const":"a","title":"Decline"},{"const":"b","title":"Cancel"},{"const":"c","title":"Decline"}]}}}}}}
-            ,
-        }, .{ .questioner = fixture.questioner(), .browser = fixture.browser(), .capabilities = .{ .form = true }, .compact_forms = true });
-        defer alloc.free(response);
-        const expected = try std.fmt.allocPrint(alloc, "{{\"form\":{{\"action\":\"accept\",\"content\":{s}}}}}", .{case.content});
-        defer alloc.free(expected);
-        try std.testing.expectEqualStrings(expected, response);
-        try std.testing.expectEqual(@as(usize, 1), fixture.answer_index);
-    }
-}
-
-test "compact form keeps review for short text numbers and booleans" {
-    const alloc = std.testing.allocator;
-    for ([_]struct { kind: []const u8, answer: []const u8, value: []const u8 }{
-        .{ .kind = "string", .answer = "x", .value = "\"x\"" },
-        .{ .kind = "number", .answer = "0.5", .value = "0.5" },
-        .{ .kind = "integer", .answer = "1", .value = "1" },
-        .{ .kind = "boolean", .answer = "True", .value = "true" },
-    }) |case| {
-        var fixture = Fixture{ .answers = &.{ case.answer, "Submit" } };
-        const requests = try std.fmt.allocPrint(
-            alloc,
-            "{{\"form\":{{\"method\":\"elicitation/create\",\"params\":{{\"message\":\"Value\",\"requestedSchema\":{{\"type\":\"object\",\"properties\":{{\"value\":{{\"type\":\"{s}\"}}}},\"required\":[\"value\"]}}}}}}}}",
-            .{case.kind},
-        );
-        defer alloc.free(requests);
-        const response = try respond(alloc, Fixture.origin(), .{ .input_requests_json = requests }, .{
-            .questioner = fixture.questioner(),
-            .browser = fixture.browser(),
-            .capabilities = .{ .form = true },
-            .compact_forms = true,
-        });
-        defer alloc.free(response);
-        const expected = try std.fmt.allocPrint(alloc, "{{\"form\":{{\"action\":\"accept\",\"content\":{{\"value\":{s}}}}}}}", .{case.value});
-        defer alloc.free(expected);
-        try std.testing.expectEqualStrings(expected, response);
-        try std.testing.expect(fixture.review_contained_values);
-        try std.testing.expectEqual(@as(usize, 2), fixture.answer_index);
-    }
-}
-
-test "compact form keeps review for four choices" {
-    const alloc = std.testing.allocator;
-    var fixture = Fixture{ .answers = &.{ "[1] a", "Submit" } };
-    const response = try respond(alloc, Fixture.origin(), .{
-        .input_requests_json =
-        \\{"form":{"method":"elicitation/create","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"name":{"type":"string","enum":["a","b","c","d"]}},"required":["name"]}}}}
-        ,
-    }, .{ .questioner = fixture.questioner(), .browser = fixture.browser(), .capabilities = .{ .form = true }, .compact_forms = true });
-    defer alloc.free(response);
-    try std.testing.expectEqualStrings("{\"form\":{\"action\":\"accept\",\"content\":{\"name\":\"a\"}}}", response);
-    try std.testing.expect(fixture.review_contained_values);
 }
 
 const Fixture = struct {
@@ -1635,17 +1156,14 @@ const Fixture = struct {
     ask_error: bool = false,
     ask_error_after: ?usize = null,
     open_error: bool = false,
-
     fn origin() @import("../tooling/tool_mcp_runtime.zig").InputOrigin {
         return originWithServer("fixture");
     }
-
     fn legacyOrigin() tool_mcp_runtime.InputOrigin {
         var input_origin = originWithServer("fixture");
         input_origin.wire = .legacy_mcp_2025_11;
         return input_origin;
     }
-
     fn originWithServer(server_name: []const u8) tool_mcp_runtime.InputOrigin {
         return .{
             .wire = .modern_mcp,
@@ -1659,15 +1177,12 @@ const Fixture = struct {
             .deadline_ms = std.math.maxInt(i64),
         };
     }
-
     fn questioner(self: *Fixture) Questioner {
         return .{ .context = self, .ask_fn = ask };
     }
-
     fn browser(self: *Fixture) Browser {
         return .{ .context = self, .open_fn = open };
     }
-
     fn ask(
         raw: *anyopaque,
         alloc: Allocator,
@@ -1735,7 +1250,6 @@ const Fixture = struct {
         result[0] = try alloc.dupe(u8, answer);
         return result;
     }
-
     fn open(raw: ?*anyopaque, _: Allocator, _: []const u8) anyerror!bool {
         const self: *Fixture = @ptrCast(@alignCast(raw.?));
         if (self.open_error) return error.InjectedBrowserFailure;

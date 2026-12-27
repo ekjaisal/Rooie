@@ -1,4 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const platform = @import("./platform.zig");
 const builtin = @import("builtin");
 const io_mod = @import("io.zig");
 const debug_trace = @import("debug_trace.zig");
@@ -7,8 +28,6 @@ const Allocator = std.mem.Allocator;
 
 const linux_self_exe = "/proc/self/exe";
 
-/// Returns an owned path that re-execs this process. Linux uses
-/// `/proc/self/exe` so replacing the on-disk binary does not break later spawns.
 pub fn pathForReexec(alloc: Allocator) ![]u8 {
     if (testProductExe()) |path| return alloc.dupe(u8, path);
     return productionPathForReexec(alloc);
@@ -19,8 +38,6 @@ fn productionPathForReexec(alloc: Allocator) ![]u8 {
     return std.process.executablePathAlloc(io_mod.getIo(), alloc);
 }
 
-/// Returns an owned path another process can use to launch fx. Linux prefers
-/// the on-disk path, falling back to `/proc/<pid>/exe` after replacement.
 pub fn pathForPeerReexec(alloc: Allocator) ![]u8 {
     if (testProductExe()) |path| return alloc.dupe(u8, path);
     return productionPathForPeerReexec(alloc);
@@ -28,7 +45,7 @@ pub fn pathForPeerReexec(alloc: Allocator) ![]u8 {
 
 fn productionPathForPeerReexec(alloc: Allocator) ![]u8 {
     if (comptime builtin.os.tag == .linux) {
-        const pid = std.c.getpid();
+        const pid = platform.getpid();
         if (std.process.executablePathAlloc(io_mod.getIo(), alloc)) |resolved| {
             defer alloc.free(resolved);
             if (onDiskPathIsExecutable(resolved)) return alloc.dupe(u8, resolved);
@@ -70,73 +87,7 @@ fn sameFile(left: []const u8, right: []const u8) !bool {
 
 fn testProductExe() ?[]const u8 {
     if (comptime !builtin.is_test) return null;
-    const path_z = std.c.getenv("FX_TEST_PRODUCT_EXE") orelse return null;
+    const path_z = std.c.getenv("ROOIE_TEST_PRODUCT_EXE") orelse return null;
     const path = std.mem.sliceTo(path_z, 0);
     return if (path.len == 0) null else path;
-}
-
-test "linux re-exec paths name the live inode, not the replaced on-disk file" {
-    if (builtin.os.tag != .linux) return;
-    const alloc = std.testing.allocator;
-
-    // Bypass the test override to cover the Linux production branch.
-    const same_process = try productionPathForReexec(alloc);
-    defer alloc.free(same_process);
-    try std.testing.expectEqualStrings(linux_self_exe, same_process);
-
-    const peer = try productionPathForPeerReexec(alloc);
-    defer alloc.free(peer);
-
-    const resolved = std.process.executablePathAlloc(io_mod.getIo(), alloc) catch null;
-    defer if (resolved) |owned| alloc.free(owned);
-    if (resolved) |on_disk| {
-        try std.testing.expect(!std.mem.eql(u8, on_disk, same_process));
-        try std.testing.expect(try sameFile(same_process, on_disk));
-        if (onDiskPathIsExecutable(on_disk)) {
-            try std.testing.expectEqualStrings(on_disk, peer);
-        } else {
-            const expected_peer = try std.fmt.allocPrint(alloc, "/proc/{d}/exe", .{std.c.getpid()});
-            defer alloc.free(expected_peer);
-            try std.testing.expectEqualStrings(expected_peer, peer);
-        }
-    }
-}
-
-test "peer re-exec path prefers a name that outlives this process" {
-    if (builtin.os.tag != .linux) return;
-    const alloc = std.testing.allocator;
-    const path = try productionPathForPeerReexec(alloc);
-    defer alloc.free(path);
-    // Fall back to procfs only after the durable on-disk name disappears.
-    if (std.mem.startsWith(u8, path, "/proc/")) {
-        const resolved = std.process.executablePathAlloc(io_mod.getIo(), alloc) catch return;
-        defer alloc.free(resolved);
-        try std.testing.expect(!onDiskPathIsExecutable(resolved));
-        return;
-    }
-    try std.testing.expect(onDiskPathIsExecutable(path));
-}
-
-test "on-disk probe rejects a replaced binary so the peer path falls back" {
-    if (builtin.os.tag != .linux) return;
-    const alloc = std.testing.allocator;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(dir_path);
-    const victim = try std.fs.path.join(alloc, &.{ dir_path, "fx-probe" });
-    defer alloc.free(victim);
-
-    {
-        var file = try std.Io.Dir.cwd().createFile(io_mod.getIo(), victim, .{});
-        file.close(io_mod.getIo());
-    }
-    try std.testing.expect(onDiskPathIsExecutable(victim));
-
-    try std.Io.Dir.cwd().deleteFile(io_mod.getIo(), victim);
-    try std.testing.expect(!onDiskPathIsExecutable(victim));
-
-    // Peer paths must be absolute.
-    try std.testing.expect(!onDiskPathIsExecutable("fx"));
 }

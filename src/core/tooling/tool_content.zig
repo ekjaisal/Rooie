@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const image_data = @import("../images/image_data.zig");
 const types = @import("../shared/types.zig");
@@ -28,8 +48,6 @@ pub fn parseRichResult(alloc: Allocator, bytes: []const u8, text_limit: usize, i
     return .{ .rich = .{ .text = body, .images = images, .is_error = is_error } };
 }
 
-/// Replaces binary fields in a caller-owned parsed MCP block with delivery notes.
-/// Images themselves travel through the typed result, never JSON text.
 pub fn projectMediaForText(alloc: std.mem.Allocator, content: *std.json.Value) std.mem.Allocator.Error!void {
     if (content.* == .array) {
         for (content.array.items) |*item| try projectMediaBlock(alloc, item);

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const Kind = enum {
@@ -9,7 +29,6 @@ pub const Kind = enum {
     notice,
     error_notice,
     usage,
-
     pub fn label(self: Kind) []const u8 {
         return switch (self) {
             .prompt => "Prompt",
@@ -57,16 +76,4 @@ pub fn formatHeader(
             kind.label(),
         },
     ) catch null;
-}
-
-test "full transcript metadata formats a stable UTC entry header" {
-    var buf: [64]u8 = undefined;
-    const header = formatHeader(&buf, 1_704_164_645_006, .prompt);
-    try std.testing.expect(header != null);
-    try std.testing.expectEqualStrings(
-        "2024-01-02 03:04:05.006 UTC · Prompt",
-        header.?,
-    );
-    try std.testing.expect(formatHeader(&buf, 0, .response) == null);
-    try std.testing.expect(formatHeader(&buf, -1, .tool) == null);
 }

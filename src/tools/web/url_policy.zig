@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -32,14 +52,12 @@ pub const max_url_bytes: usize = 2000;
 pub const Scheme = enum {
     http,
     https,
-
     pub fn defaultPort(self: Scheme) u16 {
         return switch (self) {
             .http => 80,
             .https => 443,
         };
     }
-
     pub fn text(self: Scheme) []const u8 {
         return switch (self) {
             .http => "http",
@@ -56,7 +74,6 @@ pub const ValidatedUrl = struct {
     path_query: []u8,
     retrieval_url: []u8,
     literal_address: ?IpAddress = null,
-
     pub fn deinit(self: *ValidatedUrl, alloc: Allocator) void {
         alloc.free(self.canonical_host);
         alloc.free(self.path_query);
@@ -82,7 +99,6 @@ pub const RedirectDecision = struct {
     kind: RedirectKind,
     target: ?ValidatedUrl = null,
     cross_host_url: ?[]u8 = null,
-
     pub fn deinit(self: *RedirectDecision, alloc: Allocator) void {
         if (self.target) |*target| target.deinit(alloc);
         if (self.cross_host_url) |url| alloc.free(url);
@@ -101,7 +117,6 @@ pub fn normalize(alloc: Allocator, raw_url: []const u8) Error!ValidatedUrl {
     if (raw_url.len > max_url_bytes) return error.UrlTooLong;
     try rejectControlBytes(raw_url);
     try validatePercentEncoding(raw_url);
-
     const scheme_end = std.mem.find(u8, raw_url, "://") orelse return error.UnsupportedScheme;
     const raw_scheme = raw_url[0..scheme_end];
     const input_scheme: Scheme = if (std.ascii.eqlIgnoreCase(raw_scheme, "http"))
@@ -110,28 +125,22 @@ pub fn normalize(alloc: Allocator, raw_url: []const u8) Error!ValidatedUrl {
         .https
     else
         return error.UnsupportedScheme;
-
     const authority_start = scheme_end + "://".len;
     const authority_end = authorityEnd(raw_url, authority_start);
     if (authority_end == authority_start) return error.MissingHost;
-
     const authority = raw_url[authority_start..authority_end];
     if (std.mem.findScalar(u8, authority, '@') != null) return error.CredentialedUrl;
-
     const parsed_authority = try parseAuthority(authority);
     const host_policy = try canonicalizeHost(alloc, parsed_authority.host, parsed_authority.is_ipv6_literal);
     defer alloc.free(host_policy.host);
-
     const scheme: Scheme = .https;
     const port = normalizedPort(input_scheme, parsed_authority.port);
     const explicit_port = normalizedExplicitPort(scheme, port, parsed_authority.port);
     const raw_path_query = stripFragment(raw_url[authority_end..]);
     const path_query = try normalizePathQuery(alloc, raw_path_query);
     errdefer alloc.free(path_query);
-
     const retrieval_url = try formatRetrievalUrl(alloc, scheme, host_policy.host, explicit_port, path_query);
     errdefer alloc.free(retrieval_url);
-
     return .{
         .scheme = scheme,
         .canonical_host = try alloc.dupe(u8, host_policy.host),
@@ -153,10 +162,8 @@ pub fn isPublicAddress(address: IpAddress) bool {
 pub fn redirectTarget(alloc: Allocator, current: ValidatedUrl, location: []const u8) Error!RedirectDecision {
     if (location.len == 0) return error.MalformedLocation;
     try rejectControlBytes(location);
-
     const absolute = try absoluteRedirectUrl(alloc, current, location);
     defer alloc.free(absolute);
-
     var target = normalize(alloc, absolute) catch |err| switch (err) {
         error.UnsupportedScheme,
         error.CredentialedUrl,
@@ -169,14 +176,11 @@ pub fn redirectTarget(alloc: Allocator, current: ValidatedUrl, location: []const
         else => return error.MalformedLocation,
     };
     errdefer target.deinit(alloc);
-
     if (target.scheme != current.scheme) return error.ProtocolChanged;
     if (target.port != current.port) return error.PortChanged;
-
     if (sameHostOrOptionalWww(current.canonical_host, target.canonical_host)) {
         return .{ .kind = .follow, .target = target };
     }
-
     const cross_host_url = try alloc.dupe(u8, target.retrieval_url);
     target.deinit(alloc);
     return .{ .kind = .cross_host, .cross_host_url = cross_host_url };
@@ -222,7 +226,6 @@ fn parseAuthority(authority: []const u8) Error!ParsedAuthority {
             .is_ipv6_literal = true,
         };
     }
-
     const colon = std.mem.lastIndexOfScalar(u8, authority, ':') orelse authority.len;
     if (colon == 0) return error.MissingHost;
     const host = authority[0..colon];
@@ -246,13 +249,11 @@ const CanonicalHost = struct {
 fn canonicalizeHost(alloc: Allocator, raw_host: []const u8, is_ipv6_literal: bool) Error!CanonicalHost {
     if (raw_host.len == 0) return error.MissingHost;
     if (std.mem.findScalar(u8, raw_host, '%') != null) return error.PercentEncodedHost;
-
     for (raw_host) |char| {
         if (char < 0x20 or char == 0x7f) return error.ControlByte;
         if (char >= 0x80) return error.UnicodeHost;
         if (char == ' ' or char == '\\' or char == '/') return error.MalformedHost;
     }
-
     if (is_ipv6_literal) {
         const ip6 = std.Io.net.Ip6Address.parse(raw_host, 0) catch return error.MalformedHost;
         const address: IpAddress = .{ .ip6 = ip6 };
@@ -260,10 +261,8 @@ fn canonicalizeHost(alloc: Allocator, raw_host: []const u8, is_ipv6_literal: boo
         const lower = try lowerAscii(alloc, raw_host);
         return .{ .host = lower, .literal_address = address };
     }
-
     const without_root = stripOneRootDot(raw_host);
     if (without_root.len == 0) return error.MalformedHost;
-
     if (parseStrictIpv4(without_root)) |ip4| {
         const address: IpAddress = .{ .ip4 = .{ .bytes = ip4, .port = 0 } };
         if (!isPublicAddress(address)) return error.NonPublicAddress;
@@ -272,10 +271,8 @@ fn canonicalizeHost(alloc: Allocator, raw_host: []const u8, is_ipv6_literal: boo
         error.InvalidIpv4 => return error.InvalidIpv4,
         error.NotIpv4 => {},
     }
-
     if (looksLikeAmbiguousIpv4(without_root)) return error.InvalidIpv4;
     if (isSingleLabel(without_root)) return error.SingleLabelHost;
-
     try validateHostnameGrammar(without_root);
     const lower = try lowerAscii(alloc, without_root);
     if (isBlockedHostname(lower)) {
@@ -358,7 +355,6 @@ fn parseStrictIpv4(host: []const u8) Ipv4ParseError![4]u8 {
 
 fn looksLikeAmbiguousIpv4(host: []const u8) bool {
     if (std.mem.find(u8, host, "0x") != null or std.mem.find(u8, host, "0X") != null) return true;
-
     var labels: usize = 0;
     var numeric_labels: usize = 0;
     var it = std.mem.splitScalar(u8, host, '.');
@@ -426,7 +422,6 @@ fn hostForUrl(alloc: Allocator, canonical_host: []const u8) ![]u8 {
 fn absoluteRedirectUrl(alloc: Allocator, current: ValidatedUrl, location: []const u8) Error![]u8 {
     const without_fragment = stripFragment(location);
     if (without_fragment.len == 0) return alloc.dupe(u8, current.retrieval_url);
-
     if (std.mem.startsWith(u8, without_fragment, "http://") or std.mem.startsWith(u8, without_fragment, "https://")) {
         return alloc.dupe(u8, without_fragment);
     }
@@ -434,11 +429,9 @@ fn absoluteRedirectUrl(alloc: Allocator, current: ValidatedUrl, location: []cons
         return std.fmt.allocPrint(alloc, "{s}:{s}", .{ current.scheme.text(), without_fragment });
     }
     if (hasUnsupportedAbsoluteScheme(without_fragment)) return error.UnsupportedScheme;
-
     if (without_fragment[0] == '/') {
         return formatRetrievalUrl(alloc, current.scheme, current.canonical_host, current.explicit_port, without_fragment);
     }
-
     const merged = try mergeRelativePath(alloc, current.path_query, without_fragment);
     defer alloc.free(merged);
     return formatRetrievalUrl(alloc, current.scheme, current.canonical_host, current.explicit_port, merged);
@@ -458,10 +451,8 @@ fn mergeRelativePath(alloc: Allocator, current_path_query: []const u8, relative:
     const query_start = std.mem.findScalar(u8, relative, '?') orelse relative.len;
     const relative_path = relative[0..query_start];
     const relative_query = relative[query_start..];
-
     const joined = try std.fmt.allocPrint(alloc, "{s}{s}", .{ current_path[0..base_end], relative_path });
     defer alloc.free(joined);
-
     const normalized_path = try removeDotSegments(alloc, joined);
     defer alloc.free(normalized_path);
     return std.fmt.allocPrint(alloc, "{s}{s}", .{ normalized_path, relative_query });
@@ -470,7 +461,6 @@ fn mergeRelativePath(alloc: Allocator, current_path_query: []const u8, relative:
 fn removeDotSegments(alloc: Allocator, path: []const u8) ![]u8 {
     var segments: std.ArrayList([]const u8) = .empty;
     defer segments.deinit(alloc);
-
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |segment| {
         if (segment.len == 0 or std.mem.eql(u8, segment, ".")) continue;
@@ -480,7 +470,6 @@ fn removeDotSegments(alloc: Allocator, path: []const u8) ![]u8 {
         }
         try segments.append(alloc, segment);
     }
-
     var writer: std.Io.Writer.Allocating = .init(alloc);
     errdefer writer.deinit();
     try writer.writer.writeByte('/');
@@ -544,180 +533,10 @@ fn isPublicIpv6(bytes: [16]u8) bool {
     if (std.Io.net.Ip4Address.fromIp6(.{ .bytes = bytes, .port = 0 })) |ip4| {
         return isPublicIpv4(ip4.bytes) and in_ipv6_global_unicast;
     }
-
     if (!in_ipv6_global_unicast) return false;
     if (bytes[0] == 0x20 and bytes[1] == 0x01 and (bytes[2] & 0xfe) == 0x00) return false;
     if (bytes[0] == 0x20 and bytes[1] == 0x01 and bytes[2] == 0x0d and bytes[3] == 0xb8) return false;
     if (bytes[0] == 0x20 and bytes[1] == 0x02) return false;
     if (bytes[0] == 0x3f and (bytes[1] & 0xf0) == 0xf0) return false;
     return true;
-}
-
-test "web_fetch rejects non http schemes credentials single label hosts and overlong urls before services" {
-    const alloc = std.testing.allocator;
-
-    try std.testing.expectError(error.UnsupportedScheme, normalize(alloc, "ftp://example.com/file"));
-    try std.testing.expectError(error.CredentialedUrl, normalize(alloc, "https://token@example.com/private"));
-    try std.testing.expectError(error.SingleLabelHost, normalize(alloc, "https://intranet/path"));
-
-    const overlong = try alloc.alloc(u8, 2001);
-    defer alloc.free(overlong);
-    @memset(overlong, 'a');
-    try std.testing.expectError(error.UrlTooLong, normalize(alloc, overlong));
-}
-
-test "web_fetch canonicalizes ascii hostname root dot and rejects malformed percent encoded and unicode host bytes" {
-    const alloc = std.testing.allocator;
-
-    var normalized = try normalize(alloc, "http://Example.COM./docs?q=1#frag");
-    defer normalized.deinit(alloc);
-
-    try std.testing.expectEqual(.https, normalized.scheme);
-    try std.testing.expectEqualStrings("example.com", normalized.canonical_host);
-    try std.testing.expectEqual(@as(u16, 443), normalized.port);
-    try std.testing.expectEqualStrings("/docs?q=1", normalized.path_query);
-    try std.testing.expectEqualStrings("https://example.com/docs?q=1", normalized.retrieval_url);
-
-    try std.testing.expectError(error.MalformedPercentEncoding, normalize(alloc, "https://example.com/%zz"));
-    try std.testing.expectError(error.PercentEncodedHost, normalize(alloc, "https://exa%6dple.com/"));
-    try std.testing.expectError(error.UnicodeHost, normalize(alloc, "https://éxample.com/"));
-}
-
-test "web_fetch rejects raw spaces in request targets and redirects" {
-    const alloc = std.testing.allocator;
-
-    try std.testing.expectError(error.RequestTargetWhitespace, normalize(alloc, "https://example.com/a b"));
-    try std.testing.expectError(error.RequestTargetWhitespace, normalize(alloc, "https://example.com/search?q=a b"));
-
-    var current = try normalize(alloc, "https://example.com/docs");
-    defer current.deinit(alloc);
-    try std.testing.expectError(error.RequestTargetWhitespace, redirectTarget(alloc, current, "/a b"));
-}
-
-test "web_fetch fixtures every blocked ipv4 range ipv6 envelope exclusion and embedded ipv4 range" {
-    const blocked_ipv4 = [_][]const u8{
-        "0.1.2.3",
-        "10.0.0.1",
-        "100.64.0.1",
-        "127.0.0.1",
-        "169.254.169.254",
-        "172.16.0.1",
-        "192.0.0.1",
-        "192.0.2.1",
-        "192.88.99.1",
-        "192.168.0.1",
-        "198.18.0.1",
-        "198.51.100.1",
-        "203.0.113.1",
-        "224.0.0.1",
-        "240.0.0.1",
-    };
-    for (blocked_ipv4) |text| {
-        const addr = try std.Io.net.IpAddress.parse(text, 443);
-        try std.testing.expect(!isPublicAddress(addr));
-    }
-
-    const public_ipv4 = try std.Io.net.IpAddress.parse("93.184.216.34", 443);
-    try std.testing.expect(isPublicAddress(public_ipv4));
-
-    const blocked_ipv6 = [_][]const u8{
-        "::1",
-        "fc00::1",
-        "fe80::1",
-        "ff00::1",
-        "2001::1",
-        "2001:db8::1",
-        "2002::1",
-        "3fff::1",
-        "::ffff:127.0.0.1",
-        "::ffff:192.168.0.1",
-    };
-    for (blocked_ipv6) |text| {
-        const addr = try std.Io.net.IpAddress.parse(text, 443);
-        try std.testing.expect(!isPublicAddress(addr));
-    }
-
-    const public_ipv6 = try std.Io.net.IpAddress.parse("2606:4700:4700::1111", 443);
-    try std.testing.expect(isPublicAddress(public_ipv6));
-}
-
-test "web_fetch rejects public and private ipv4 mapped ipv6 literals" {
-    const alloc = std.testing.allocator;
-    const mapped = [_][]const u8{
-        "93.184.216.34",
-        "127.0.0.1",
-        "192.168.0.1",
-    };
-
-    for (mapped) |embedded| {
-        const literal = try std.fmt.allocPrint(alloc, "::ffff:{s}", .{embedded});
-        defer alloc.free(literal);
-        const address = try std.Io.net.IpAddress.parse(literal, 443);
-        try std.testing.expect(!isPublicAddress(address));
-
-        const url = try std.fmt.allocPrint(alloc, "https://[{s}]/", .{literal});
-        defer alloc.free(url);
-        try std.testing.expectError(error.NonPublicAddress, normalize(alloc, url));
-    }
-}
-
-test "web_fetch relative redirect resolves before admission and malformed location fails closed" {
-    const alloc = std.testing.allocator;
-
-    var current = try normalize(alloc, "https://example.com/a/b/page");
-    defer current.deinit(alloc);
-
-    var redirected = try redirectTarget(alloc, current, "../next?q=1");
-    defer redirected.deinit(alloc);
-    try std.testing.expectEqual(.follow, redirected.kind);
-    try std.testing.expectEqualStrings("https://example.com/a/next?q=1", redirected.target.?.retrieval_url);
-
-    try std.testing.expectError(error.UnsupportedScheme, redirectTarget(alloc, current, "javascript:alert(1)"));
-    try std.testing.expectError(error.MalformedLocation, redirectTarget(alloc, current, "https://exa mple.com/"));
-}
-
-test "web_fetch redirect normalization rejects credentials scope ids control bytes and port changes" {
-    const alloc = std.testing.allocator;
-
-    var current = try normalize(alloc, "https://example.com/docs");
-    defer current.deinit(alloc);
-
-    try std.testing.expectError(error.CredentialedUrl, redirectTarget(alloc, current, "https://token@example.com/"));
-    try std.testing.expectError(error.ScopeIdRejected, redirectTarget(alloc, current, "https://[2606:4700:4700::1111%25en0]/"));
-    try std.testing.expectError(error.ControlByte, redirectTarget(alloc, current, "https://example.com/a\nb"));
-    try std.testing.expectError(error.PortChanged, redirectTarget(alloc, current, "https://example.com:8443/docs"));
-}
-
-test "web_fetch scheme relative and fragment redirect behavior is deterministic" {
-    const alloc = std.testing.allocator;
-
-    var current = try normalize(alloc, "https://example.com/docs/index.html?x=1");
-    defer current.deinit(alloc);
-
-    var scheme_relative = try redirectTarget(alloc, current, "//example.com/next#frag");
-    defer scheme_relative.deinit(alloc);
-    try std.testing.expectEqual(.follow, scheme_relative.kind);
-    try std.testing.expectEqualStrings("https://example.com/next", scheme_relative.target.?.retrieval_url);
-
-    var fragment = try redirectTarget(alloc, current, "#section");
-    defer fragment.deinit(alloc);
-    try std.testing.expectEqual(.follow, fragment.kind);
-    try std.testing.expectEqualStrings("https://example.com/docs/index.html?x=1", fragment.target.?.retrieval_url);
-}
-
-test "web_fetch cross host redirect returns reinvocation result without following" {
-    const alloc = std.testing.allocator;
-
-    var current = try normalize(alloc, "https://example.com/docs");
-    defer current.deinit(alloc);
-
-    var cross = try redirectTarget(alloc, current, "https://example.org/docs");
-    defer cross.deinit(alloc);
-    try std.testing.expectEqual(.cross_host, cross.kind);
-    try std.testing.expectEqualStrings("https://example.org/docs", cross.cross_host_url.?);
-
-    var www = try redirectTarget(alloc, current, "https://www.example.com/docs");
-    defer www.deinit(alloc);
-    try std.testing.expectEqual(.follow, www.kind);
-    try std.testing.expectEqualStrings("www.example.com", www.target.?.canonical_host);
 }

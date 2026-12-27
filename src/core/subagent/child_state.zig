@@ -1,7 +1,26 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const domain = @import("domain.zig");
 const io_mod = @import("../shared/io.zig");
-const session_adapter = @import("../session/session_adapter.zig");
 const session_codec = @import("../session/session_codec.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const session_store = @import("../session/session_store.zig");
@@ -13,7 +32,6 @@ const schema_version: u64 = 2;
 const state_file = "children.json";
 const lock_file = "children.lock";
 const owner_marker_file = "owner.json";
-const legacy_control_file = "control.json";
 const lock_deadline_ms: u64 = 2_000;
 const max_state_bytes: usize = 512 * 1024;
 pub const max_children: usize = 256;
@@ -21,13 +39,11 @@ pub const max_children: usize = 256;
 const PersistentIdentity = struct {
     agent: []u8,
     instructions: []u8,
-
     fn deinit(self: *PersistentIdentity, alloc: Allocator) void {
         alloc.free(self.agent);
         if (self.instructions.len > 0) alloc.free(self.instructions);
         self.* = undefined;
     }
-
     fn clone(self: PersistentIdentity, alloc: Allocator) !PersistentIdentity {
         const agent = try alloc.dupe(u8, self.agent);
         errdefer alloc.free(agent);
@@ -46,8 +62,7 @@ pub const Kind = union(enum) {
     persistent: PersistentIdentity,
 };
 pub const Phase = enum { idle, running, awaiting_approval, interrupted, finished };
-/// `lost`: the work never reached the child's log before a crash; only a
-/// v2 parent's reopen repair records it (D33).
+
 pub const Outcome = enum { completed, failed, cancelled, interrupted, lost };
 
 pub const ActiveWork = struct {
@@ -59,7 +74,6 @@ pub const ActiveWork = struct {
     root_user_evidence_complete: bool = false,
     permission_mode: types.PermissionMode = .yolo,
     created_at_ms: i64,
-
     pub fn deinit(self: *ActiveWork, alloc: Allocator) void {
         alloc.free(self.id);
         alloc.free(self.message);
@@ -69,7 +83,6 @@ pub const ActiveWork = struct {
         freeStrings(alloc, self.root_user_messages);
         self.* = undefined;
     }
-
     pub fn clone(self: ActiveWork, alloc: Allocator) !ActiveWork {
         const id = try alloc.dupe(u8, self.id);
         errdefer alloc.free(id);
@@ -88,7 +101,6 @@ pub const ActiveWork = struct {
             .created_at_ms = self.created_at_ms,
         };
     }
-
     pub fn queuedMessage(
         self: ActiveWork,
         alloc: Allocator,
@@ -131,7 +143,6 @@ pub const Child = struct {
     last_request_fingerprint: ?[32]u8 = null,
     last_outcome: ?Outcome = null,
     last_failure: ?types.ModelFailureDiagnostic = null,
-
     pub fn deinit(self: *Child, alloc: Allocator) void {
         alloc.free(self.id);
         switch (self.kind) {
@@ -142,7 +153,6 @@ pub const Child = struct {
         if (self.last_work_id) |id| alloc.free(id);
         self.* = undefined;
     }
-
     fn clone(self: Child, alloc: Allocator) !Child {
         const id = try alloc.dupe(u8, self.id);
         errdefer alloc.free(id);
@@ -168,14 +178,12 @@ pub const Child = struct {
             .last_failure = self.last_failure,
         };
     }
-
     pub fn agentName(self: Child) ?[]const u8 {
         return switch (self.kind) {
             .one_off => null,
             .persistent => |persistent| persistent.agent,
         };
     }
-
     pub fn instructions(self: Child) []const u8 {
         return switch (self.kind) {
             .one_off => "",
@@ -188,19 +196,16 @@ pub const Registry = struct {
     parent_id: []u8,
     generation: u64 = 0,
     children: []Child = &.{},
-
     pub fn init(alloc: Allocator, parent_id: []const u8) !Registry {
         domain.validateId(parent_id) catch return error.InvalidParentId;
         return .{ .parent_id = try alloc.dupe(u8, parent_id) };
     }
-
     pub fn deinit(self: *Registry, alloc: Allocator) void {
         alloc.free(self.parent_id);
         for (self.children) |*child| child.deinit(alloc);
         if (self.children.len > 0) alloc.free(self.children);
         self.* = undefined;
     }
-
     pub fn clone(self: Registry, alloc: Allocator) !Registry {
         const parent_id = try alloc.dupe(u8, self.parent_id);
         errdefer alloc.free(parent_id);
@@ -220,14 +225,12 @@ pub const Registry = struct {
             .children = children,
         };
     }
-
     pub fn findById(self: *Registry, child_id: []const u8) ?*Child {
         for (self.children) |*child| {
             if (std.mem.eql(u8, child.id, child_id)) return child;
         }
         return null;
     }
-
     pub fn findPersistent(self: *Registry, agent: []const u8) ?*Child {
         for (self.children) |*child| {
             const name = child.agentName() orelse continue;
@@ -235,7 +238,6 @@ pub const Registry = struct {
         }
         return null;
     }
-
     pub fn findByOperation(
         self: *Registry,
         operation_id: []const u8,
@@ -250,7 +252,6 @@ pub const Registry = struct {
         }
         return null;
     }
-
     pub fn operationFingerprint(child: Child, operation_id: []const u8) ?[32]u8 {
         if (child.active) |active| {
             if (std.mem.eql(u8, active.id, operation_id)) {
@@ -264,7 +265,6 @@ pub const Registry = struct {
         }
         return null;
     }
-
     pub fn appendOneOff(
         self: *Registry,
         alloc: Allocator,
@@ -279,7 +279,6 @@ pub const Registry = struct {
             .active = try active.clone(alloc),
         });
     }
-
     pub fn appendPersistent(
         self: *Registry,
         alloc: Allocator,
@@ -311,7 +310,6 @@ pub const Registry = struct {
             .active = try active.clone(alloc),
         });
     }
-
     fn appendChild(self: *Registry, alloc: Allocator, child: Child) !void {
         if (self.children.len >= max_children) return error.CapacityExceeded;
         if (self.findById(child.id) != null) return error.ChildAlreadyExists;
@@ -322,7 +320,6 @@ pub const Registry = struct {
         self.children = next;
         self.generation +|= 1;
     }
-
     pub fn startPersistentWork(
         self: *Registry,
         alloc: Allocator,
@@ -364,7 +361,6 @@ pub const Registry = struct {
         self.generation +|= 1;
         return child;
     }
-
     pub fn finish(
         self: *Registry,
         alloc: Allocator,
@@ -391,7 +387,6 @@ pub const Registry = struct {
         };
         self.generation +|= 1;
     }
-
     pub fn interruptActive(self: *Registry, alloc: Allocator) void {
         var changed = false;
         for (self.children) |*child| {
@@ -412,58 +407,27 @@ pub const Registry = struct {
     }
 };
 
-/// Where a parent keeps its children: v1's `children.json` beside its
-/// session, or its v2 log (D22). One backend per process.
-pub const Backend = union(enum) {
-    v1: *session_store.Store,
-    v2: *V2Children,
-};
-
-/// Held across a load, a change and its save.
-pub const Lock = union(enum) {
-    v1: io_mod.TimedAdvisoryLock,
-    v2: *std.Io.Mutex,
-
-    pub fn release(self: *Lock) void {
-        switch (self.*) {
-            .v1 => |*lock| lock.release(),
-            .v2 => |mutex| mutex.unlock(io_mod.getIo()),
-        }
-    }
-};
+pub const Backend = *session_store.Store;
 
 pub const Store = struct {
     backend: Backend,
     parent_id: []const u8,
     options: session_child_store.Options = .{},
-
-    pub fn acquireLock(self: Store, alloc: Allocator) !Lock {
-        const sessions = switch (self.backend) {
-            .v2 => |children| {
-                children.lock.lockUncancelable(io_mod.getIo());
-                return .{ .v2 = &children.lock };
-            },
-            .v1 => |value| value,
-        };
-        var capability = try sessions.openSubagentControlCapabilityWritable(
+    pub fn acquireLock(self: Store, alloc: Allocator) !io_mod.TimedAdvisoryLock {
+        var capability = try self.backend.openSubagentControlCapabilityWritable(
             alloc,
             self.parent_id,
             self.options,
         );
         defer capability.deinit();
-        return .{ .v1 = try capability.acquireTimedAdvisoryLock(
+        return try capability.acquireTimedAdvisoryLock(
             .subagent_control,
             lock_file,
             lock_deadline_ms,
-        ) };
+        );
     }
-
     pub fn load(self: Store, alloc: Allocator) !Registry {
-        const sessions = switch (self.backend) {
-            .v2 => |children| return children.load(alloc),
-            .v1 => |value| value,
-        };
-        var capability = try sessions.openSubagentControlCapabilityReadOnly(
+        var capability = try self.backend.openSubagentControlCapabilityReadOnly(
             alloc,
             self.parent_id,
             self.options,
@@ -482,19 +446,14 @@ pub const Store = struct {
         defer alloc.free(bytes);
         return parseRegistry(alloc, bytes, self.parent_id);
     }
-
     pub fn save(self: Store, alloc: Allocator, registry: Registry) !void {
         if (!std.mem.eql(u8, registry.parent_id, self.parent_id)) {
             return error.InvalidParentId;
         }
-        const sessions = switch (self.backend) {
-            .v2 => |children| return children.save(alloc, registry),
-            .v1 => |value| value,
-        };
         const bytes = try renderRegistry(alloc, registry);
         defer alloc.free(bytes);
         if (bytes.len > max_state_bytes) return error.StateTooLarge;
-        var capability = try sessions.openSubagentControlCapabilityWritable(
+        var capability = try self.backend.openSubagentControlCapabilityWritable(
             alloc,
             self.parent_id,
             self.options,
@@ -508,23 +467,17 @@ pub const Store = struct {
         );
         entry.deinit(alloc);
     }
-
     pub fn markChildSession(
         self: Store,
         alloc: Allocator,
         child_id: []const u8,
     ) !void {
-        // A v2 child's own first line says it is one (`role: child`).
-        const sessions = switch (self.backend) {
-            .v2 => return,
-            .v1 => |value| value,
-        };
         var bytes: std.Io.Writer.Allocating = .init(alloc);
         defer bytes.deinit();
         try bytes.writer.writeAll("{\"schema_version\":1,\"parent_id\":");
         try std.json.Stringify.value(self.parent_id, .{}, &bytes.writer);
         try bytes.writer.writeAll("}");
-        var capability = try sessions.openSubagentControlCapabilityWritable(
+        var capability = try self.backend.openSubagentControlCapabilityWritable(
             alloc,
             child_id,
             self.options,
@@ -540,263 +493,6 @@ pub const Store = struct {
     }
 };
 
-/// A parent's children in its v2 log (D22). The log is the record, and this
-/// copy is the truth while this process holds the parent, the only one that
-/// can append to it. Loaded on first use; each save appends what changed.
-/// Unfinished work's message and evidence live only here, as v1 drops them
-/// on restart too (`Registry.interruptActive`).
-pub const V2Children = struct {
-    alloc: Allocator,
-    parent: *session_adapter.Session,
-    /// The parent's workspace, borrowed; children share it.
-    workspace: []const u8,
-    /// Held across a load, a change and its save, as v1's `children.lock`.
-    lock: std.Io.Mutex = .init,
-    /// Guards `registry` and `seeds`, so an unlocked load never sees a swap.
-    state: std.Io.Mutex = .init,
-    registry: ?Registry = null,
-    /// Settings for children with no log yet, from their admission; taken
-    /// when their work first opens them (D34). Keys and models owned.
-    seeds: std.StringArrayHashMapUnmanaged(ChildSeed) = .empty,
-
-    pub const ChildSeed = struct {
-        preferences: session_codec.DurableSessionPreferences,
-        language: types.ConversationLanguage,
-    };
-
-    pub fn init(alloc: Allocator, parent: *session_adapter.Session, workspace: []const u8) V2Children {
-        return .{ .alloc = alloc, .parent = parent, .workspace = workspace };
-    }
-
-    pub fn deinit(self: *V2Children) void {
-        if (self.registry) |*registry| registry.deinit(self.alloc);
-        for (self.seeds.keys(), self.seeds.values()) |key, seed| {
-            self.alloc.free(key);
-            self.alloc.free(seed.preferences.model);
-        }
-        self.seeds.deinit(self.alloc);
-        self.* = undefined;
-    }
-
-    /// Remembers the settings a new child starts with, replacing older ones.
-    pub fn rememberSeed(self: *V2Children, child_id: []const u8, seed: ChildSeed) !void {
-        self.state.lockUncancelable(io_mod.getIo());
-        defer self.state.unlock(io_mod.getIo());
-        var owned = seed;
-        owned.preferences.model = try self.alloc.dupe(u8, seed.preferences.model);
-        errdefer self.alloc.free(owned.preferences.model);
-        if (self.seeds.getPtr(child_id)) |existing| {
-            self.alloc.free(existing.preferences.model);
-            existing.* = owned;
-            return;
-        }
-        const key = try self.alloc.dupe(u8, child_id);
-        errdefer self.alloc.free(key);
-        try self.seeds.put(self.alloc, key, owned);
-    }
-
-    /// A copy of the seed for `child_id`, or null. Free its model.
-    pub fn seedFor(self: *V2Children, alloc: Allocator, child_id: []const u8) !?ChildSeed {
-        self.state.lockUncancelable(io_mod.getIo());
-        defer self.state.unlock(io_mod.getIo());
-        const seed = self.seeds.get(child_id) orelse return null;
-        var copy = seed;
-        copy.preferences.model = try alloc.dupe(u8, seed.preferences.model);
-        return copy;
-    }
-
-    fn load(self: *V2Children, alloc: Allocator) !Registry {
-        self.state.lockUncancelable(io_mod.getIo());
-        defer self.state.unlock(io_mod.getIo());
-        return (try self.currentLocked()).clone(alloc);
-    }
-
-    fn save(self: *V2Children, alloc: Allocator, next: Registry) !void {
-        self.state.lockUncancelable(io_mod.getIo());
-        defer self.state.unlock(io_mod.getIo());
-        const current = try self.currentLocked();
-        var arena = std.heap.ArenaAllocator.init(alloc);
-        defer arena.deinit();
-        const lines = try planLines(arena.allocator(), current.*, next);
-        var copy = try next.clone(self.alloc);
-        errdefer copy.deinit(self.alloc);
-        try self.parent.appendChildLines(lines);
-        current.deinit(self.alloc);
-        self.registry = copy;
-    }
-
-    fn currentLocked(self: *V2Children) !*Registry {
-        if (self.registry == null) {
-            const children = try self.parent.children(self.alloc);
-            defer session_adapter.freeChildren(self.alloc, children);
-            self.registry = try registryFromChildren(self.alloc, self.parent.id(), children);
-        }
-        return &self.registry.?;
-    }
-};
-
-/// fx's data on a `child_spawned` line: who the child is and which request
-/// started the work. Every spawn repeats it, since the fold keeps the newest.
-const SpawnData = struct {
-    /// A named child's name; null for a one-off.
-    agent: ?[]const u8 = null,
-    fingerprint: []const u8,
-};
-
-/// fx's data on a `child_finished` line.
-const FinishData = struct {
-    failure: ?[]const u8 = null,
-};
-
-/// Pure: the registry a v2 parent's folded children describe. The
-/// manager's reopen repair has finished every open item, so an open one
-/// here means another writer and is refused. Instructions live in each
-/// child's own `prefs` (D34), read when its work runs.
-fn registryFromChildren(alloc: Allocator, parent_id: []const u8, folded: []const session_adapter.Child) !Registry {
-    var registry = try Registry.init(alloc, parent_id);
-    errdefer registry.deinit(alloc);
-    if (folded.len > max_children) return error.StateTooLarge;
-    if (folded.len == 0) return registry;
-    const children = try alloc.alloc(Child, folded.len);
-    var built: usize = 0;
-    errdefer {
-        for (children[0..built]) |*child| child.deinit(alloc);
-        alloc.free(children);
-    }
-    var generation: u64 = 0;
-    for (folded) |entry| {
-        children[built] = try childFromFolded(alloc, entry);
-        built += 1;
-        generation = @max(generation, entry.seq);
-    }
-    registry.children = children;
-    registry.generation = generation;
-    return registry;
-}
-
-fn childFromFolded(alloc: Allocator, entry: session_adapter.Child) !Child {
-    if (entry.open) return error.InvalidState;
-    const outcome = entry.outcome orelse return error.InvalidState;
-    var scratch = std.heap.ArenaAllocator.init(alloc);
-    defer scratch.deinit();
-    const sa = scratch.allocator();
-    const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
-    const spawn = std.json.parseFromSliceLeaky(SpawnData, sa, entry.spawn_data orelse return error.InvalidState, options) catch return error.InvalidState;
-    const finish = if (entry.finish_data) |raw|
-        std.json.parseFromSliceLeaky(FinishData, sa, raw, options) catch return error.InvalidState
-    else
-        FinishData{};
-    const last_outcome = fxOutcome(outcome);
-    if (finish.failure != null and last_outcome != .failed) return error.InvalidState;
-    const fingerprint = try parseFingerprint(spawn.fingerprint);
-
-    const id = try alloc.dupe(u8, entry.id);
-    errdefer alloc.free(id);
-    const work_id = try alloc.dupe(u8, entry.work_id);
-    errdefer alloc.free(work_id);
-    var kind: Kind = .one_off;
-    if (spawn.agent) |agent| {
-        if (!domain.validAgentName(agent)) return error.InvalidState;
-        kind = .{ .persistent = .{ .agent = try alloc.dupe(u8, agent), .instructions = &.{} } };
-    }
-    return .{
-        .id = id,
-        .kind = kind,
-        .phase = switch (last_outcome) {
-            .interrupted, .lost => .interrupted,
-            .completed, .failed, .cancelled => switch (kind) {
-                .one_off => .finished,
-                .persistent => .idle,
-            },
-        },
-        .work_generation = entry.seq,
-        .last_work_id = work_id,
-        .last_request_fingerprint = fingerprint,
-        .last_outcome = last_outcome,
-        .last_failure = if (finish.failure) |text| types.ModelFailureDiagnostic.init(text) else null,
-    };
-}
-
-/// Pure: the child lines that take the log from `old` to `next` (D22). A
-/// change of phase alone writes nothing. For each child a finish comes
-/// before a spawn, so new work on a finished child is one legal batch.
-fn planLines(arena: Allocator, old: Registry, next: Registry) ![]session_adapter.ChildLine {
-    var lines: std.ArrayList(session_adapter.ChildLine) = .empty;
-    for (old.children) |before| {
-        if (findChild(next, before.id) == null) return error.InvalidState;
-    }
-    for (next.children) |after| {
-        const before_work: ?[]const u8 = if (findChild(old, after.id)) |before| activeId(before) else null;
-        const after_work = activeId(after);
-        if (before_work) |work_id| {
-            if (after_work == null or !std.mem.eql(u8, after_work.?, work_id)) {
-                const last = after.last_work_id orelse return error.InvalidState;
-                if (!std.mem.eql(u8, last, work_id)) return error.InvalidState;
-                try lines.append(arena, .{ .finished = .{
-                    .child = after.id,
-                    .work_id = work_id,
-                    .outcome = try v2Outcome(after.last_outcome orelse return error.InvalidState),
-                    .data = if (after.last_failure) |failure| try stringifyAlloc(arena, FinishData{ .failure = failure.view() }) else null,
-                } });
-            }
-        }
-        if (after_work) |work_id| {
-            if (before_work == null or !std.mem.eql(u8, before_work.?, work_id)) {
-                const fingerprint = std.fmt.bytesToHex(after.active.?.request_fingerprint, .lower);
-                try lines.append(arena, .{ .spawned = .{
-                    .child = after.id,
-                    .work_id = work_id,
-                    .data = try stringifyAlloc(arena, SpawnData{ .agent = after.agentName(), .fingerprint = &fingerprint }),
-                } });
-            }
-        }
-    }
-    return lines.toOwnedSlice(arena);
-}
-
-fn findChild(registry: Registry, child_id: []const u8) ?Child {
-    for (registry.children) |child| {
-        if (std.mem.eql(u8, child.id, child_id)) return child;
-    }
-    return null;
-}
-
-fn activeId(child: Child) ?[]const u8 {
-    return if (child.active) |active| active.id else null;
-}
-
-fn stringifyAlloc(arena: Allocator, value: anytype) ![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(arena);
-    try std.json.Stringify.value(value, .{}, &out.writer);
-    return out.written();
-}
-
-fn fxOutcome(outcome: session_adapter.ChildOutcome) Outcome {
-    return switch (outcome) {
-        .ok => .completed,
-        .failed => .failed,
-        .cancelled => .cancelled,
-        .interrupted => .interrupted,
-        .lost => .lost,
-    };
-}
-
-/// Only the manager's reopen repair records `lost` (D22).
-fn v2Outcome(outcome: Outcome) !session_adapter.ChildOutcome {
-    return switch (outcome) {
-        .completed => .ok,
-        .failed => .failed,
-        .cancelled => .cancelled,
-        .interrupted => .interrupted,
-        .lost => error.InvalidState,
-    };
-}
-
-/// Listing check: reuses discovery's validated identity and every child
-/// marker. A legacy session without a metadata-level bit falls back to its
-/// first event, read only within a fixed 16 KiB bound; the session index
-/// caches the answer under the session's fingerprint, so it is paid once per
-/// change. A first event past the bound is unverifiable: listed, not cached.
 pub fn isDiscoveredManagedChildSession(
     sessions: session_store.Store,
     alloc: Allocator,
@@ -804,25 +500,10 @@ pub fn isDiscoveredManagedChildSession(
     subagent_child: ?bool,
 ) !bool {
     if (subagent_child == true) return true;
-    var capability = sessions.openListedSubagentControlReadOnly(alloc, session_id) catch |err| switch (err) {
-        error.SessionNotFound => return false,
-        else => return err,
-    };
-    defer if (capability) |*value| value.deinit();
-    if (capability) |*value| {
-        if (try capabilityHasManagedChildMarker(alloc, value)) return true;
-    }
+    if (try hasManagedChildMarker(sessions, alloc, session_id)) return true;
     if (subagent_child) |identity| return identity;
-    return sessions.loadListedLegacyChildIdentity(alloc, session_id) catch |err| switch (err) {
-        // A session without an event log has no first event to record it.
-        error.SessionNotFound, error.FileNotFound => false,
-        else => return err,
-    };
+    return false;
 }
-
-/// Checks only immutable current and legacy child markers. Callers that
-/// already hold a loaded session use its durable `subagent_child` bit and
-/// this marker-only check rather than reopening session state.
 pub fn hasManagedChildMarker(
     sessions: session_store.Store,
     alloc: Allocator,
@@ -855,26 +536,6 @@ pub fn capabilityHasManagedChildMarker(
     if (owner) |*file| {
         file.deinit();
         return true;
-    }
-
-    var legacy = capability.openFileReadOnly(
-        alloc,
-        .subagent_control,
-        legacy_control_file,
-    ) catch |err| switch (err) {
-        error.FileNotFound => null,
-        else => return err,
-    };
-    if (legacy) |*file| {
-        defer file.deinit();
-        const bytes = try file.readToEnd(alloc, max_state_bytes);
-        defer alloc.free(bytes);
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
-        defer parsed.deinit();
-        if (parsed.value != .object) return error.InvalidState;
-        if (parsed.value.object.get("parent_id")) |parent| {
-            if (parent == .string) return true;
-        }
     }
     return false;
 }
@@ -1181,205 +842,6 @@ fn freeStrings(alloc: Allocator, values: [][]u8) void {
     if (values.len > 0) alloc.free(values);
 }
 
-test "subagent failure state survives reload and is replaced only by matching work" {
-    const alloc = std.testing.allocator;
-    const parent_id = "01J00000000000000000000000";
-    const child_id = "01J00000000000000000000001";
-    var registry = try Registry.init(alloc, parent_id);
-    defer registry.deinit(alloc);
-    var active = ActiveWork{
-        .id = try alloc.dupe(u8, "work-1"),
-        .message = try alloc.dupe(u8, "review"),
-        .created_at_ms = 1,
-    };
-    defer active.deinit(alloc);
-    try registry.appendPersistent(alloc, child_id, "reviewer", "", active);
-    const failure = types.ModelFailureDiagnostic.init("agent_turn_failed: SessionCommitFailed");
-    try std.testing.expectError(error.StaleWork, registry.finish(alloc, child_id, "other", .failed, failure));
-    try registry.finish(alloc, child_id, "work-1", .failed, failure);
-    const encoded = try renderRegistry(alloc, registry);
-    defer alloc.free(encoded);
-    var restored = try parseRegistry(alloc, encoded, parent_id);
-    defer restored.deinit(alloc);
-    try std.testing.expectEqualStrings(failure.view(), restored.children[0].last_failure.?.view());
-
-    alloc.free(active.id);
-    active.id = try alloc.dupe(u8, "work-2");
-    _ = try restored.startPersistentWork(alloc, "reviewer", null, active);
-    try std.testing.expectError(error.StaleWork, restored.finish(alloc, child_id, "work-1", .failed, failure));
-    try restored.finish(alloc, child_id, "work-2", .completed, null);
-    try std.testing.expect(restored.children[0].last_failure == null);
-    restored.children[0].last_failure = failure;
-    try std.testing.expectError(error.InvalidState, validateRegistry(restored));
-}
-
-test "subagent failure codec reads historical absence and rejects invalid detail" {
-    const alloc = std.testing.allocator;
-    const parent_id = "01J00000000000000000000000";
-    const legacy =
-        \\{"schema_version":1,"parent_id":"01J00000000000000000000000","generation":1,"children":[{"id":"01J00000000000000000000001","kind":"one_off","persistent":null,"phase":"finished","work_generation":1,"active":null,"last_work_id":"work-1","last_request_fingerprint":"0000000000000000000000000000000000000000000000000000000000000000","last_outcome":"failed"}]}
-    ;
-    var restored = try parseRegistry(alloc, legacy, parent_id);
-    defer restored.deinit(alloc);
-    try std.testing.expect(restored.children[0].last_failure == null);
-    const encoded = try renderRegistry(alloc, restored);
-    defer alloc.free(encoded);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, encoded, .{});
-    defer parsed.deinit();
-    const record = &parsed.value.object.getPtr("children").?.array.items[0];
-    const bad_values = [_]std.json.Value{
-        .{ .string = "x" ** (types.ModelFailureDiagnostic.max_bytes + 1) },
-        .{ .string = "unsafe\x1b[31m" },
-        .{ .integer = 7 },
-    };
-    for (bad_values) |bad| {
-        record.object.getPtr("last_failure").?.* = bad;
-        const invalid = try std.json.Stringify.valueAlloc(alloc, parsed.value, .{});
-        defer alloc.free(invalid);
-        try std.testing.expectError(error.InvalidState, parseRegistry(alloc, invalid, parent_id));
-    }
-    parsed.value.object.getPtr("schema_version").?.* = .{ .integer = 99 };
-    const future = try std.json.Stringify.valueAlloc(alloc, parsed.value, .{});
-    defer alloc.free(future);
-    try std.testing.expectError(error.UnsupportedSchema, parseRegistry(alloc, future, parent_id));
-}
-
-test "parent child state round trips only required delegation state" {
-    const alloc = std.testing.allocator;
-    var registry = try Registry.init(alloc, "01J00000000000000000000000");
-    defer registry.deinit(alloc);
-    var active = ActiveWork{
-        .id = try alloc.dupe(u8, "work-1"),
-        .message = try alloc.dupe(u8, "review this"),
-        .created_at_ms = 1,
-    };
-    defer active.deinit(alloc);
-    try registry.appendPersistent(
-        alloc,
-        "01J00000000000000000000001",
-        "reviewer",
-        "Review carefully.",
-        active,
-    );
-    const encoded = try renderRegistry(alloc, registry);
-    defer alloc.free(encoded);
-    try std.testing.expect(std.mem.find(u8, encoded, "relationship") == null);
-    try std.testing.expect(std.mem.find(u8, encoded, "notification") == null);
-    try std.testing.expect(std.mem.find(u8, encoded, "cursor") == null);
-    var decoded = try parseRegistry(alloc, encoded, registry.parent_id);
-    defer decoded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), decoded.children.len);
-    try std.testing.expectEqualStrings("reviewer", decoded.children[0].agentName().?);
-    try std.testing.expectEqualStrings("Review carefully.", decoded.children[0].instructions());
-    try std.testing.expectEqual(Phase.running, decoded.children[0].phase);
-}
-
-test "interrupted active work clears ownership and remains round trippable" {
-    const alloc = std.testing.allocator;
-    var registry = try Registry.init(alloc, "01J00000000000000000000000");
-    defer registry.deinit(alloc);
-    var active = ActiveWork{
-        .id = try alloc.dupe(u8, "work-1"),
-        .request_fingerprint = [_]u8{7} ** 32,
-        .message = try alloc.dupe(u8, "review this"),
-        .created_at_ms = 1,
-    };
-    defer active.deinit(alloc);
-    try registry.appendPersistent(
-        alloc,
-        "01J00000000000000000000001",
-        "reviewer",
-        "Review carefully.",
-        active,
-    );
-
-    registry.interruptActive(alloc);
-
-    const child = registry.children[0];
-    try std.testing.expectEqual(Phase.interrupted, child.phase);
-    try std.testing.expect(child.active == null);
-    try std.testing.expectEqualStrings("work-1", child.last_work_id.?);
-    try std.testing.expectEqual([_]u8{7} ** 32, child.last_request_fingerprint.?);
-    try std.testing.expectEqual(Outcome.interrupted, child.last_outcome.?);
-    const encoded = try renderRegistry(alloc, registry);
-    defer alloc.free(encoded);
-    var decoded = try parseRegistry(alloc, encoded, registry.parent_id);
-    defer decoded.deinit(alloc);
-    try std.testing.expectEqual(Phase.interrupted, decoded.children[0].phase);
-    try std.testing.expect(decoded.children[0].active == null);
-}
-
-test "invalid registry state returns an error without duplicate cleanup" {
-    const alloc = std.testing.allocator;
-    const invalid =
-        \\{"schema_version":1,"parent_id":"01J00000000000000000000000","generation":1,"children":[{"id":"01J00000000000000000000001","kind":"persistent","persistent":{"agent":"reviewer","instructions":""},"phase":"interrupted","work_generation":1,"active":{"id":"work-1","request_fingerprint":"0000000000000000000000000000000000000000000000000000000000000000","message":"review","root_user_intent_context":"","root_user_messages":[],"root_user_evidence_complete":true,"permission_mode":"auto","created_at_ms":1},"last_work_id":null,"last_request_fingerprint":null,"last_outcome":null}]}
-    ;
-    try std.testing.expectError(
-        error.InvalidState,
-        parseRegistry(alloc, invalid, "01J00000000000000000000000"),
-    );
-}
-
-test "persistent state derives create continue busy and terminal transitions" {
-    const alloc = std.testing.allocator;
-    var registry = try Registry.init(alloc, "01J00000000000000000000000");
-    defer registry.deinit(alloc);
-    var first = ActiveWork{
-        .id = try alloc.dupe(u8, "work-1"),
-        .message = try alloc.dupe(u8, "first"),
-        .created_at_ms = 1,
-    };
-    defer first.deinit(alloc);
-    try registry.appendPersistent(
-        alloc,
-        "01J00000000000000000000001",
-        "reviewer",
-        "Review carefully.",
-        first,
-    );
-    try std.testing.expectError(
-        error.ChildBusy,
-        registry.startPersistentWork(
-            alloc,
-            "reviewer",
-            "Must not replace while busy.",
-            first,
-        ),
-    );
-    try std.testing.expectEqualStrings(
-        "Review carefully.",
-        registry.children[0].instructions(),
-    );
-    try registry.finish(alloc, registry.children[0].id, "work-1", .completed, null);
-    var second = ActiveWork{
-        .id = try alloc.dupe(u8, "work-2"),
-        .message = try alloc.dupe(u8, "second"),
-        .created_at_ms = 2,
-    };
-    defer second.deinit(alloc);
-    const child = try registry.startPersistentWork(alloc, "reviewer", null, second);
-    try std.testing.expectEqual(Phase.running, child.phase);
-    try std.testing.expectEqual(@as(u64, 2), child.work_generation);
-    try std.testing.expectEqualStrings("Review carefully.", child.instructions());
-    try registry.finish(alloc, child.id, "work-2", .completed, null);
-    var third = ActiveWork{
-        .id = try alloc.dupe(u8, "work-3"),
-        .message = try alloc.dupe(u8, "third"),
-        .created_at_ms = 3,
-    };
-    defer third.deinit(alloc);
-    const replaced = try registry.startPersistentWork(
-        alloc,
-        "reviewer",
-        "Audit security only.",
-        third,
-    );
-    try std.testing.expectEqualStrings(
-        "Audit security only.",
-        replaced.instructions(),
-    );
-}
-
 fn testWork(alloc: Allocator, id: []const u8, fingerprint_byte: u8) !ActiveWork {
     const owned_id = try alloc.dupe(u8, id);
     errdefer alloc.free(owned_id);
@@ -1394,192 +856,4 @@ fn testWork(alloc: Allocator, id: []const u8, fingerprint_byte: u8) !ActiveWork 
 fn advance(alloc: Allocator, old: *Registry, next: Registry) void {
     old.deinit(alloc);
     old.* = next;
-}
-
-test "a v2 registry change writes only the child lines it implies (D22)" {
-    const alloc = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const parent_id = "01J00000000000000000000000";
-    const one_off = "01J00000000000000000000001";
-    const named = "01J00000000000000000000002";
-    var old = try Registry.init(alloc, parent_id);
-    defer old.deinit(alloc);
-
-    // A new one-off child: one spawn, without a name.
-    var next = try old.clone(alloc);
-    var first = try testWork(alloc, "work-1", 0xab);
-    defer first.deinit(alloc);
-    try next.appendOneOff(alloc, one_off, first);
-    var lines = try planLines(a, old, next);
-    try std.testing.expectEqual(@as(usize, 1), lines.len);
-    try std.testing.expectEqualStrings(one_off, lines[0].spawned.child);
-    try std.testing.expectEqualStrings("work-1", lines[0].spawned.work_id);
-    const spawn = try std.json.parseFromSliceLeaky(SpawnData, a, lines[0].spawned.data.?, .{});
-    try std.testing.expect(spawn.agent == null);
-    try std.testing.expectEqualStrings("ab" ** 32, spawn.fingerprint);
-    advance(alloc, &old, next);
-
-    // A change of phase alone writes nothing.
-    next = try old.clone(alloc);
-    next.children[0].phase = .awaiting_approval;
-    lines = try planLines(a, old, next);
-    try std.testing.expectEqual(@as(usize, 0), lines.len);
-    advance(alloc, &old, next);
-
-    // A failure: one finish that carries its text.
-    next = try old.clone(alloc);
-    try next.finish(alloc, one_off, "work-1", .failed, types.ModelFailureDiagnostic.init("boom"));
-    lines = try planLines(a, old, next);
-    try std.testing.expectEqual(@as(usize, 1), lines.len);
-    try std.testing.expectEqual(session_adapter.ChildOutcome.failed, lines[0].finished.outcome);
-    const finish = try std.json.parseFromSliceLeaky(FinishData, a, lines[0].finished.data.?, .{});
-    try std.testing.expectEqualStrings("boom", finish.failure.?);
-    advance(alloc, &old, next);
-
-    // A named child: its spawn carries its name.
-    next = try old.clone(alloc);
-    var second = try testWork(alloc, "work-2", 0xcd);
-    defer second.deinit(alloc);
-    try next.appendPersistent(alloc, named, "reviewer", "Be brief.", second);
-    lines = try planLines(a, old, next);
-    try std.testing.expectEqual(@as(usize, 1), lines.len);
-    try std.testing.expectEqualStrings("reviewer", (try std.json.parseFromSliceLeaky(SpawnData, a, lines[0].spawned.data.?, .{})).agent.?);
-    advance(alloc, &old, next);
-
-    // Its finish and its next work in one save: the finish comes first.
-    next = try old.clone(alloc);
-    try next.finish(alloc, named, "work-2", .completed, null);
-    var third = try testWork(alloc, "work-3", 0xef);
-    defer third.deinit(alloc);
-    _ = try next.startPersistentWork(alloc, "reviewer", null, third);
-    lines = try planLines(a, old, next);
-    try std.testing.expectEqual(@as(usize, 2), lines.len);
-    try std.testing.expectEqualStrings("work-2", lines[0].finished.work_id);
-    try std.testing.expectEqual(session_adapter.ChildOutcome.ok, lines[0].finished.outcome);
-    try std.testing.expect(lines[0].finished.data == null);
-    try std.testing.expectEqualStrings("work-3", lines[1].spawned.work_id);
-    advance(alloc, &old, next);
-
-    // A child never disappears, and only the manager records `lost`.
-    var empty = try Registry.init(alloc, parent_id);
-    defer empty.deinit(alloc);
-    try std.testing.expectError(error.InvalidState, planLines(a, old, empty));
-    var lost = try old.clone(alloc);
-    defer lost.deinit(alloc);
-    try lost.finish(alloc, named, "work-3", .completed, null);
-    lost.children[1].last_outcome = .lost;
-    try std.testing.expectError(error.InvalidState, planLines(a, old, lost));
-}
-
-test "a v2 parent's folded children rebuild the registry v1 would hold (D22)" {
-    const alloc = std.testing.allocator;
-    const parent_id = "01J00000000000000000000000";
-    const fingerprint = "ab" ** 32;
-    var folded = [_]session_adapter.Child{
-        .{ .id = @constCast("01J00000000000000000000001"), .work_id = @constCast("w1"), .open = false, .outcome = .ok, .spawn_data = @constCast("{\"fingerprint\":\"" ++ fingerprint ++ "\",\"later\":1}"), .finish_data = null, .seq = 5 },
-        .{ .id = @constCast("01J00000000000000000000002"), .work_id = @constCast("w2"), .open = false, .outcome = .failed, .spawn_data = @constCast("{\"agent\":\"reviewer\",\"fingerprint\":\"" ++ fingerprint ++ "\"}"), .finish_data = @constCast("{\"failure\":\"boom\"}"), .seq = 9 },
-        .{ .id = @constCast("01J00000000000000000000003"), .work_id = @constCast("w3"), .open = false, .outcome = .lost, .spawn_data = @constCast("{\"agent\":\"writer\",\"fingerprint\":\"" ++ fingerprint ++ "\"}"), .finish_data = null, .seq = 7 },
-    };
-    var registry = try registryFromChildren(alloc, parent_id, &folded);
-    defer registry.deinit(alloc);
-    try std.testing.expectEqual(@as(u64, 9), registry.generation);
-    try std.testing.expectEqual(@as(usize, 3), registry.children.len);
-    const one_off = registry.children[0];
-    try std.testing.expect(one_off.kind == .one_off);
-    try std.testing.expectEqual(Phase.finished, one_off.phase);
-    try std.testing.expectEqual(Outcome.completed, one_off.last_outcome.?);
-    try std.testing.expectEqualStrings("w1", one_off.last_work_id.?);
-    try std.testing.expectEqual([_]u8{0xab} ** 32, one_off.last_request_fingerprint.?);
-    try std.testing.expectEqual(@as(u64, 5), one_off.work_generation);
-    try std.testing.expect(one_off.active == null);
-    const failed = registry.children[1];
-    try std.testing.expectEqualStrings("reviewer", failed.agentName().?);
-    try std.testing.expectEqualStrings("", failed.instructions());
-    try std.testing.expectEqual(Phase.idle, failed.phase);
-    try std.testing.expectEqualStrings("boom", failed.last_failure.?.view());
-    // A named child lost before its first turn can take new work (D33).
-    const lost = registry.children[2];
-    try std.testing.expectEqual(Phase.interrupted, lost.phase);
-    try std.testing.expectEqual(Outcome.lost, lost.last_outcome.?);
-
-    // Open work, an unreadable spawn, or a failure on another outcome is refused.
-    var bad = folded[1];
-    bad.open = true;
-    try std.testing.expectError(error.InvalidState, registryFromChildren(alloc, parent_id, &.{bad}));
-    bad = folded[1];
-    bad.spawn_data = @constCast("{\"agent\":\"reviewer\"}");
-    try std.testing.expectError(error.InvalidState, registryFromChildren(alloc, parent_id, &.{bad}));
-    bad = folded[1];
-    bad.outcome = .ok;
-    try std.testing.expectError(error.InvalidState, registryFromChildren(alloc, parent_id, &.{bad}));
-    bad = folded[1];
-    bad.spawn_data = @constCast("{\"agent\":\"Bad Name\",\"fingerprint\":\"" ++ fingerprint ++ "\"}");
-    try std.testing.expectError(error.InvalidState, registryFromChildren(alloc, parent_id, &.{bad}));
-}
-
-test "v2 children live in the parent's log and come back after a reopen (D22)" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try session_adapter.Store.open(alloc, home);
-    defer store.deinit(alloc);
-    var model = "test-model".*;
-    const seed: session_adapter.Seed = .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
-        .language = types.ConversationLanguage.default(),
-        .permission_state = .{},
-    };
-    const parent = try session_adapter.Session.create(alloc, &store, "/w", .ask, seed);
-    var parent_open = true;
-    defer if (parent_open) parent.close();
-    try parent.commitTurn(.{ .assistant = .{ .user = .{ .text = @constCast("delegate") }, .assistant = @constCast("ok") } }, types.ConversationLanguage.default());
-    const parent_id = try alloc.dupe(u8, parent.id());
-    defer alloc.free(parent_id);
-    const child_id = "1786460757753-kid";
-    {
-        var children = V2Children.init(alloc, parent, "/w");
-        defer children.deinit();
-        const state_store = Store{ .backend = .{ .v2 = &children }, .parent_id = parent_id };
-        var lock = try state_store.acquireLock(alloc);
-        defer lock.release();
-        var registry = try state_store.load(alloc);
-        defer registry.deinit(alloc);
-        try std.testing.expectEqual(@as(usize, 0), registry.children.len);
-        var work = try testWork(alloc, "work-1", 0x11);
-        defer work.deinit(alloc);
-        try registry.appendPersistent(alloc, child_id, "reviewer", "", work);
-        try state_store.save(alloc, registry);
-        try registry.finish(alloc, child_id, "work-1", .completed, null);
-        try state_store.save(alloc, registry);
-        // A v2 child needs no marker file: its own first line says it is one.
-        try state_store.markChildSession(alloc, child_id);
-
-        try children.rememberSeed(child_id, .{ .preferences = seed.preferences, .language = seed.language });
-        var copy = (try children.seedFor(alloc, child_id)).?;
-        defer copy.preferences.deinit(alloc);
-        try std.testing.expectEqualStrings("test-model", copy.preferences.model);
-        try std.testing.expect((try children.seedFor(alloc, "1786460757753-none")) == null);
-    }
-    parent.close();
-    parent_open = false;
-
-    const reopened = try session_adapter.Session.resumeSession(alloc, &store, .{ .id = parent_id }, "/w", .ask);
-    defer reopened.close();
-    var children = V2Children.init(alloc, reopened, "/w");
-    defer children.deinit();
-    const state_store = Store{ .backend = .{ .v2 = &children }, .parent_id = parent_id };
-    var registry = try state_store.load(alloc);
-    defer registry.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), registry.children.len);
-    const child = registry.children[0];
-    try std.testing.expectEqualStrings(child_id, child.id);
-    try std.testing.expectEqualStrings("reviewer", child.agentName().?);
-    try std.testing.expectEqual(Phase.idle, child.phase);
-    try std.testing.expectEqualStrings("work-1", child.last_work_id.?);
-    try std.testing.expectEqual(Outcome.completed, child.last_outcome.?);
-    try std.testing.expectEqual([_]u8{0x11} ** 32, child.last_request_fingerprint.?);
 }

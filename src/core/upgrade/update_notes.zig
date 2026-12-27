@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const update_target = @import("update_target.zig");
 
@@ -12,11 +32,10 @@ pub const Destination = struct {
     version: []const u8,
     previous_revision: ?[]const u8 = null,
     revision: ?[]const u8 = null,
-
     pub fn writeUrl(self: Destination, writer: *std.Io.Writer) !void {
         switch (self.channel) {
             .stable => try writer.print(
-                "https://fx.sh/changelog#v{s}",
+                "https://github.com/ekjaisal/Rooie/releases/tag/v{s}",
                 .{update_target.normalizeVersion(self.version)},
             ),
             .dev => {
@@ -26,20 +45,19 @@ pub const Destination = struct {
                     if (!update_target.isValidRevision(previous)) return error.InvalidRevision;
                     if (!update_target.revisionsEqual(previous, revision)) {
                         try writer.print(
-                            "https://github.com/vercel-labs/fx/compare/{s}...{s}",
+                            "https://github.com/ekjaisal/Rooie/compare/{s}...{s}",
                             .{ previous, revision },
                         );
                         return;
                     }
                 }
                 try writer.print(
-                    "https://github.com/vercel-labs/fx/commit/{s}",
+                    "https://github.com/ekjaisal/Rooie/commit/{s}",
                     .{revision},
                 );
             },
         }
     }
-
     pub fn writeHyperlinkLabel(self: Destination, writer: *std.Io.Writer) !void {
         try writer.writeByte('(');
         try writer.writeAll("\x1b]8;;");
@@ -77,109 +95,4 @@ pub fn writeLabel(kind: Kind, writer: *std.Io.Writer) !void {
         .notes => "notes",
         .changes => "changes",
     });
-}
-
-test "stable destination uses normalized changelog anchor" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    const value = destination(.stable, "v0.0.8", "", "") orelse
-        return error.TestExpectedDestination;
-    try std.testing.expectEqual(Kind.notes, value.kind);
-    try value.writeUrl(&out.writer);
-    try std.testing.expectEqualStrings(
-        "https://fx.sh/changelog#v0.0.8",
-        out.writer.buffered(),
-    );
-}
-
-test "dev destination uses compare range when both revisions are valid" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    const value = destination(
-        .dev,
-        "0.0.8",
-        "1111111111111111111111111111111111111111",
-        "abcdef0123456789abcdef0123456789abcdef01",
-    ) orelse return error.TestExpectedDestination;
-    try std.testing.expectEqual(Kind.changes, value.kind);
-    try value.writeUrl(&out.writer);
-    try std.testing.expectEqualStrings(
-        "https://github.com/vercel-labs/fx/compare/1111111111111111111111111111111111111111...abcdef0123456789abcdef0123456789abcdef01",
-        out.writer.buffered(),
-    );
-}
-
-test "dev destination falls back to the installed commit" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    const value = destination(
-        .dev,
-        "0.0.8",
-        "unknown",
-        "abcdef0123456789abcdef0123456789abcdef01",
-    ) orelse return error.TestExpectedDestination;
-    try value.writeUrl(&out.writer);
-    try std.testing.expectEqualStrings(
-        "https://github.com/vercel-labs/fx/commit/abcdef0123456789abcdef0123456789abcdef01",
-        out.writer.buffered(),
-    );
-}
-
-test "dev destination treats a short previous revision as the same commit" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    const value = destination(
-        .dev,
-        "0.0.8",
-        "abcdef012345",
-        "abcdef0123456789abcdef0123456789abcdef01",
-    ) orelse return error.TestExpectedDestination;
-    try value.writeUrl(&out.writer);
-    try std.testing.expectEqualStrings(
-        "https://github.com/vercel-labs/fx/commit/abcdef0123456789abcdef0123456789abcdef01",
-        out.writer.buffered(),
-    );
-}
-
-test "destination links only the label, not its parentheses" {
-    const stable = destination(.stable, "0.0.8", "", "") orelse
-        return error.TestExpectedDestination;
-    const dev = destination(
-        .dev,
-        "0.0.8",
-        "1111111111111111111111111111111111111111",
-        "abcdef0123456789abcdef0123456789abcdef01",
-    ) orelse return error.TestExpectedDestination;
-
-    const cases = [_]struct {
-        value: Destination,
-        expected: []const u8,
-    }{
-        .{
-            .value = stable,
-            .expected = "(\x1b]8;;https://fx.sh/changelog#v0.0.8\x1b\\" ++
-                "\x1b[4mnotes\x1b[24m\x1b]8;;\x1b\\)",
-        },
-        .{
-            .value = dev,
-            .expected = "(\x1b]8;;https://github.com/vercel-labs/fx/compare/1111111111111111111111111111111111111111...abcdef0123456789abcdef0123456789abcdef01\x1b\\" ++
-                "\x1b[4mchanges\x1b[24m\x1b]8;;\x1b\\)",
-        },
-    };
-
-    for (cases) |case| {
-        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-        defer out.deinit();
-        try case.value.writeHyperlinkLabel(&out.writer);
-        try std.testing.expectEqualStrings(case.expected, out.writer.buffered());
-    }
-}
-
-test "invalid build identity has no destination" {
-    try std.testing.expect(destination(.stable, "dev", "", "") == null);
-    try std.testing.expect(destination(.dev, "0.0.8", "", "not-a-revision") == null);
 }

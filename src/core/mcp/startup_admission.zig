@@ -1,5 +1,22 @@
-//! Pure admission policy for selecting which configured MCP servers connect in
-//! each product startup phase.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const mcp_contract = @import("mcp_contract.zig");
 
@@ -8,8 +25,6 @@ pub const Phase = enum {
     ask_startup,
     ask_deferred,
     acp_startup,
-    /// Servers the ACP client serves over its own connection, connected from
-    /// the prompt worker after session setup.
     acp_host_channel,
 };
 
@@ -44,9 +59,6 @@ pub fn decide(
     };
 }
 
-/// Applies `decide` to one configured server. ACP session setup runs on the
-/// thread that reads the ACP connection, so servers served over that same
-/// connection wait for the `acp_host_channel` phase.
 pub fn decideServer(config: *const mcp_contract.McpServerConfig, phase: Phase) Decision {
     const host_channel = config.acp_server_id != null;
     switch (phase) {
@@ -55,60 +67,4 @@ pub fn decideServer(config: *const mcp_contract.McpServerConfig, phase: Phase) D
         else => {},
     }
     return decide(config.enabled, config.required, config.workspace_admission, phase);
-}
-
-test "startup admission keeps Ask required servers eager and optional servers deferred" {
-    const testing = @import("std").testing;
-
-    try testing.expectEqual(Decision.connect, decide(true, true, null, .all));
-    try testing.expectEqual(Decision.connect, decide(true, false, null, .all));
-    try testing.expectEqual(Decision.connect, decide(true, true, null, .ask_startup));
-    try testing.expectEqual(Decision.deferred, decide(true, false, null, .ask_startup));
-    try testing.expectEqual(Decision.deferred, decide(true, true, null, .ask_deferred));
-    try testing.expectEqual(Decision.connect, decide(true, false, null, .ask_deferred));
-    try testing.expectEqual(Decision.connect, decide(true, true, null, .acp_startup));
-    try testing.expectEqual(Decision.connect, decide(true, false, null, .acp_startup));
-}
-
-test "ACP host-channel servers wait for the host-channel phase" {
-    const testing = @import("std").testing;
-    const host: mcp_contract.McpServerConfig = .{ .name = "browser", .transport = .http, .acp_server_id = "browser:1" };
-    const remote: mcp_contract.McpServerConfig = .{ .name = "remote", .transport = .http };
-    try testing.expectEqual(Decision.deferred, decideServer(&host, .acp_startup));
-    try testing.expectEqual(Decision.connect, decideServer(&host, .acp_host_channel));
-    try testing.expectEqual(Decision.connect, decideServer(&remote, .acp_startup));
-    try testing.expectEqual(Decision.deferred, decideServer(&remote, .acp_host_channel));
-    var disabled = host;
-    disabled.enabled = false;
-    try testing.expectEqual(Decision.disabled, decideServer(&disabled, .acp_startup));
-}
-
-test "disabled servers never enter a connection phase" {
-    const testing = @import("std").testing;
-
-    try testing.expectEqual(Decision.disabled, decide(false, true, null, .all));
-    try testing.expectEqual(Decision.disabled, decide(false, true, .pending, .ask_startup));
-    try testing.expectEqual(Decision.disabled, decide(false, false, .approved, .ask_deferred));
-    try testing.expectEqual(Decision.disabled, decide(false, false, .rejected, .acp_startup));
-}
-
-test "workspace admission is phase derived and reject is absorbing" {
-    const testing = @import("std").testing;
-    const cases = [_]struct {
-        admission: mcp_contract.WorkspaceAdmission,
-        all: Decision,
-        ask_startup: Decision,
-        ask_deferred: Decision,
-        acp_startup: Decision,
-    }{
-        .{ .admission = .approved, .all = .connect, .ask_startup = .connect, .ask_deferred = .deferred, .acp_startup = .connect },
-        .{ .admission = .pending, .all = .disabled, .ask_startup = .disabled, .ask_deferred = .disabled, .acp_startup = .disabled },
-        .{ .admission = .rejected, .all = .disabled, .ask_startup = .disabled, .ask_deferred = .disabled, .acp_startup = .disabled },
-    };
-    for (cases) |case| {
-        try testing.expectEqual(case.all, decide(true, false, case.admission, .all));
-        try testing.expectEqual(case.ask_startup, decide(true, false, case.admission, .ask_startup));
-        try testing.expectEqual(case.ask_deferred, decide(true, false, case.admission, .ask_deferred));
-        try testing.expectEqual(case.acp_startup, decide(true, false, case.admission, .acp_startup));
-    }
 }

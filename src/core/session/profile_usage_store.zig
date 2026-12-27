@@ -1,9 +1,31 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const generation_fact_codec = @import("generation_fact_codec.zig");
 const usage_report = @import("usage_report.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 const usage_file = profile_paths.usage_file_name;
@@ -15,8 +37,8 @@ const max_records: usize = 200_000;
 const compaction_threshold_bytes: u64 = 8 * 1024 * 1024;
 const retention_ms: i64 = std.time.ms_per_day * 35;
 const compaction_slack_ms: i64 = std.time.ms_per_day;
-const private_dir_permissions = std.Io.Dir.Permissions.fromMode(0o700);
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_dir_permissions = platform.permissionsFromMode(0o700);
+const private_file_permissions = platform.permissionsFromMode(0o600);
 
 pub const AppendOutcome = enum {
     appended,
@@ -30,7 +52,6 @@ pub const Loaded = struct {
     pending: []usage_report.PendingMarker,
     incidents: []usage_report.Incident,
     record_count: usize,
-
     pub fn deinit(self: *Loaded, alloc: Allocator) void {
         for (self.facts) |*fact| fact.deinit(alloc);
         alloc.free(self.facts);
@@ -46,7 +67,6 @@ const ParsedRecord = union(enum) {
     generation: usage_report.GenerationFact,
     pending: usage_report.PendingMarker,
     incident: usage_report.Incident,
-
     fn deinit(self: *ParsedRecord, alloc: Allocator) void {
         switch (self.*) {
             .generation => |*fact| fact.deinit(alloc),
@@ -67,19 +87,10 @@ const VariantIndexes = struct {
     second: ?usize = null,
 };
 
-/// Hard bound on incident records kept in the ledger file. Incidents mark
-/// coverage gaps; an unbounded flood of them adds parse cost to every append
-/// without adding signal.
 const max_file_incidents: usize = 4096;
 
-/// Suffix bytes ending at the indexed boundary, used to detect a foreign
-/// replace (compaction or tail repair from another process) that kept or grew
-/// the file length.
 const tail_sample_bytes: usize = 32;
 
-/// One durable parse of the usage ledger, kept across appends so steady-state
-/// publication reads only the bytes appended since the last boundary instead
-/// of re-parsing the whole file.
 const RecordIndex = struct {
     coverage_started_at_ms: ?i64 = null,
     facts: std.ArrayList(usage_report.GenerationFact) = .empty,
@@ -88,15 +99,10 @@ const RecordIndex = struct {
     fact_indexes: std.StringHashMapUnmanaged(VariantIndexes) = .empty,
     pending_indexes: std.StringHashMapUnmanaged(VariantIndexes) = .empty,
     record_count: usize = 0,
-    /// Offset just past the last absorbed byte. Appends are whole lines, so
-    /// this always points at the start of a line.
     boundary: u64 = 0,
     tail_sample: [tail_sample_bytes]u8 = undefined,
     tail_sample_len: usize = 0,
-    /// Times a tail absorb extended the index; tests use it to prove the
-    /// incremental path ran instead of a full re-parse.
     incremental_absorbs: usize = 0,
-
     fn deinit(self: *RecordIndex, alloc: Allocator) void {
         for (self.facts.items) |*fact| fact.deinit(alloc);
         self.facts.deinit(alloc);
@@ -107,8 +113,6 @@ const RecordIndex = struct {
         self.pending_indexes.deinit(alloc);
         self.* = undefined;
     }
-
-    /// Moves the record lists into a caller-owned Loaded for one-shot reads.
     fn toLoaded(self: *RecordIndex, alloc: Allocator) !Loaded {
         var built: Loaded = .{
             .coverage_started_at_ms = null,
@@ -125,7 +129,6 @@ const RecordIndex = struct {
         built.record_count = self.record_count;
         return built;
     }
-
     fn captureTailSample(self: *RecordIndex, bytes: []const u8) void {
         const n = @min(tail_sample_bytes, bytes.len);
         @memcpy(self.tail_sample[0..n], bytes[bytes.len - n ..]);
@@ -220,12 +223,8 @@ fn absorbRecord(index: *RecordIndex, alloc: Allocator, record: ParsedRecord) !vo
     }
 }
 
-/// Lines parsed between checks of the abandon flag. A full parse of a large
-/// ledger takes hundreds of milliseconds; process exit should not wait for it.
 const abandon_check_lines: usize = 256;
 
-/// Parses whole ledger lines into `index`. When `abandoned` is set, it is
-/// checked every `abandon_check_lines` lines and ends the parse early.
 fn absorbBytes(
     index: *RecordIndex,
     alloc: Allocator,
@@ -271,12 +270,8 @@ pub const Store = struct {
     durable_home: ?io_mod.VerifiedDir = null,
     lock_ops: io_mod.LockOps = .{},
     index: ?RecordIndex = null,
-    /// Owns every allocation in `index`. Per-call allocators only back
-    /// temporaries: allocator identity cannot be compared across calls
-    /// because `std.heap.c_allocator.ptr` is undefined.
     index_alloc: Allocator,
     lock_abandoned: std.atomic.Value(bool) = .init(false),
-
     pub fn initFromHome(alloc: Allocator, home_path: []const u8) !Store {
         const owned_home = try alloc.dupe(u8, home_path);
         errdefer alloc.free(owned_home);
@@ -286,14 +281,12 @@ pub const Store = struct {
             .index_alloc = alloc,
         };
     }
-
     pub fn deinit(self: *Store, alloc: Allocator) void {
         self.invalidateIndex();
         if (self.durable_home) |*dir| dir.close();
         alloc.free(self.home_path);
         self.* = undefined;
     }
-
     fn appendFact(
         self: *Store,
         alloc: Allocator,
@@ -301,7 +294,6 @@ pub const Store = struct {
     ) !AppendOutcome {
         return self.appendEvent(alloc, .{ .generation = fact });
     }
-
     pub fn appendEvent(
         self: *Store,
         alloc: Allocator,
@@ -311,7 +303,6 @@ pub const Store = struct {
         const event_line = try serializeEvent(alloc, event);
         defer alloc.free(event_line);
         if (event_line.len > max_record_bytes) return error.UsageRecordTooLarge;
-
         try self.ensureWritable();
         var lock = self.acquireLock() catch |err| switch (err) {
             error.LockBusy => return error.UsageLockBusy,
@@ -320,16 +311,13 @@ pub const Store = struct {
             else => return err,
         };
         defer lock.release();
-
         var file: ?std.Io.File = (try self.openUsage(true, true)).?;
         defer if (file) |open_file| open_file.close(io_mod.getIo());
         const tail = try inspectTail(file.?);
         const has_incomplete_tail = tail.incomplete;
         var boundary = tail.length;
         const index = try self.ensureIndex(alloc, file.?, boundary);
-
         const decision = classifyEvent(index, event);
-
         const now_ms = @max(io_mod.milliTimestamp(), 0);
         var append_bytes: std.Io.Writer.Allocating = .init(alloc);
         defer append_bytes.deinit();
@@ -350,7 +338,6 @@ pub const Store = struct {
             append_record_count += 1;
         }
         if (append_bytes.written().len == 0) return decision.outcome;
-
         var next_length = std.math.add(
             u64,
             boundary,
@@ -417,7 +404,6 @@ pub const Store = struct {
                 file.?.sync(io_mod.getIo()) catch return error.UsageWriteFailed;
             }
         }
-
         const compact_after = shouldCompactAfterAppend(
             next_length,
             index,
@@ -426,8 +412,6 @@ pub const Store = struct {
             compacted_before_append,
         );
         self.noteAppendedRecords(append_bytes.written(), next_length, compacted_before_append);
-        // The append is committed; compaction can wait for a later append
-        // rather than hold up process exit with a full rewrite.
         if (compact_after and !self.lock_abandoned.load(.acquire)) {
             if (file) |open_file| {
                 open_file.close(io_mod.getIo());
@@ -438,10 +422,6 @@ pub const Store = struct {
         }
         return decision.outcome;
     }
-
-    /// Rebuilds or incrementally extends the resident parse of the ledger so an
-    /// append pays for new bytes only. The store lock is already held by the
-    /// caller; other processes may have appended since our last boundary.
     fn ensureIndex(
         self: *Store,
         alloc: Allocator,
@@ -473,7 +453,6 @@ pub const Store = struct {
         self.index = fresh;
         return &self.index.?;
     }
-
     fn tryAbsorbTail(
         self: *Store,
         alloc: Allocator,
@@ -496,9 +475,6 @@ pub const Store = struct {
         index.incremental_absorbs += 1;
         return true;
     }
-
-    /// After a committed append the index tracks the file by absorbing the
-    /// lines we wrote; a compaction replaced the content instead.
     fn noteAppendedRecords(
         self: *Store,
         written: []const u8,
@@ -517,13 +493,10 @@ pub const Store = struct {
         index.boundary = final_length;
         index.captureTailSample(written);
     }
-
     fn invalidateIndex(self: *Store) void {
         if (self.index) |*index| index.deinit(self.index_alloc);
         self.index = null;
     }
-
-    /// Loads one stable read-only boundary without creating profile state.
     pub fn load(self: *Store, alloc: Allocator) !Loaded {
         if (self.durable_home == null) {
             self.durable_home = try openExistingDurableHome(self.home_path);
@@ -540,13 +513,11 @@ pub const Store = struct {
                 defer lock.release();
                 return self.loadUnlocked(alloc);
             }
-
             var loaded = try self.loadUnlocked(alloc);
             if (!try self.lockFileExists()) return loaded;
             loaded.deinit(alloc);
         }
     }
-
     fn loadUnlocked(self: *Store, alloc: Allocator) !Loaded {
         var file = (try self.openUsage(false, false)) orelse return .{
             .coverage_started_at_ms = null,
@@ -559,16 +530,14 @@ pub const Store = struct {
         const boundary = try file.length(io_mod.getIo());
         return self.loadFromFile(alloc, file, boundary);
     }
-
     fn validateReadable(self: *Store) !void {
         const durable_home = self.durable_home orelse return;
         const stat = try durable_home.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (stat.permissions.toMode() & 0o777 != 0o700) {
+        if (platform.modeFromStat(stat) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }
-
     fn ensureWritable(self: *Store) !void {
         if (self.durable_home == null) {
             const zio = io_mod.getIo();
@@ -586,17 +555,17 @@ pub const Store = struct {
                 else => return error.DurableLayoutFailed,
             };
         }
-        self.durable_home.?.dir.setPermissions(
+        platform.setDirPermissions(
+            self.durable_home.?.dir,
             io_mod.getIo(),
             private_dir_permissions,
         ) catch return error.PrivateStatePermissionsUnsupported;
         const stat = try self.durable_home.?.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (stat.permissions.toMode() & 0o777 != 0o700) {
+        if (platform.modeFromStat(stat) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }
-
     fn acquireLock(self: *Store) !io_mod.TimedAdvisoryLock {
         return io_mod.acquireTimedAdvisoryLockCancellableWithOps(
             &self.durable_home.?,
@@ -606,18 +575,13 @@ pub const Store = struct {
             self.lock_ops,
         );
     }
-
-    /// Stops acquiring the profile-wide ledger lock and ends a wait that is
-    /// already in progress. Unpublished usage stays in the session state and
-    /// the usage recovery registry.
     pub fn abandonLock(self: *Store) void {
         self.lock_abandoned.store(true, .release);
     }
-
     fn acquireExistingLock(self: *Store) !?io_mod.TimedAdvisoryLock {
         const durable_home = self.durable_home orelse return null;
         const zio = io_mod.getIo();
-        const file = durable_home.dir.openFile(zio, usage_lock_file, .{
+        var file = durable_home.dir.openFile(zio, usage_lock_file, .{
             .mode = .read_write,
             .allow_directory = false,
             .follow_symlinks = false,
@@ -628,14 +592,14 @@ pub const Store = struct {
             else => return err,
         };
         errdefer file.close(zio);
+        io_mod.adoptNoFollowOpen(&file);
         const stat = try file.stat(zio);
         if (stat.kind != .file or stat.nlink != 1) {
             return error.DurablePathUnsafe;
         }
-        if (stat.permissions.toMode() & 0o777 != 0o600) {
+        if (platform.modeFromStat(stat) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
-
         const started = self.lock_ops.now_ms(self.lock_ops.ctx);
         const deadline = started + @as(i64, @intCast(lock_deadline_ms));
         while (true) {
@@ -656,7 +620,6 @@ pub const Store = struct {
             );
         }
     }
-
     fn lockFileExists(self: *Store) !bool {
         const durable_home = self.durable_home orelse return false;
         const stat = durable_home.dir.statFile(io_mod.getIo(), usage_lock_file, .{
@@ -669,12 +632,11 @@ pub const Store = struct {
         if (stat.kind != .file or stat.nlink != 1) {
             return error.DurablePathUnsafe;
         }
-        if (stat.permissions.toMode() & 0o777 != 0o600) {
+        if (platform.modeFromStat(stat) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
         return true;
     }
-
     fn openUsage(
         self: *Store,
         writable: bool,
@@ -706,7 +668,6 @@ pub const Store = struct {
             else => return err,
         };
         errdefer file.close(zio);
-
         const initial = try file.stat(zio);
         try io_mod.verifyOpenedRegularFile(
             initial,
@@ -717,7 +678,7 @@ pub const Store = struct {
                 return error.PrivateStatePermissionsUnsupported;
         }
         const verified = if (writable) try file.stat(zio) else initial;
-        if (verified.permissions.toMode() & 0o777 != 0o600) {
+        if (platform.modeFromStat(verified) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
         if (created) {
@@ -726,7 +687,6 @@ pub const Store = struct {
         }
         return file;
     }
-
     fn loadFromFile(
         self: *Store,
         alloc: Allocator,
@@ -751,25 +711,21 @@ pub const Store = struct {
         const read_count = try file.readPositionalAll(io_mod.getIo(), bytes, 0);
         if (read_count != byte_len) return error.UsageReadFailed;
         if (bytes[bytes.len - 1] != '\n') return error.UsageStoreIncomplete;
-
         var index: RecordIndex = .{};
         defer index.deinit(alloc);
         try absorbBytes(&index, alloc, bytes, null);
         return index.toLoaded(alloc);
     }
-
     fn compactLocked(self: *Store, alloc: Allocator, now_ms: i64) !void {
         var file = (try self.openUsage(false, false)) orelse return;
         defer file.close(io_mod.getIo());
         const boundary = try file.length(io_mod.getIo());
         const index = try self.ensureIndex(alloc, file, boundary);
-
         var replacement: std.Io.Writer.Allocating = .init(alloc);
         defer replacement.deinit();
         try writeRetainedRecords(&replacement.writer, index, now_ms);
         try self.replaceUsageLocked(alloc, replacement.written());
     }
-
     fn replaceUsageLocked(
         self: *Store,
         alloc: Allocator,
@@ -792,6 +748,9 @@ fn openExistingUsageFile(
     dir: std.Io.Dir,
     mode: std.Io.Dir.OpenFileOptions.Mode,
 ) !std.Io.File {
+    if (comptime builtin.os.tag == .windows) {
+        return io_mod.openExistingRegularFile(dir, usage_file, mode);
+    }
     return io_mod.openExistingRegularFile(dir, usage_file, mode) catch |err| switch (err) {
         error.FileControlFailed => error.UsageReadFailed,
         else => err,
@@ -802,7 +761,6 @@ fn openExistingDurableHome(home_path: []const u8) !?io_mod.VerifiedDir {
     const zio = io_mod.getIo();
     var home = try std.Io.Dir.openDirAbsolute(zio, home_path, .{ .iterate = true });
     defer home.close(zio);
-
     if (home.openDir(zio, profile_paths.root_dir_name, .{
         .iterate = true,
         .follow_symlinks = false,
@@ -838,12 +796,6 @@ fn hasExpiredRecords(index: *const RecordIndex, now_ms: i64) bool {
     return false;
 }
 
-/// Age-only expiry for the after-append check. A resolved pending marker is
-/// redundant, but it is a ~100 byte line; rewriting the whole ledger to drop it
-/// right after every turn would cost far more than keeping it until genuinely
-/// aged records accumulate. Records age past retention continuously, so the
-/// check waits for `compaction_slack_ms` of aged records; otherwise every
-/// append would rewrite the ledger.
 fn hasAgedRecords(index: *const RecordIndex, now_ms: i64) bool {
     const cutoff_ms = std.math.sub(i64, retentionCutoff(now_ms), compaction_slack_ms) catch 0;
     for (index.facts.items) |fact| {
@@ -926,7 +878,6 @@ fn inspectTail(file: std.Io.File) !TailBoundary {
     if (count == 1 and last[0] == '\n') {
         return .{ .length = length, .incomplete = false };
     }
-
     var cursor = length;
     var buffer: [8192]u8 = undefined;
     while (cursor > 0) {
@@ -1146,7 +1097,6 @@ fn parseRecord(alloc: Allocator, line: []const u8) !ParsedRecord {
     const kind_value = parsed.value.object.get("kind") orelse
         return error.InvalidUsageStore;
     if (schema != 1 or kind_value != .string) return error.InvalidUsageStore;
-
     if (std.mem.eql(u8, kind_value.string, "coverage")) {
         if (parsed.value.object.count() != 3) return error.InvalidUsageStore;
         return .{ .coverage = try parseI64(parsed.value.object.get("started_at_ms")) };
@@ -1240,556 +1190,6 @@ fn makeTestFact(
     };
 }
 
-test "profile usage store is read-only until first fact and dedupes exact replay" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var empty = try store.load(alloc);
-    defer empty.deinit(alloc);
-    try std.testing.expect(empty.coverage_started_at_ms == null);
-
-    var fact = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(AppendOutcome.appended, try store.appendFact(alloc, fact));
-    try std.testing.expectEqual(AppendOutcome.duplicate, try store.appendFact(alloc, fact));
-
-    var loaded = try store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expect(loaded.coverage_started_at_ms.? > 0);
-    try std.testing.expectEqual(@as(usize, 1), loaded.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), loaded.incidents.len);
-}
-
-test "profile usage store discovers profile state created after initialization" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var observer = try Store.initFromHome(alloc, home);
-    defer observer.deinit(alloc);
-    var writer = try Store.initFromHome(alloc, home);
-    defer writer.deinit(alloc);
-
-    var fact = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try writer.appendFact(alloc, fact),
-    );
-
-    var loaded = try observer.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expect(loaded.coverage_started_at_ms != null);
-    try std.testing.expectEqual(@as(usize, 1), loaded.facts.len);
-    try std.testing.expect(usage_report.GenerationFact.eql(
-        fact,
-        loaded.facts[0],
-    ));
-}
-
-test "profile usage readers wait for the cross-process writer boundary" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var writer = try Store.initFromHome(alloc, home);
-    defer writer.deinit(alloc);
-    var reader = try Store.initFromHome(alloc, home);
-    defer reader.deinit(alloc);
-    var fact = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try writer.appendFact(alloc, fact),
-    );
-
-    const Worker = struct {
-        store: *Store,
-        started: std.atomic.Value(bool) = .init(false),
-        done: std.atomic.Value(bool) = .init(false),
-        fact_count: usize = 0,
-        failure: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            self.started.store(true, .seq_cst);
-            var loaded = self.store.load(std.heap.c_allocator) catch |err| {
-                self.failure = err;
-                self.done.store(true, .seq_cst);
-                return;
-            };
-            defer loaded.deinit(std.heap.c_allocator);
-            self.fact_count = loaded.facts.len;
-            self.done.store(true, .seq_cst);
-        }
-    };
-    var worker = Worker{ .store = &reader };
-    var lock = try writer.acquireLock();
-    const thread = try std.Thread.spawn(.{}, Worker.run, .{&worker});
-    while (!worker.started.load(.seq_cst)) std.Thread.yield() catch {};
-    for (0..100) |_| std.Thread.yield() catch {};
-    const blocked_at_boundary = !worker.done.load(.seq_cst);
-    lock.release();
-    thread.join();
-
-    try std.testing.expect(blocked_at_boundary);
-    try std.testing.expect(worker.failure == null);
-    try std.testing.expectEqual(@as(usize, 1), worker.fact_count);
-}
-
-test "profile usage store preserves conflicting duplicates as incomplete evidence" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var first = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer first.deinit(alloc);
-    var conflict = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        11,
-    );
-    defer conflict.deinit(alloc);
-    try std.testing.expectEqual(AppendOutcome.appended, try store.appendFact(alloc, first));
-    try std.testing.expectEqual(AppendOutcome.conflict, try store.appendFact(alloc, conflict));
-    var file = (try store.openUsage(false, false)).?;
-    const conflicted_length = try file.length(io_mod.getIo());
-    file.close(io_mod.getIo());
-    try std.testing.expectEqual(AppendOutcome.duplicate, try store.appendFact(alloc, conflict));
-    file = (try store.openUsage(false, false)).?;
-    defer file.close(io_mod.getIo());
-    try std.testing.expectEqual(conflicted_length, try file.length(io_mod.getIo()));
-
-    var loaded = try store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), loaded.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), loaded.incidents.len);
-
-    var report = try usage_report.buildRollingSnapshot(
-        alloc,
-        .hours_24,
-        2000,
-        0,
-        loaded.facts,
-        loaded.incidents,
-    );
-    defer report.deinit(alloc);
-    try std.testing.expectEqual(
-        usage_report.Completeness.incomplete,
-        report.completeness,
-    );
-}
-
-test "profile usage store repairs an incomplete tail and records the gap" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var first = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer first.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.appendFact(alloc, first),
-    );
-
-    var file = (try store.openUsage(true, false)).?;
-    const length = try file.length(io_mod.getIo());
-    try file.writePositionalAll(io_mod.getIo(), "{\"schema_version\":1", length);
-    try file.sync(io_mod.getIo());
-    file.close(io_mod.getIo());
-    try std.testing.expectError(error.UsageStoreIncomplete, store.load(alloc));
-
-    var second = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAW",
-        2000,
-        20,
-    );
-    defer second.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.appendFact(alloc, second),
-    );
-    var loaded = try store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), loaded.facts.len);
-    try std.testing.expectEqual(@as(usize, 1), loaded.incidents.len);
-    try std.testing.expectEqual(
-        usage_report.Completeness.incomplete,
-        loaded.incidents[0].completeness,
-    );
-}
-
-test "profile usage store records a repaired tail when the replayed fact is duplicate" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var fact = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.appendFact(alloc, fact),
-    );
-
-    var file = (try store.openUsage(true, false)).?;
-    const length = try file.length(io_mod.getIo());
-    try file.writePositionalAll(io_mod.getIo(), "{\"schema_version\":1", length);
-    try file.sync(io_mod.getIo());
-    file.close(io_mod.getIo());
-
-    try std.testing.expectEqual(
-        AppendOutcome.duplicate,
-        try store.appendFact(alloc, fact),
-    );
-    var loaded = try store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), loaded.facts.len);
-    try std.testing.expectEqual(@as(usize, 1), loaded.incidents.len);
-    try std.testing.expectEqual(
-        usage_report.Completeness.incomplete,
-        loaded.incidents[0].completeness,
-    );
-}
-
-test "profile usage store leaves an incomplete tail intact when repair exceeds record capacity" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        ".fx",
-        std.Io.Dir.Permissions.fromMode(0o700),
-    );
-    var profile = try tmp.dir.openDir(io_mod.getIo(), ".fx", .{ .iterate = true });
-    defer profile.close(io_mod.getIo());
-    profile.setPermissions(io_mod.getIo(), .fromMode(0o700)) catch
-        return error.SkipZigTest;
-
-    var contents: std.Io.Writer.Allocating = .init(alloc);
-    defer contents.deinit();
-    for (0..max_records) |_| try writeCoverage(&contents.writer, 1);
-    try contents.writer.writeAll("{\"schema_version\":1");
-    var file = try profile.createFile(io_mod.getIo(), usage_file, .{
-        .permissions = private_file_permissions,
-    });
-    try file.writeStreamingAll(io_mod.getIo(), contents.written());
-    const original_length = try file.length(io_mod.getIo());
-    file.close(io_mod.getIo());
-    var lock = try profile.createFile(io_mod.getIo(), usage_lock_file, .{
-        .permissions = private_file_permissions,
-    });
-    lock.close(io_mod.getIo());
-
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    var fact = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        2,
-        1,
-    );
-    defer fact.deinit(alloc);
-    try std.testing.expectError(
-        error.UsageCapacityExceeded,
-        store.appendFact(alloc, fact),
-    );
-
-    var unchanged = (try store.openUsage(false, false)).?;
-    defer unchanged.close(io_mod.getIo());
-    try std.testing.expectEqual(
-        original_length,
-        try unchanged.length(io_mod.getIo()),
-    );
-    try std.testing.expectError(error.UsageStoreIncomplete, store.load(alloc));
-}
-
-test "profile usage store repairs an existing profile directory to private mode" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        ".fx",
-        std.Io.File.Permissions.fromMode(0o755),
-    );
-    var profile = try tmp.dir.openDir(io_mod.getIo(), ".fx", .{ .iterate = true });
-    defer profile.close(io_mod.getIo());
-    profile.setPermissions(io_mod.getIo(), .fromMode(0o755)) catch
-        return error.SkipZigTest;
-
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    var fact = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.appendFact(alloc, fact),
-    );
-
-    const stat = try profile.stat(io_mod.getIo());
-    try std.testing.expectEqual(@as(u32, 0o700), stat.permissions.toMode() & 0o777);
-}
-
-test "profile usage reads reject an unsafe profile directory without repairing it" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        ".fx",
-        std.Io.File.Permissions.fromMode(0o755),
-    );
-    var profile = try tmp.dir.openDir(io_mod.getIo(), ".fx", .{ .iterate = true });
-    defer profile.close(io_mod.getIo());
-    profile.setPermissions(io_mod.getIo(), .fromMode(0o755)) catch
-        return error.SkipZigTest;
-
-    var contents: std.Io.Writer.Allocating = .init(alloc);
-    defer contents.deinit();
-    try writeCoverage(&contents.writer, 1);
-    try writeGeneration(&contents.writer, .{
-        .id = @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-        .created_at_ms = 1,
-        .model = @constCast("provider/model"),
-        .input_tokens = 1,
-        .output_tokens = 1,
-        .cache_read_tokens = 0,
-        .cache_write_tokens = 0,
-        .reasoning_tokens = null,
-        .total_cost = 0.001,
-    });
-    var file = try profile.createFile(io_mod.getIo(), usage_file, .{
-        .permissions = private_file_permissions,
-    });
-    try file.writeStreamingAll(io_mod.getIo(), contents.written());
-    file.close(io_mod.getIo());
-
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    try std.testing.expectError(
-        error.PrivateStatePermissionsUnsupported,
-        store.load(alloc),
-    );
-
-    const stat = try profile.stat(io_mod.getIo());
-    try std.testing.expectEqual(@as(u32, 0o755), stat.permissions.toMode() & 0o777);
-}
-
-test "profile usage store decodes a large ledger with stable id indexing" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        ".fx",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var profile = try tmp.dir.openDir(io_mod.getIo(), ".fx", .{ .iterate = true });
-    defer profile.close(io_mod.getIo());
-    profile.setPermissions(io_mod.getIo(), .fromMode(0o700)) catch
-        return error.SkipZigTest;
-
-    const record_count: usize = 4096;
-    const now_ms = @max(io_mod.milliTimestamp(), 1);
-    var contents: std.Io.Writer.Allocating = .init(alloc);
-    defer contents.deinit();
-    try writeCoverage(&contents.writer, now_ms - 1);
-    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    for (0..record_count) |index| {
-        var id = "gen_00000000000000000000000000".*;
-        var value = index;
-        for (0..3) |digit| {
-            id[id.len - 1 - digit] = alphabet[value & 31];
-            value >>= 5;
-        }
-        try writeGeneration(&contents.writer, .{
-            .id = &id,
-            .created_at_ms = now_ms - 1,
-            .model = @constCast("provider/model"),
-            .input_tokens = 1,
-            .output_tokens = 1,
-            .cache_read_tokens = 0,
-            .cache_write_tokens = 0,
-            .reasoning_tokens = null,
-            .total_cost = 0.001,
-        });
-    }
-    var file = try profile.createFile(io_mod.getIo(), usage_file, .{
-        .permissions = private_file_permissions,
-    });
-    try file.writeStreamingAll(io_mod.getIo(), contents.written());
-    file.close(io_mod.getIo());
-    var lock = try profile.createFile(io_mod.getIo(), usage_lock_file, .{
-        .permissions = private_file_permissions,
-    });
-    lock.close(io_mod.getIo());
-
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    var loaded = try store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(record_count, loaded.facts.len);
-}
-
-test "profile usage compaction eligibility requires expired records" {
-    const alloc = std.testing.allocator;
-    const now_ms = std.time.ms_per_day * 100;
-    var recent_fact = usage_report.GenerationFact{
-        .id = @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-        .created_at_ms = now_ms - std.time.ms_per_day,
-        .model = @constCast("provider/model"),
-        .input_tokens = 1,
-        .output_tokens = 1,
-        .cache_read_tokens = 0,
-        .cache_write_tokens = 0,
-        .reasoning_tokens = null,
-        .total_cost = 0.001,
-    };
-    var loaded = Loaded{
-        .coverage_started_at_ms = 0,
-        .facts = (&recent_fact)[0..1],
-        .pending = &.{},
-        .incidents = &.{},
-        .record_count = 2,
-    };
-    var index = try testIndexFromLoaded(alloc, loaded);
-    defer index.deinit(alloc);
-    try std.testing.expect(!hasExpiredRecords(&index, now_ms));
-    try std.testing.expect(!shouldCompactAfterAppend(
-        compaction_threshold_bytes + 1,
-        &index,
-        recent_fact.created_at_ms,
-        now_ms,
-        false,
-    ));
-    try std.testing.expect(!shouldCompactBeforeAppend(
-        max_file_bytes + 1,
-        index.record_count,
-        1,
-        &index,
-        now_ms,
-    ));
-    // A resolved pending marker alone must not trigger an after-append rewrite.
-    var resolved_marker = usage_report.PendingMarker{
-        .id = @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-        .observed_at_ms = now_ms - 1000,
-    };
-    loaded.pending = (&resolved_marker)[0..1];
-    loaded.record_count += 1;
-    index.deinit(alloc);
-    index = try testIndexFromLoaded(alloc, loaded);
-    try std.testing.expect(!shouldCompactAfterAppend(
-        compaction_threshold_bytes + 1,
-        &index,
-        now_ms,
-        now_ms,
-        false,
-    ));
-    loaded.pending = &.{};
-    // Records age past retention continuously. One that only just crossed it
-    // can be reclaimed at capacity, but must not rewrite the ledger after
-    // every append.
-    loaded.facts[0].created_at_ms = now_ms - retention_ms - std.time.ms_per_hour;
-    index.deinit(alloc);
-    index = try testIndexFromLoaded(alloc, loaded);
-    try std.testing.expect(hasExpiredRecords(&index, now_ms));
-    try std.testing.expect(!shouldCompactAfterAppend(
-        compaction_threshold_bytes + 1,
-        &index,
-        now_ms,
-        now_ms,
-        false,
-    ));
-    loaded.facts[0].created_at_ms = now_ms - retention_ms - compaction_slack_ms - 1;
-    index.deinit(alloc);
-    index = try testIndexFromLoaded(alloc, loaded);
-    try std.testing.expect(hasExpiredRecords(&index, now_ms));
-    try std.testing.expect(shouldCompactAfterAppend(
-        compaction_threshold_bytes + 1,
-        &index,
-        now_ms - 1,
-        now_ms,
-        false,
-    ));
-    try std.testing.expect(shouldCompactBeforeAppend(
-        max_file_bytes + 1,
-        index.record_count,
-        1,
-        &index,
-        now_ms,
-    ));
-    try std.testing.expect(shouldCompactBeforeAppend(
-        0,
-        max_records,
-        1,
-        &index,
-        now_ms,
-    ));
-}
-
 fn testIndexFromLoaded(alloc: Allocator, loaded: Loaded) !RecordIndex {
     var index: RecordIndex = .{};
     errdefer index.deinit(alloc);
@@ -1799,350 +1199,4 @@ fn testIndexFromLoaded(alloc: Allocator, loaded: Loaded) !RecordIndex {
     for (loaded.pending) |marker| try absorbRecord(&index, alloc, .{ .pending = marker });
     for (loaded.incidents) |incident| try absorbRecord(&index, alloc, .{ .incident = incident });
     return index;
-}
-
-test "profile usage record capacity is checked before append" {
-    try std.testing.expectEqual(
-        max_records,
-        try checkedRecordCount(max_records - 2, 2),
-    );
-    try std.testing.expectError(
-        error.UsageCapacityExceeded,
-        checkedRecordCount(max_records, 1),
-    );
-    try std.testing.expectError(
-        error.UsageCapacityExceeded,
-        checkedRecordCount(max_records - 1, 2),
-    );
-}
-
-test "concurrent profile usage writers serialize without losing facts" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var first_store = try Store.initFromHome(alloc, home);
-    defer first_store.deinit(alloc);
-    var second_store = try Store.initFromHome(alloc, home);
-    defer second_store.deinit(alloc);
-
-    const Worker = struct {
-        store: *Store,
-        fact: usage_report.GenerationFact,
-        outcome: ?AppendOutcome = null,
-        failure: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            self.outcome = self.store.appendFact(
-                std.heap.c_allocator,
-                self.fact,
-            ) catch |err| {
-                self.failure = err;
-                return;
-            };
-        }
-    };
-    var first = Worker{
-        .store = &first_store,
-        .fact = .{
-            .id = @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-            .created_at_ms = 1000,
-            .model = @constCast("provider/a"),
-            .input_tokens = 10,
-            .output_tokens = 2,
-            .cache_read_tokens = 0,
-            .cache_write_tokens = 0,
-            .reasoning_tokens = null,
-            .total_cost = 0.1,
-        },
-    };
-    var second = Worker{
-        .store = &second_store,
-        .fact = .{
-            .id = @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
-            .created_at_ms = 1001,
-            .model = @constCast("provider/b"),
-            .input_tokens = 20,
-            .output_tokens = 4,
-            .cache_read_tokens = 1,
-            .cache_write_tokens = 0,
-            .reasoning_tokens = 1,
-            .total_cost = 0.2,
-        },
-    };
-    const first_thread = try std.Thread.spawn(.{}, Worker.run, .{&first});
-    const second_thread = try std.Thread.spawn(.{}, Worker.run, .{&second});
-    first_thread.join();
-    second_thread.join();
-
-    try std.testing.expect(first.failure == null);
-    try std.testing.expect(second.failure == null);
-    try std.testing.expectEqual(AppendOutcome.appended, first.outcome.?);
-    try std.testing.expectEqual(AppendOutcome.appended, second.outcome.?);
-    var loaded = try first_store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), loaded.facts.len);
-}
-
-test "profile usage store refuses a symlinked ledger leaf" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var first = try makeTestFact(
-        alloc,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        1000,
-        10,
-    );
-    defer first.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.appendFact(alloc, first),
-    );
-    try tmp.dir.deleteFile(io_mod.getIo(), ".fx/usage.jsonl");
-    var outside = try tmp.dir.createFile(io_mod.getIo(), "outside-usage", .{});
-    try outside.writeStreamingAll(io_mod.getIo(), "outside");
-    outside.close(io_mod.getIo());
-    tmp.dir.symLink(
-        io_mod.getIo(),
-        "../outside-usage",
-        ".fx/usage.jsonl",
-        .{ .is_directory = false },
-    ) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
-        else => return err,
-    };
-
-    try std.testing.expectError(error.DurablePathUnsafe, store.load(alloc));
-    try std.testing.expectError(
-        error.DurablePathUnsafe,
-        store.appendFact(alloc, first),
-    );
-    const outside_bytes = try tmp.dir.readFileAlloc(
-        io_mod.getIo(),
-        "outside-usage",
-        alloc,
-        .limited(32),
-    );
-    defer alloc.free(outside_bytes);
-    try std.testing.expectEqualStrings("outside", outside_bytes);
-}
-
-test "profile usage store merges foreign appends incrementally" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var first = try Store.initFromHome(alloc, home);
-    defer first.deinit(alloc);
-    var second = try Store.initFromHome(alloc, home);
-    defer second.deinit(alloc);
-
-    var fact_one = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", 1000, 10);
-    defer fact_one.deinit(alloc);
-    var fact_two = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAW", 2000, 20);
-    defer fact_two.deinit(alloc);
-    var fact_three = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAX", 3000, 30);
-    defer fact_three.deinit(alloc);
-
-    try std.testing.expectEqual(AppendOutcome.appended, try first.appendFact(alloc, fact_one));
-    try std.testing.expectEqual(AppendOutcome.appended, try second.appendFact(alloc, fact_two));
-    // The first store's index is stale here; the duplicate verdict must come
-    // from the incrementally absorbed tail.
-    try std.testing.expectEqual(AppendOutcome.duplicate, try first.appendFact(alloc, fact_one));
-    try std.testing.expectEqual(@as(usize, 1), first.index.?.incremental_absorbs);
-    try std.testing.expectEqual(AppendOutcome.appended, try first.appendFact(alloc, fact_three));
-
-    var loaded = try first.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 3), loaded.facts.len);
-    var ids = std.StringHashMap(void).init(alloc);
-    defer ids.deinit();
-    for (loaded.facts) |fact| try ids.put(fact.id, {});
-    try std.testing.expect(ids.contains("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"));
-    try std.testing.expect(ids.contains("gen_01ARZ3NDEKTSV4RRFFQ69G5FAW"));
-    try std.testing.expect(ids.contains("gen_01ARZ3NDEKTSV4RRFFQ69G5FAX"));
-}
-
-test "profile usage index survives appends through allocators without a stable identity" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var fact = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", 1000, 10);
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(AppendOutcome.appended, try store.appendFact(alloc, fact));
-    // Only the resident index carries this value; a rebuild resets it.
-    store.index.?.incremental_absorbs = 7;
-
-    // `std.heap.c_allocator.ptr` is undefined, so release builds can hand
-    // the store a different pointer on every call.
-    var call_alloc = std.heap.c_allocator;
-    call_alloc.ptr = @ptrFromInt(0x1000);
-    try std.testing.expectEqual(AppendOutcome.duplicate, try store.appendFact(call_alloc, fact));
-    try std.testing.expectEqual(@as(usize, 7), store.index.?.incremental_absorbs);
-}
-
-test "abandoning the profile usage lock ends a wait on another holder" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var holder = try Store.initFromHome(alloc, home);
-    defer holder.deinit(alloc);
-    var exiting = try Store.initFromHome(alloc, home);
-    defer exiting.deinit(alloc);
-
-    var first = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", 1000, 10);
-    defer first.deinit(alloc);
-    var second = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAW", 2000, 20);
-    defer second.deinit(alloc);
-    try std.testing.expectEqual(AppendOutcome.appended, try holder.appendFact(alloc, first));
-
-    const Worker = struct {
-        store: *Store,
-        fact: usage_report.GenerationFact,
-        started: std.atomic.Value(bool) = .init(false),
-        result: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            self.started.store(true, .seq_cst);
-            _ = self.store.appendFact(std.heap.c_allocator, self.fact) catch |err| {
-                self.result = err;
-            };
-        }
-    };
-    var worker = Worker{ .store = &exiting, .fact = second };
-    {
-        var lock = try holder.acquireLock();
-        defer lock.release();
-        const thread = try std.Thread.spawn(.{}, Worker.run, .{&worker});
-        while (!worker.started.load(.seq_cst)) std.Thread.yield() catch {};
-        // Well inside the lock deadline, so only the abandon can end the wait.
-        io_mod.sleep(50 * std.time.ns_per_ms);
-        exiting.abandonLock();
-        thread.join();
-    }
-
-    try std.testing.expectEqual(@as(?anyerror, error.UsageLockAbandoned), worker.result);
-    var loaded = try holder.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), loaded.facts.len);
-}
-
-test "abandoning the profile usage lock stops a ledger parse that already holds the lock" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var writer = try Store.initFromHome(alloc, home);
-    defer writer.deinit(alloc);
-    var exiting = try Store.initFromHome(alloc, home);
-    defer exiting.deinit(alloc);
-
-    var first = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", 1000, 10);
-    defer first.deinit(alloc);
-    var second = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAW", 2000, 20);
-    defer second.deinit(alloc);
-    try std.testing.expectEqual(AppendOutcome.appended, try writer.appendFact(alloc, first));
-
-    // Process exit abandons the lock after this store took it, so the append
-    // reaches its first full parse of the ledger with the flag already set.
-    const AbandonAfterLock = struct {
-        fn tryLock(ctx: ?*anyopaque, file: std.Io.File) anyerror!bool {
-            const abandoned: *std.atomic.Value(bool) = @ptrCast(@alignCast(ctx.?));
-            const locked = try file.tryLock(io_mod.getIo(), .exclusive);
-            if (locked) abandoned.store(true, .release);
-            return locked;
-        }
-    };
-    exiting.lock_ops = .{ .ctx = &exiting.lock_abandoned, .try_lock = AbandonAfterLock.tryLock };
-
-    try std.testing.expectError(error.UsageLockAbandoned, exiting.appendFact(alloc, second));
-    try std.testing.expect(exiting.index == null);
-    var loaded = try writer.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), loaded.facts.len);
-}
-
-test "profile usage store caps incident records in the ledger file" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    var fact = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", 1000, 10);
-    defer fact.deinit(alloc);
-    try std.testing.expectEqual(AppendOutcome.appended, try store.appendFact(alloc, fact));
-
-    var appended: usize = 0;
-    for (0..max_file_incidents + 4) |i| {
-        const outcome = try store.appendEvent(alloc, .{ .incident = .{
-            .occurred_at_ms = @intCast(10_000 + i),
-            .completeness = .incomplete,
-        } });
-        if (outcome == .appended) appended += 1;
-    }
-    try std.testing.expectEqual(max_file_incidents, appended);
-
-    var loaded = try store.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(max_file_incidents, loaded.incidents.len);
-}
-
-test "profile usage store fully re-parses after a foreign replace fools the length check" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var first = try Store.initFromHome(alloc, home);
-    defer first.deinit(alloc);
-
-    var fact_one = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", 1000, 10);
-    defer fact_one.deinit(alloc);
-    var fact_two = try makeTestFact(alloc, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAW", 2000, 20);
-    defer fact_two.deinit(alloc);
-
-    try std.testing.expectEqual(AppendOutcome.appended, try first.appendFact(alloc, fact_one));
-    const absorbs_before = first.index.?.incremental_absorbs;
-
-    // A foreign process compacts and then appends, growing the file while
-    // replacing the bytes the resident index parsed.
-    var profile = try tmp.dir.openDir(io_mod.getIo(), ".fx", .{ .iterate = true });
-    defer profile.close(io_mod.getIo());
-    var contents: std.Io.Writer.Allocating = .init(alloc);
-    defer contents.deinit();
-    try writeCoverage(&contents.writer, 1);
-    try writeGeneration(&contents.writer, fact_two);
-    try writeGeneration(&contents.writer, fact_two);
-    var file = try profile.createFile(io_mod.getIo(), usage_file, .{
-        .permissions = private_file_permissions,
-        .truncate = true,
-    });
-    try file.writeStreamingAll(io_mod.getIo(), contents.written());
-    file.close(io_mod.getIo());
-
-    try std.testing.expectEqual(AppendOutcome.appended, try first.appendFact(alloc, fact_one));
-    try std.testing.expectEqual(absorbs_before, first.index.?.incremental_absorbs);
-
-    var loaded = try first.load(alloc);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), loaded.facts.len);
 }

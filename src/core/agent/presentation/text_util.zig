@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -44,7 +64,6 @@ fn isEscapablePunctuation(byte: u8) bool {
 
 pub fn isEscapedPunctuationAt(text: []const u8, index: usize) bool {
     if (index == 0 or index >= text.len or !isEscapablePunctuation(text[index])) return false;
-
     var slash_count: usize = 0;
     var cursor = index;
     while (cursor > 0 and text[cursor - 1] == '\\') : (cursor -= 1) {
@@ -68,7 +87,6 @@ pub fn appendEscapedPunctuation(alloc: Allocator, out: *std.ArrayList(u8), text:
 
 pub fn withoutTerminalHardBreakMarker(line: []const u8, line_has_lf: bool) []const u8 {
     if (!line_has_lf or line.len == 0 or line[line.len - 1] != '\\') return line;
-
     var slash_start = line.len;
     while (slash_start > 0 and line[slash_start - 1] == '\\') : (slash_start -= 1) {}
     if ((line.len - slash_start) % 2 == 0) return line;

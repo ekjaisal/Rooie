@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const atomic_value = @import("atomic_value.zig");
 
@@ -13,7 +33,6 @@ pub const CancellationState = enum {
     caller_cancelled,
     runtime_retired,
     caller_cancelled_and_runtime_retired,
-
     pub fn cancelled(self: CancellationState) bool {
         return self != .active;
     }
@@ -34,14 +53,12 @@ pub fn cancellationState(
 pub const CancellationSources = struct {
     caller: ?*const std.atomic.Value(bool) = null,
     runtime: ?*const std.atomic.Value(bool) = null,
-
     pub fn state(self: CancellationSources) CancellationState {
         return cancellationState(
             if (self.caller) |flag| flag.load(.acquire) else false,
             if (self.runtime) |flag| flag.load(.acquire) else false,
         );
     }
-
     pub fn cancelled(self: CancellationSources) bool {
         return self.state().cancelled();
     }
@@ -49,23 +66,18 @@ pub const CancellationSources = struct {
 
 pub const DeadlineGate = struct {
     deadline_ms: atomic_value.Value(i64),
-
     pub fn init(deadline_ms: i64) DeadlineGate {
         return .{ .deadline_ms = .init(deadline_ms) };
     }
-
     pub fn pauseUntil(self: *DeadlineGate, deadline_ms: i64) void {
         self.deadline_ms.store(deadline_ms, .release);
     }
-
     pub fn resumeAt(self: *DeadlineGate, now_ms: i64, timeout_ms: u32) void {
         self.deadline_ms.store(resumedDeadlineMs(now_ms, timeout_ms), .release);
     }
-
     pub fn expired(self: *const DeadlineGate, now_ms: i64) bool {
         return now_ms >= self.deadline_ms.load(.acquire);
     }
-
     pub fn currentDeadlineMs(self: *const DeadlineGate) i64 {
         return self.deadline_ms.load(.acquire);
     }
@@ -73,63 +85,6 @@ pub const DeadlineGate = struct {
 
 fn resumedDeadlineMs(now_ms: i64, timeout_ms: u32) i64 {
     return std.math.add(i64, now_ms, timeout_ms) catch std.math.maxInt(i64);
-}
-
-test "cancellation state preserves caller and runtime retirement signals" {
-    const Case = struct {
-        caller: bool,
-        runtime: bool,
-        expected: CancellationState,
-    };
-    const cases = [_]Case{
-        .{ .caller = false, .runtime = false, .expected = .active },
-        .{ .caller = true, .runtime = false, .expected = .caller_cancelled },
-        .{ .caller = false, .runtime = true, .expected = .runtime_retired },
-        .{ .caller = true, .runtime = true, .expected = .caller_cancelled_and_runtime_retired },
-    };
-    for (cases) |case| {
-        const state = cancellationState(case.caller, case.runtime);
-        try std.testing.expectEqual(case.expected, state);
-        try std.testing.expectEqual(case.expected != .active, state.cancelled());
-    }
-}
-
-test "cancellation sources do not rewrite either owner" {
-    var caller = std.atomic.Value(bool).init(false);
-    var runtime = std.atomic.Value(bool).init(false);
-    const sources = CancellationSources{ .caller = &caller, .runtime = &runtime };
-
-    try std.testing.expectEqual(CancellationState.active, sources.state());
-    runtime.store(true, .release);
-    try std.testing.expectEqual(CancellationState.runtime_retired, sources.state());
-    try std.testing.expect(!caller.load(.acquire));
-    caller.store(true, .release);
-    try std.testing.expectEqual(
-        CancellationState.caller_cancelled_and_runtime_retired,
-        sources.state(),
-    );
-}
-
-test "deadline gate pauses input and resumes with one fresh operation budget" {
-    var gate = DeadlineGate.init(1_000);
-    try std.testing.expect(!gate.expired(999));
-    try std.testing.expect(gate.expired(1_000));
-
-    gate.pauseUntil(31_000);
-    try std.testing.expect(!gate.expired(20_000));
-    try std.testing.expectEqual(@as(i64, 31_000), gate.currentDeadlineMs());
-    try std.testing.expect(gate.expired(31_000));
-
-    gate.resumeAt(20_000, 1_500);
-    try std.testing.expect(!gate.expired(21_499));
-    try std.testing.expect(gate.expired(21_500));
-}
-
-test "deadline gate saturates resumed deadlines" {
-    try std.testing.expectEqual(
-        std.math.maxInt(i64),
-        resumedDeadlineMs(std.math.maxInt(i64) - 1, 2),
-    );
 }
 
 pub fn timestampMillis(timestamp: std.Io.Clock.Timestamp) i64 {

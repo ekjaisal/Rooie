@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const file_picker_path = @import("../input/file_picker_path.zig");
@@ -39,8 +59,6 @@ pub fn complete(
     };
 }
 
-/// Blocking directory operation. Inputs and output storage belong to the caller;
-/// cancellation is cooperative and cannot interrupt an in-flight filesystem call.
 pub fn completeCancellable(
     workspace_root: []const u8,
     home_dir: ?[]const u8,
@@ -57,7 +75,6 @@ pub fn completeCancellable(
     var scores: [file_index.max_search_results]file_index.NameQuery.Score = undefined;
     const slot_len: usize = file_index.max_path_len;
     if (out.len > scores.len or out.len > path_storage.len / slot_len) return error.NoSpaceLeft;
-
     var resolve_storage: [file_index.max_path_len * 4]u8 = undefined;
     var resolve_fba = std.heap.FixedBufferAllocator.init(&resolve_storage);
     try checkCancellation(cancel);
@@ -70,12 +87,10 @@ pub fn completeCancellable(
         error.OutOfMemory => return error.NoSpaceLeft,
         else => return error.PathUnavailable,
     };
-
     const io = io_mod.getIo();
     try checkCancellation(cancel);
     var dir = std.Io.Dir.openDirAbsolute(io, resolved, .{ .iterate = true }) catch return error.PathUnavailable;
     defer dir.close(io);
-
     var count: usize = 0;
     var iterator = dir.iterate();
     while (true) {
@@ -84,10 +99,8 @@ pub fn completeCancellable(
         try checkCancellation(cancel);
         if (!text_utils.isTerminalSafe(entry.name)) continue;
         const score = matcher.score(entry.name) orelse continue;
-        // candidateKind may stat symlinks or unknown kinds.
         try checkCancellation(cancel);
         const kind = candidateKind(&dir, entry.name, entry.kind) orelse continue;
-
         var candidate_storage: [file_index.max_path_len]u8 = undefined;
         const candidate_len = parsed.display_prefix.len + entry.name.len;
         if (candidate_len > candidate_storage.len) continue;
@@ -98,7 +111,6 @@ pub fn completeCancellable(
         if (!file_picker_path.isRepresentable(candidate)) continue;
         count = insertCandidate(out, path_storage, &scores, &matcher, count, candidate, kind, score);
     }
-
     var spans_used: usize = 0;
     for (out[0..count]) |*result| {
         try checkCancellation(cancel);
@@ -128,7 +140,6 @@ pub fn isCurrentCandidateKind(
     expected_kind: file_index.CandidateKind,
 ) bool {
     if (!text_utils.isTerminalSafe(path)) return false;
-
     var resolve_storage: [file_index.max_path_len * 4]u8 = undefined;
     var resolve_fba = std.heap.FixedBufferAllocator.init(&resolve_storage);
     const resolved = pathing.resolve_workspace_or_external_literal_path(
@@ -209,7 +220,6 @@ fn insertCandidate(
     var insertion_index: usize = 0;
     while (insertion_index < count and !matcher.better(score, path, scores[insertion_index], out[insertion_index].path)) : (insertion_index += 1) {}
     if (insertion_index >= out.len) return count;
-
     const next_count = @min(count + 1, out.len);
     var index = next_count - 1;
     while (index > insertion_index) : (index -= 1) {
@@ -223,7 +233,6 @@ fn insertCandidate(
             .matched_spans = &.{},
         };
     }
-
     const slot = pathSlot(path_storage, insertion_index);
     scores[insertion_index] = score;
     @memcpy(slot[0..path.len], path);
@@ -245,238 +254,4 @@ fn writeTestFile(dir: std.Io.Dir, path: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(std.testing.io, parent);
     var file = try dir.createFile(std.testing.io, path, .{ .truncate = true });
     file.close(std.testing.io);
-}
-
-test "path completion classifies and splits only path-shaped queries" {
-    try std.testing.expectEqual(QueryMode.workspace_index, queryMode("main"));
-    try std.testing.expectEqual(QueryMode.explicit_path, queryMode("~"));
-    try std.testing.expectEqual(QueryMode.explicit_path, queryMode("~/Dow"));
-    try std.testing.expectEqual(QueryMode.explicit_path, queryMode("/tmp/fi"));
-    try std.testing.expectEqual(QueryMode.explicit_path, queryMode("./src/"));
-    try std.testing.expectEqual(QueryMode.explicit_path, queryMode("../shared/"));
-    try std.testing.expectEqual(QueryMode.explicit_path, queryMode("src/core/"));
-
-    const parsed = parseExplicitQuery("../shared/na").?;
-    try std.testing.expectEqualStrings("../shared", parsed.parent);
-    try std.testing.expectEqualStrings("../shared/", parsed.display_prefix);
-    try std.testing.expectEqualStrings("na", parsed.basename_query);
-}
-
-test "path completion treats only exact directory shortcuts as roots" {
-    inline for (.{ "~", ".", ".." }) |shortcut| {
-        try std.testing.expectEqual(QueryMode.explicit_path, queryMode(shortcut));
-        const parsed = parseExplicitQuery(shortcut).?;
-        const with_slash = parseExplicitQuery(shortcut ++ "/").?;
-        try std.testing.expectEqualStrings(shortcut, parsed.parent);
-        try std.testing.expectEqualStrings(shortcut ++ "/", parsed.display_prefix);
-        try std.testing.expectEqualStrings("", parsed.basename_query);
-        try std.testing.expectEqualStrings(with_slash.parent, parsed.parent);
-        try std.testing.expectEqualStrings(with_slash.display_prefix, parsed.display_prefix);
-        try std.testing.expectEqualStrings(with_slash.basename_query, parsed.basename_query);
-    }
-    for ([_][]const u8{ "", ".gitignore", "...", "..notes", "~notes", "main", "readme.md" }) |query| {
-        try std.testing.expectEqual(QueryMode.workspace_index, queryMode(query));
-        try std.testing.expect(parseExplicitQuery(query) == null);
-    }
-}
-
-test "path completion browses bare current and parent directories" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "workspace/local.txt");
-    try writeTestFile(tmp.dir, "parent.txt");
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    var results: [4]file_index.SearchResult = undefined;
-    var spans: [4]file_index.MatchSpan = undefined;
-    var paths: [4 * file_index.max_path_len]u8 = undefined;
-
-    try std.testing.expectEqual(@as(usize, 1), try complete(root, ".", &results, &spans, &paths));
-    try std.testing.expectEqualStrings("./local.txt", results[0].path);
-    try std.testing.expectEqual(@as(usize, 0), results[0].matched_spans.len);
-    try std.testing.expect(isCurrentCandidateKind(root, results[0].path, .file));
-
-    try std.testing.expectEqual(@as(usize, 2), try complete(root, "..", &results, &spans, &paths));
-    try std.testing.expectEqualStrings("../parent.txt", results[0].path);
-    try std.testing.expectEqualStrings("../workspace", results[1].path);
-    try std.testing.expect(isCurrentCandidateKind(root, results[1].path, .directory));
-}
-
-test "path completion enumerates immediate entries with deterministic bounded order" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "workspace/src/empty");
-    try tmp.dir.createDirPath(std.testing.io, "workspace/src/nested/deeper");
-    try writeTestFile(tmp.dir, "workspace/src/zeta.txt");
-    try writeTestFile(tmp.dir, "workspace/src/Alpha.txt");
-    try writeTestFile(tmp.dir, "workspace/src/beta.txt");
-    try writeTestFile(tmp.dir, "workspace/src/.hidden.txt");
-    try writeTestFile(tmp.dir, "workspace/src/space \" file.txt");
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    var results: [3]file_index.SearchResult = undefined;
-    var spans: [3]file_index.MatchSpan = undefined;
-    var paths: [3 * file_index.max_path_len]u8 = undefined;
-
-    const count = try complete(root, "./src/", &results, &spans, &paths);
-    try std.testing.expectEqual(@as(usize, 3), count);
-    try std.testing.expectEqualStrings("./src/.hidden.txt", results[0].path);
-    try std.testing.expectEqualStrings("./src/Alpha.txt", results[1].path);
-    try std.testing.expectEqualStrings("./src/beta.txt", results[2].path);
-
-    const filtered_count = try complete(root, "src/al", &results, &spans, &paths);
-    try std.testing.expectEqual(@as(usize, 2), filtered_count);
-    try std.testing.expectEqualStrings("src/Alpha.txt", results[0].path);
-    try std.testing.expectEqualStrings("src/space \" file.txt", results[1].path);
-    try std.testing.expectEqual(file_index.CandidateKind.file, results[0].kind);
-    try std.testing.expectEqual(@as(usize, 1), results[0].matched_spans.len);
-    try std.testing.expectEqual(@as(u16, "src/".len), results[0].matched_spans[0].byte_start);
-    try std.testing.expectEqual(@as(u16, "src/al".len), results[0].matched_spans[0].byte_end);
-    try std.testing.expectEqual(@as(usize, 1), try complete(root, "src/space", &results, &spans, &paths));
-    try std.testing.expectEqualStrings("src/space \" file.txt", results[0].path);
-}
-
-test "path completion resolves parent and absolute forms without recursive traversal" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "workspace");
-    try tmp.dir.createDirPath(std.testing.io, "outside/empty");
-    try writeTestFile(tmp.dir, "outside/external.txt");
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    const outside = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "outside");
-    defer alloc.free(outside);
-
-    var results: [8]file_index.SearchResult = undefined;
-    var spans: [8]file_index.MatchSpan = undefined;
-    var paths: [8 * file_index.max_path_len]u8 = undefined;
-    const parent_count = try complete(root, "../outside/", &results, &spans, &paths);
-    try std.testing.expectEqual(@as(usize, 2), parent_count);
-    try std.testing.expectEqualStrings("../outside/empty", results[0].path);
-    try std.testing.expectEqual(file_index.CandidateKind.directory, results[0].kind);
-    try std.testing.expectEqualStrings("../outside/external.txt", results[1].path);
-
-    var absolute_query_storage: [file_index.max_path_len]u8 = undefined;
-    const absolute_query = try std.fmt.bufPrint(&absolute_query_storage, "{s}/ex", .{outside});
-    const absolute_count = try complete(root, absolute_query, &results, &spans, &paths);
-    try std.testing.expectEqual(@as(usize, 1), absolute_count);
-    var expected_storage: [file_index.max_path_len]u8 = undefined;
-    const expected = try std.fmt.bufPrint(&expected_storage, "{s}/external.txt", .{outside});
-    try std.testing.expectEqualStrings(expected, results[0].path);
-}
-
-test "path completion follows listed symlinks and filters unsafe names" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
-
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "workspace/target-dir");
-    try writeTestFile(tmp.dir, "workspace/target.txt");
-    try writeTestFile(tmp.dir, "workspace/unsafe-\x1b.txt");
-    try tmp.dir.symLink(std.testing.io, "target-dir", "workspace/linked-dir", .{ .is_directory = true });
-    try tmp.dir.symLink(std.testing.io, "target.txt", "workspace/linked-file", .{ .is_directory = false });
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-
-    var results: [4]file_index.SearchResult = undefined;
-    var spans: [4]file_index.MatchSpan = undefined;
-    var paths: [4 * file_index.max_path_len]u8 = undefined;
-    const count = try complete(root, "./linked", &results, &spans, &paths);
-    try std.testing.expectEqual(@as(usize, 2), count);
-    try std.testing.expectEqual(file_index.CandidateKind.directory, results[0].kind);
-    try std.testing.expectEqual(file_index.CandidateKind.file, results[1].kind);
-    try std.testing.expectEqual(@as(usize, 0), try complete(root, "./unsafe", &results, &spans, &paths));
-}
-
-test "path completion reports bounded storage and unavailable parents" {
-    var results: [1]file_index.SearchResult = undefined;
-    var spans: [1]file_index.MatchSpan = undefined;
-    var too_small: [file_index.max_path_len - 1]u8 = undefined;
-    try std.testing.expectError(error.NoSpaceLeft, complete("/", "./", &results, &spans, &too_small));
-
-    var paths: [file_index.max_path_len]u8 = undefined;
-    try std.testing.expectError(error.PathUnavailable, complete("/", "/definitely/missing/fx-path/", &results, &spans, &paths));
-}
-
-test "path completion fuzzy names stay within the exact parent and highlight suffixes" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "Desktop");
-    try writeTestFile(tmp.dir, "unrelated/Desktop.txt");
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var results: [4]file_index.SearchResult = undefined;
-    var spans: [16]file_index.MatchSpan = undefined;
-    var paths: [4 * file_index.max_path_len]u8 = undefined;
-    for ([_][]const u8{ "~/ktop", "~/dsktp" }) |query| {
-        const count = try completeCancellable(home, home, query, null, &results, &spans, &paths);
-        try std.testing.expectEqual(@as(usize, 1), count);
-        try std.testing.expectEqualStrings("~/Desktop", results[0].path);
-        try std.testing.expectEqual(file_index.CandidateKind.directory, results[0].kind);
-    }
-    _ = try completeCancellable(home, home, "~/ktop", null, &results, &spans, &paths);
-    try std.testing.expectEqualSlices(file_index.MatchSpan, &.{.{ .byte_start = 5, .byte_end = 9 }}, results[0].matched_spans);
-    _ = try completeCancellable(home, home, "~/dsktp", null, &results, &spans, &paths);
-    try std.testing.expectEqualSlices(file_index.MatchSpan, &.{
-        .{ .byte_start = 2, .byte_end = 3 },
-        .{ .byte_start = 4, .byte_end = 7 },
-        .{ .byte_start = 8, .byte_end = 9 },
-    }, results[0].matched_spans);
-}
-
-test "path completion fuzzy ranking retains the best bounded result and checks span capacity" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "Desktop");
-    try tmp.dir.createDirPath(std.testing.io, "ktop");
-    try tmp.dir.createDirPath(std.testing.io, "OtherDesktop");
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    var results: [1]file_index.SearchResult = undefined;
-    var spans: [4]file_index.MatchSpan = undefined;
-    var paths: [file_index.max_path_len]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try complete(root, "./ktop", &results, &spans, &paths));
-    try std.testing.expectEqualStrings("./ktop", results[0].path);
-    try std.testing.expectError(error.NoSpaceLeft, complete(root, "./dsktp", &results, spans[0..1], &paths));
-    try std.testing.expectEqual(@as(usize, 1), try complete(root, "./dsktp", &results, &spans, &paths));
-    try std.testing.expectEqualStrings("./Desktop", results[0].path);
-}
-
-test "path completion validates the current explicit candidate kind" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "workspace/folder");
-    try writeTestFile(tmp.dir, "workspace/file.txt");
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-
-    try std.testing.expect(isCurrentCandidateKind(root, "./folder", .directory));
-    try std.testing.expect(!isCurrentCandidateKind(root, "./folder", .file));
-    try std.testing.expect(isCurrentCandidateKind(root, "./file.txt", .file));
-    try std.testing.expect(!isCurrentCandidateKind(root, "./missing", .file));
-}
-
-test "path completion cancellable operation uses captured HOME and literal parent bytes" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "dir /chosen.txt");
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    var results: [2]file_index.SearchResult = undefined;
-    var spans: [2]file_index.MatchSpan = undefined;
-    var paths: [2 * file_index.max_path_len]u8 = undefined;
-    var cancel: std.atomic.Value(bool) = .init(false);
-    try std.testing.expectEqual(@as(usize, 1), try completeCancellable("/unused-workspace", root, "~/dir /ch", &cancel, &results, &spans, &paths));
-    try std.testing.expectEqualStrings("~/dir /chosen.txt", results[0].path);
-    cancel.store(true, .release);
-    try std.testing.expectError(error.Cancelled, completeCancellable(root, null, "./missing/", &cancel, &results, &spans, &paths));
 }

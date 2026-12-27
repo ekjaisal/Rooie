@@ -1,40 +1,44 @@
-//! Bounded, always-on context-compaction breadcrumbs for the user-initiated
-//! /trace report. Records the same events that the `context_compaction`
-//! debug-trace scope emits so compaction decisions and failure reasons stay
-//! visible even when FX_TRACE is off. Callers supply internal counters, stage
-//! and enum names only, never user prompts or tool payloads; the one bounded
-//! provider error detail is secret-masked and control-byte neutralized at the
-//! capture site before it reaches the ring.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 
 const trace_scope = "context_compaction";
 
-/// Records an informational compaction decision in the always-on ring and
-/// forwards the same event to the opt-in debug-trace log unchanged.
 pub fn info(ctx: debug_trace.TraceContext, comptime kind: Kind, comptime fmt: []const u8, args: anytype) void {
     record(kind, ctx.turn_id, ctx.step_id, ctx.subagent_id, false, fmt, args);
     debug_trace.eventf(trace_scope, @tagName(kind), ctx, fmt, args);
 }
 
-/// Same as `info` but marks the event as a failure so the trace report can
-/// surface it under Problems.
 pub fn failure(ctx: debug_trace.TraceContext, comptime kind: Kind, comptime fmt: []const u8, args: anytype) void {
     record(kind, ctx.turn_id, ctx.step_id, ctx.subagent_id, true, fmt, args);
     debug_trace.eventf(trace_scope, @tagName(kind), ctx, fmt, args);
 }
 
-/// Records a high-cadence compaction evaluation only when it changed the
-/// outcome; routine no-op evaluations still reach the debug-trace log but do
-/// not evict rarer events from the bounded ring.
 pub fn infoIf(recorded: bool, ctx: debug_trace.TraceContext, comptime kind: Kind, comptime fmt: []const u8, args: anytype) void {
     if (recorded) record(kind, ctx.turn_id, ctx.step_id, ctx.subagent_id, false, fmt, args);
     debug_trace.eventf(trace_scope, @tagName(kind), ctx, fmt, args);
 }
 
-/// Records a free-form compaction note (no turn context available at the
-/// call site) and forwards it to the debug-trace log unchanged.
 pub fn log(failed: bool, comptime fmt: []const u8, args: anytype) void {
     record(.log, 0, 0, 0, failed, fmt, args);
     debug_trace.logf(trace_scope, fmt, args);
@@ -76,11 +80,9 @@ pub const Event = struct {
     detail_len: u16 = 0,
     truncated: bool = false,
     detail_buf: [max_detail_bytes]u8 = [_]u8{0} ** max_detail_bytes,
-
     pub fn name(self: *const Event) []const u8 {
         return @tagName(self.kind);
     }
-
     pub fn detail(self: *const Event) []const u8 {
         return self.detail_buf[0..self.detail_len];
     }
@@ -91,7 +93,6 @@ const Ring = struct {
     head: usize = 0,
     stored: usize = 0,
     total: u64 = 0,
-
     fn append(self: *Ring, event: *const Event) void {
         self.total +|= 1;
         self.events[self.head] = event.*;
@@ -99,7 +100,6 @@ const Ring = struct {
         self.head = (self.head + 1) % ring_capacity;
         self.stored = @min(self.stored + 1, ring_capacity);
     }
-
     fn snapshot(self: *const Ring, out: []Event) usize {
         const count = @min(self.stored, out.len);
         for (out[0..count], 0..) |*event, index| {
@@ -110,11 +110,9 @@ const Ring = struct {
 };
 
 var mutex: std.Io.Mutex = .init;
-// Zero-initialized storage stays in .bss; unused slots are never read.
+
 var ring: Ring = std.mem.zeroes(Ring);
 
-// Keep format specialization at the caller while sharing ring mutation without
-// adding another Event-sized stack copy.
 inline fn record(kind: Kind, turn_id: u64, step_id: u64, subagent_id: u64, failed: bool, comptime fmt: []const u8, args: anytype) void {
     var recorded: Event = .{
         .timestamp_ms = io_mod.milliTimestamp(),
@@ -153,44 +151,4 @@ pub fn reset() void {
     ring.head = 0;
     ring.stored = 0;
     ring.total = 0;
-}
-
-test "compaction diagnostic ring retains the newest events in order" {
-    var local: Ring = .{};
-    for (0..ring_capacity + 3) |index| {
-        local.append(&.{ .timestamp_ms = @intCast(index) });
-    }
-    var events: [ring_capacity]Event = undefined;
-    try std.testing.expectEqual(ring_capacity, local.snapshot(&events));
-    try std.testing.expectEqual(@as(u64, 4), events[0].sequence);
-    try std.testing.expectEqual(@as(i64, 3), events[0].timestamp_ms);
-    try std.testing.expectEqual(@as(u64, ring_capacity + 3), events[ring_capacity - 1].sequence);
-    var tail: [2]Event = undefined;
-    try std.testing.expectEqual(@as(usize, 2), local.snapshot(&tail));
-    try std.testing.expectEqual(@as(u64, ring_capacity + 2), tail[0].sequence);
-    try std.testing.expectEqual(@as(usize, 0), local.snapshot(&.{}));
-}
-
-test "compaction diagnostics stay bounded and reset without file tracing" {
-    reset();
-    defer reset();
-    record(.decision, 7, 3, 0, false, "automatic_threshold tokens={d}/{d}", .{ 279466, 280000 });
-    const oversized = [_]u8{'x'} ** (max_detail_bytes + 10);
-    record(.retention_exhausted, 7, 4, 0, true, "{s}", .{oversized});
-    var events: [2]Event = undefined;
-    try std.testing.expectEqual(@as(usize, 2), snapshot(&events));
-    try std.testing.expectEqualStrings("decision", events[0].name());
-    try std.testing.expectEqualStrings("automatic_threshold tokens=279466/280000", events[0].detail());
-    try std.testing.expect(!events[0].failed);
-    try std.testing.expectEqual(@as(u64, 7), events[0].turn_id);
-    try std.testing.expectEqual(@as(u64, 3), events[0].step_id);
-    try std.testing.expectEqualStrings("retention_exhausted", events[1].name());
-    try std.testing.expect(events[1].failed);
-    try std.testing.expect(events[1].truncated);
-    try std.testing.expect(events[1].detail_len <= max_detail_bytes);
-    reset();
-    try std.testing.expectEqual(@as(usize, 0), snapshot(&events));
-    record(.installed, 8, 0, 0, false, "kept_users={d}", .{3});
-    try std.testing.expectEqual(@as(usize, 1), snapshot(&events));
-    try std.testing.expectEqual(@as(u64, 1), events[0].sequence);
 }

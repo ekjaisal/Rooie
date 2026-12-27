@@ -1,8 +1,22 @@
-//! Local diagnostic collection used by `/trace`.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! This is intentionally separate from `debug_trace.zig`: trace is an opt-in,
-//! low-level event log, while diagnostics are small in-memory summaries that
-//! make the user-initiated trace report useful without requiring tracing.
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const network_metrics = @import("network_metrics.zig");
 const tool_call_metrics = @import("tool_call_metrics.zig");
@@ -60,8 +74,6 @@ pub fn recordToolCall(call: ToolCallMetric) void {
     tool_call_metrics.record(call);
 }
 
-/// Records a model-catalog load, capability lookup, or image gate outcome so
-/// the /trace report can explain capability rejections without FX_TRACE.
 pub fn recordModelCatalogEvent(failed: bool, kind: model_catalog_metrics.Kind, comptime fmt: []const u8, args: anytype) void {
     model_catalog_metrics.record(kind, failed, fmt, args);
 }

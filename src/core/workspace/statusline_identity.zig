@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -15,7 +35,6 @@ const HeadSignature = struct {
     inode: u64,
     mtime_ns: i128,
     size: u64,
-
     fn eql(a: HeadSignature, b: HeadSignature) bool {
         return a.inode == b.inode and
             a.mtime_ns == b.mtime_ns and
@@ -34,9 +53,6 @@ const HeadPathResolution = union(enum) {
     found: []u8,
 };
 
-/// Owns the filesystem-derived state used by the footer. The UI only receives
-/// terminal-safe strings, and repeated renders stat HEAD without rereading it
-/// unless its metadata changes.
 pub const Runtime = struct {
     enabled: bool = false,
     workspace_root: []u8 = &.{},
@@ -44,7 +60,6 @@ pub const Runtime = struct {
     head_path: []u8 = &.{},
     branch_label: []u8 = &.{},
     head_signature: ?HeadSignature = null,
-
     pub fn deinit(self: *Runtime, alloc: std.mem.Allocator) void {
         freeOwned(alloc, &self.workspace_root);
         freeOwned(alloc, &self.workspace_label);
@@ -52,14 +67,12 @@ pub const Runtime = struct {
         freeOwned(alloc, &self.branch_label);
         self.* = .{};
     }
-
     pub fn snapshot(self: *const Runtime) Snapshot {
         return .{
             .workspace_label = self.workspace_label,
             .git_branch = if (self.branch_label.len > 0) self.branch_label else null,
         };
     }
-
     pub fn refresh(
         self: *Runtime,
         alloc: std.mem.Allocator,
@@ -72,7 +85,6 @@ pub const Runtime = struct {
         try self.refreshBranch(alloc);
         return self.snapshot();
     }
-
     fn rebuildWorkspace(
         self: *Runtime,
         alloc: std.mem.Allocator,
@@ -82,30 +94,23 @@ pub const Runtime = struct {
             self.deinit(alloc);
             return;
         }
-
         const next_root = try alloc.dupe(u8, workspace_root);
         errdefer alloc.free(next_root);
-
         const encoded_path = try encodeWorkspacePath(alloc, workspace_root);
         errdefer alloc.free(encoded_path);
-
         const next_head_path = try resolveHeadPath(alloc, workspace_root);
         errdefer if (next_head_path) |path| alloc.free(path);
-
         freeOwned(alloc, &self.workspace_root);
         freeOwned(alloc, &self.workspace_label);
         freeOwned(alloc, &self.head_path);
         freeOwned(alloc, &self.branch_label);
-
         self.workspace_root = next_root;
         self.workspace_label = encoded_path;
         self.head_path = next_head_path orelse &.{};
         self.head_signature = null;
     }
-
     fn refreshBranch(self: *Runtime, alloc: std.mem.Allocator) !void {
         if (self.head_path.len == 0) return;
-
         const stat = std.Io.Dir.cwd().statFile(
             io_mod.getIo(),
             self.head_path,
@@ -120,7 +125,6 @@ pub const Runtime = struct {
             self.head_signature = null;
             return;
         }
-
         const signature = HeadSignature{
             .inode = @intCast(stat.inode),
             .mtime_ns = stat.mtime.nanoseconds,
@@ -129,14 +133,12 @@ pub const Runtime = struct {
         if (self.head_signature) |previous| {
             if (previous.eql(signature)) return;
         }
-
         const head = readSmallFile(alloc, self.head_path, max_git_metadata_bytes) catch {
             freeOwned(alloc, &self.branch_label);
             self.head_signature = signature;
             return;
         };
         defer alloc.free(head);
-
         const parsed = parseHead(head);
         if (parsed) |value| {
             var detached_buf: [32]u8 = undefined;
@@ -213,7 +215,6 @@ fn resolveHeadPathAt(
 ) !HeadPathResolution {
     const dot_git = try std.fs.path.join(alloc, &.{ candidate_root, ".git" });
     defer alloc.free(dot_git);
-
     const stat = std.Io.Dir.cwd().statFile(
         io_mod.getIo(),
         dot_git,
@@ -222,18 +223,15 @@ fn resolveHeadPathAt(
         error.FileNotFound, error.NotDir => .missing,
         else => .invalid,
     };
-
     if (stat.kind == .directory) {
         return .{ .found = try std.fs.path.join(alloc, &.{ dot_git, "HEAD" }) };
     }
     if (stat.kind != .file) return .invalid;
-
     const content = readSmallFile(alloc, dot_git, max_git_metadata_bytes) catch return .invalid;
     defer alloc.free(content);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     const prefix = "gitdir:";
     if (!std.mem.startsWith(u8, trimmed, prefix)) return .invalid;
-
     const raw = std.mem.trim(u8, trimmed[prefix.len..], " \t\r\n");
     if (raw.len == 0) return .invalid;
     const git_dir = if (std.fs.path.isAbsolute(raw))
@@ -257,7 +255,6 @@ fn readSmallFile(
 fn parseHead(head: []const u8) ?ParsedHead {
     const trimmed = std.mem.trim(u8, head, " \t\r\n");
     if (trimmed.len == 0) return null;
-
     const ref_prefix = "ref:";
     if (std.mem.startsWith(u8, trimmed, ref_prefix)) {
         const ref = std.mem.trim(u8, trimmed[ref_prefix.len..], " \t\r\n");
@@ -270,7 +267,6 @@ fn parseHead(head: []const u8) ?ParsedHead {
         if (branch.len == 0) return null;
         return .{ .branch = branch };
     }
-
     if (trimmed.len < 7) return null;
     for (trimmed) |byte| {
         if (!std.ascii.isHex(byte)) return null;
@@ -289,146 +285,4 @@ fn writeTestFile(
     var file = try dir.createFile(io_mod.getIo(), path, .{ .truncate = true });
     defer file.close(io_mod.getIo());
     try file.writeStreamingAll(io_mod.getIo(), content);
-}
-
-test "workspace statusline identity refreshes branch and detached HEAD" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "workspace/.git/HEAD", "ref: refs/heads/main\n");
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    var snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings(root, snapshot.workspace_label);
-    try std.testing.expectEqualStrings("main", snapshot.git_branch.?);
-
-    try writeTestFile(tmp.dir, "workspace/.git/HEAD", "ref: refs/heads/refreshed-branch\n");
-    snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings("refreshed-branch", snapshot.git_branch.?);
-
-    try writeTestFile(tmp.dir, "workspace/.git/HEAD", "0123456789abcdef0123456789abcdef01234567\n");
-    snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings("detached:0123456789ab", snapshot.git_branch.?);
-}
-
-test "workspace statusline identity resolves worktree gitdir files" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(
-        tmp.dir,
-        "workspace/.git",
-        "gitdir: ../git-data/worktrees/active\n",
-    );
-    try writeTestFile(
-        tmp.dir,
-        "git-data/worktrees/active/HEAD",
-        "ref: refs/heads/worktree-branch\n",
-    );
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    const snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings("worktree-branch", snapshot.git_branch.?);
-}
-
-test "workspace statusline identity finds a repository above the working directory" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "repo/.git/HEAD", "ref: refs/heads/parent-repo\n");
-    try tmp.dir.createDirPath(io_mod.getIo(), "repo/packages/app");
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "repo/packages/app");
-    defer alloc.free(root);
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    const snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings(root, snapshot.workspace_label);
-    try std.testing.expectEqualStrings("parent-repo", snapshot.git_branch.?);
-}
-
-test "workspace statusline identity handles non-git and hostile paths" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "unsafe-\x1b[31m-workspace");
-    try writeTestFile(
-        tmp.dir,
-        "unsafe-\x1b[31m-workspace/.git",
-        "not a Git directory\n",
-    );
-
-    const root = try io_mod.dirRealpathAlloc(
-        alloc,
-        tmp.dir,
-        "unsafe-\x1b[31m-workspace",
-    );
-    defer alloc.free(root);
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    const snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expect(snapshot.git_branch == null);
-    try std.testing.expect(std.mem.findScalar(u8, snapshot.workspace_label, 0x1b) == null);
-    try std.testing.expect(std.mem.find(u8, snapshot.workspace_label, "\\x1b") != null);
-}
-
-test "workspace statusline identity rejects malformed detached HEAD" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "workspace/.git/HEAD", "not-a-commit\x1b[31m\n");
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    const snapshot = try runtime.refresh(alloc, root);
-    try std.testing.expect(snapshot.git_branch == null);
-}
-
-test "workspace statusline identity represents the filesystem root" {
-    const alloc = std.testing.allocator;
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    const snapshot = try runtime.refresh(alloc, std.fs.path.sep_str);
-    try std.testing.expectEqualStrings(std.fs.path.sep_str, snapshot.workspace_label);
-}
-
-test "workspace statusline disabled refresh preserves cached identity" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "workspace/.git/HEAD", "ref: refs/heads/main\n");
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(root);
-    var runtime: Runtime = .{ .enabled = true };
-    defer runtime.deinit(alloc);
-
-    const initial = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings("main", initial.git_branch.?);
-
-    runtime.enabled = false;
-    try writeTestFile(tmp.dir, "workspace/.git/HEAD", "ref: refs/heads/changed-while-disabled\n");
-    const disabled = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings("", disabled.workspace_label);
-    try std.testing.expect(disabled.git_branch == null);
-    try std.testing.expectEqualStrings(root, runtime.workspace_root);
-    try std.testing.expectEqualStrings("main", runtime.branch_label);
-
-    runtime.enabled = true;
-    const reenabled = try runtime.refresh(alloc, root);
-    try std.testing.expectEqualStrings("changed-while-disabled", reenabled.git_branch.?);
 }

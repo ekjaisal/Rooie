@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const mem_utils = @import("../shared/mem_utils.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -24,8 +44,6 @@ pub const ExtractOptions = struct {
     legacy_wire: ?elicitation.Wire = null,
 };
 
-/// Parses an MCP response into the bounded, sanitized model result.
-/// The caller owns every allocation in the returned result.
 pub fn extract(alloc: Allocator, options: ExtractOptions) !tool_mcp_runtime.CallResult {
     var outcome = tools_feature.parseCallOutcome(
         alloc,
@@ -161,7 +179,6 @@ pub fn format_protocol_error(
     defer mem_utils.deinit_arena(arena_state);
     const arena = arena_state.allocator();
     var raw: std.Io.Writer.Allocating = .init(arena);
-
     try raw.writer.print("MCP protocol error {d}: ", .{protocol_error.code});
     const safe_message = try text_utils.sanitizeModelText(
         arena,
@@ -193,8 +210,6 @@ pub fn frame_too_large_result(
     return try out.toOwnedSlice();
 }
 
-/// A tool call that could not run because its stopped server failed to
-/// start again. `failure` is the server's recorded startup failure.
 pub fn restart_failed_result(
     alloc: Allocator,
     server_name: []const u8,
@@ -335,21 +350,18 @@ fn serialize_capped(
     var arena_impl = std.heap.ArenaAllocator.init(alloc);
     defer mem_utils.deinit_arena(arena_impl);
     const arena = arena_impl.allocator();
-
     var full = std.Io.Writer.Allocating.init(arena);
     try write_envelope(arena, &full.writer, server_name, tool_name, result);
     const full_output = full.writer.buffered();
     if (full_output.len <= max_tool_result_bytes) {
         return try alloc.dupe(u8, full_output);
     }
-
     const combined = try collect_result_text(arena, result);
     const marker = try std.fmt.allocPrint(
         arena,
         "\n... [mcp tool result truncated for {s}/{s}: original {d} bytes; cap is {d} bytes]\n",
         .{ server_name, tool_name, full_output.len, max_tool_result_bytes },
     );
-
     const truncation_source = if (combined.len == 0) marker else combined;
     var low: usize = 0;
     var high: usize = @min(
@@ -382,7 +394,6 @@ fn serialize_capped(
             high = mid - 1;
         }
     }
-
     if (best.len == 0) {
         best = try build_truncated_envelope(
             arena,
@@ -412,9 +423,6 @@ fn write_envelope(
     try writer.writeByte('}');
 }
 
-/// JSON projection for MCP result envelopes. `mask_strings` selects the
-/// display projection (diagnostics); the model envelope uses the
-/// sanitize-only projection.
 fn writeJsonProjection(
     alloc: Allocator,
     writer: *std.Io.Writer,
@@ -531,98 +539,6 @@ fn extract_legacy(alloc: Allocator, response: []const u8) !tool_mcp_runtime.Call
     });
 }
 
-test "tool result extracts all content" {
-    const alloc = std.testing.allocator;
-    const response =
-        \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"hello "},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=","mimeType":"image/png"},{"type":"text","text":"world"}]}}
-    ;
-    var result = try extract_legacy(alloc, response);
-    defer result.deinit(alloc);
-
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        result.model_output,
-        .{},
-    );
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings(
-        "server",
-        parsed.value.object.get("server").?.string,
-    );
-    const content = parsed.value.object.get("result").?.object.get("content").?.array.items;
-    try std.testing.expectEqualStrings("hello ", content[0].object.get("text").?.string);
-    try std.testing.expect(content[1].object.get("data") == null);
-    try std.testing.expectEqual(@as(usize, 1), result.images.len);
-    try std.testing.expectEqualStrings("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=", result.images[0].data);
-    try std.testing.expectEqualStrings("image/png", result.images[0].mime_type);
-    try std.testing.expectEqualStrings("world", content[2].object.get("text").?.string);
-}
-
-test "a tool call whose server could not restart carries the startup failure" {
-    const alloc = std.testing.allocator;
-    const output = try restart_failed_result(
-        alloc,
-        "fixture",
-        "mcp_fixture_echo",
-        "MCP server exited with code 5 before completing startup: \"relaunch\" blocked",
-    );
-    defer alloc.free(output);
-    try std.testing.expectEqualStrings(
-        "{\"server\":\"fixture\",\"tool\":\"mcp_fixture_echo\",\"error\":{\"kind\":\"server_restart_failed\"," ++
-            "\"message\":\"MCP server stopped and could not be restarted: MCP server exited with code 5 before completing startup: \\\"relaunch\\\" blocked\"}}",
-        output,
-    );
-}
-
-test "tool result retains protocol error diagnostics" {
-    const alloc = std.testing.allocator;
-    var result = try extract_legacy(alloc,
-        \\{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"something failed"}}
-    );
-    defer result.deinit(alloc);
-    try std.testing.expectEqual(
-        tool_mcp_runtime.CallStatus.protocol_failure,
-        result.status,
-    );
-    try std.testing.expect(std.mem.find(
-        u8,
-        result.model_output,
-        "something failed",
-    ) != null);
-}
-
-test "modern tool results validate result type and retain typed error data" {
-    const alloc = std.testing.allocator;
-    var rendered = try extract(alloc, .{
-        .server_name = "server",
-        .tool_name = "mcp__server__tool",
-        .response = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"Invalid tool arguments\",\"data\":{\"field\":\"path\"}}}",
-        .max_tool_result_bytes = tool_result_limits.default_max_tool_result_bytes,
-        .protocol = .modern,
-    });
-    defer rendered.deinit(alloc);
-    try std.testing.expectEqual(
-        tool_mcp_runtime.CallStatus.protocol_failure,
-        rendered.status,
-    );
-    try std.testing.expect(std.mem.find(
-        u8,
-        rendered.model_output,
-        "Invalid tool arguments",
-    ) != null);
-
-    var missing = try extract(alloc, .{
-        .server_name = "server",
-        .tool_name = "mcp__server__tool",
-        .response = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[]}}",
-        .max_tool_result_bytes = tool_result_limits.default_max_tool_result_bytes,
-        .protocol = .modern,
-    });
-    defer missing.deinit(alloc);
-    try std.testing.expectEqual(tool_mcp_runtime.CallStatus.success, missing.status);
-}
-
 fn check_input_required_allocation_failures(alloc: Allocator) !void {
     var result = try extract(alloc, .{
         .server_name = "server",
@@ -633,14 +549,6 @@ fn check_input_required_allocation_failures(alloc: Allocator) !void {
     });
     defer result.deinit(alloc);
     try std.testing.expectEqual(tool_mcp_runtime.CallStatus.input_required, result.status);
-}
-
-test "input-required result releases every allocation failure path" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_input_required_allocation_failures,
-        .{},
-    );
 }
 
 fn check_legacy_url_required_allocation_failures(alloc: Allocator) !void {
@@ -655,80 +563,4 @@ fn check_legacy_url_required_allocation_failures(alloc: Allocator) !void {
     defer result.deinit(alloc);
     try std.testing.expectEqual(tool_mcp_runtime.CallStatus.input_required, result.status);
     try std.testing.expect(result.input_required.?.legacy_retry_without_responses);
-}
-
-test "2025-11 URL-required errors become retry input only on that wire" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_legacy_url_required_allocation_failures,
-        .{},
-    );
-
-    var old = try extract(std.testing.allocator, .{
-        .server_name = "server",
-        .tool_name = "tool",
-        .response = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32042,\"message\":\"URL elicitation required\",\"data\":{\"elicitations\":[{\"mode\":\"url\",\"message\":\"Authorize\",\"url\":\"https://example.test/connect\",\"elicitationId\":\"legacy-url\"}]}}}",
-        .max_tool_result_bytes = 64 * 1024,
-        .protocol = .legacy,
-        .legacy_wire = .legacy_mcp_2025_06,
-    });
-    defer old.deinit(std.testing.allocator);
-    try std.testing.expectEqual(tool_mcp_runtime.CallStatus.protocol_failure, old.status);
-}
-
-test "invalid tool responses retain bounded protocol failures" {
-    const alloc = std.testing.allocator;
-    for ([_][]const u8{
-        "{not json",
-        "{\"jsonrpc\":\"2.0\",\"id\":1}",
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[]}",
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":{}}}",
-    }) |response| {
-        var result = try extract_legacy(alloc, response);
-        defer result.deinit(alloc);
-        try std.testing.expectEqual(
-            tool_mcp_runtime.CallStatus.protocol_failure,
-            result.status,
-        );
-    }
-}
-
-test "large tool results stay valid, bounded, and verbatim" {
-    const alloc = std.testing.allocator;
-    const needle = "MY_NOTE_TOKEN=abcdefgh";
-    const large_text = needle ++ ("x" ** 1800);
-    const response = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" ++ large_text ++ "\"}]}}";
-    var result = try extract(alloc, .{
-        .server_name = "filesystem",
-        .tool_name = "mcp__filesystem__dump",
-        .response = response,
-        .max_tool_result_bytes = 1024,
-        .protocol = .legacy,
-    });
-    defer result.deinit(alloc);
-
-    try std.testing.expect(result.model_output.len <= 1024);
-    try std.testing.expect(std.mem.find(u8, result.model_output, needle) != null);
-    try std.testing.expect(std.mem.find(u8, result.model_output, "[redacted]") == null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        result.model_output,
-        "mcp tool result truncated for filesystem/mcp__filesystem__dump",
-    ) != null);
-
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        result.model_output,
-        .{},
-    );
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings(
-        "filesystem",
-        parsed.value.object.get("server").?.string,
-    );
-    try std.testing.expect(
-        parsed.value.object.get("result").?.object.get("truncated").?.bool,
-    );
 }

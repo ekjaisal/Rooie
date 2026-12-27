@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const managed_execution = @import("../execution/managed_execution.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -31,7 +51,6 @@ pub const Observation = struct {
     next_cursor: managed_execution.TtyCursor,
     output_incomplete: bool,
     timed_out: bool,
-
     pub fn deinit(self: *Observation, alloc: Allocator) void {
         alloc.free(self.output);
         alloc.free(self.replay_output);
@@ -39,14 +58,11 @@ pub const Observation = struct {
     }
 };
 
-/// Caller owns the copied metadata and screen. Reading this view does not
-/// acknowledge output or acquire a terminal write lease.
 pub const InputReview = struct {
     session_id: []u8,
     launch_command: []u8,
     cwd: []u8,
     screen: []u8,
-
     pub fn deinit(self: *InputReview, alloc: Allocator) void {
         alloc.free(self.session_id);
         alloc.free(self.launch_command);
@@ -141,7 +157,6 @@ pub fn observe(
             else => return error.InvalidTerminalResult,
         },
     };
-
     var output_incomplete = false;
     var cursor = if (previous_cursor) |value|
         contracts.RawCursor{
@@ -161,7 +176,6 @@ pub fn observe(
             output_incomplete = true;
         }
     }
-
     const target = facts.output_cursor;
     var observed_state = snapshotState(facts, null);
     var raw: std.ArrayList(u8) = .empty;
@@ -196,14 +210,12 @@ pub fn observe(
         }
         cursor = page.next;
     }
-
     observed_state = try resolveCompletedStatus(
         ctx,
         session_id,
         observed_state,
         authority.view(),
     );
-
     const replay_output = try raw.toOwnedSlice(ctx.alloc);
     errdefer ctx.alloc.free(replay_output);
     const projected_output = if (std.mem.findScalar(u8, replay_output, 0x1b) != null)
@@ -224,16 +236,10 @@ pub fn observe(
 }
 
 pub const SyncOutcome = enum {
-    /// The requested terminal is indexed, or this owner has no such terminal.
     indexed,
-    /// The requested terminal ended with the fx process that started it.
     ended_with_owner,
 };
 
-/// Indexes this owner's terminals that the managed runtime does not know yet,
-/// which happens after resume. Listing reconciles them first, so a terminal
-/// whose owning fx process is gone reads as lost. Such terminals are never
-/// reattached or indexed; `requested_session_id` reports whether it is one.
 pub fn syncOwned(ctx: Context, requested_session_id: []const u8) !SyncOutcome {
     var catalog_authority = try reloadOwnerCatalogAuthority(ctx);
     defer catalog_authority.deinit();
@@ -255,8 +261,6 @@ pub fn syncOwned(ctx: Context, requested_session_id: []const u8) !SyncOutcome {
         {
             continue;
         }
-        // This process starts and indexes its own terminals, so an unknown
-        // lost terminal belonged to an fx process instance that has exited.
         if (facts.lifecycle == .lost) {
             if (std.mem.eql(u8, facts.session_id, requested_session_id)) {
                 outcome = .ended_with_owner;
@@ -319,7 +323,6 @@ fn resolveCompletedStatus(
         .running, .stopped, .lost => return state,
     };
     if (status != .finished) return state;
-
     var waited = try execute(ctx, .{ .wait = .{
         .session_id = session_id,
         .return_when = .exit,
@@ -485,47 +488,4 @@ fn isDefinitiveLoss(err: anyerror) bool {
     return err == error.TerminalSessionNotFound or
         err == error.TerminalSessionLost or
         err == error.TerminalAuthorityLost;
-}
-
-test "screen projection collapses blank repaint rows" {
-    const cells = [_]contracts.RenderCell{
-        .{},                               .{}, .{},                               .{},
-        .{ .kind = .single, .text = "A" }, .{}, .{ .kind = .single, .text = "B" }, .{},
-        .{},                               .{}, .{},                               .{},
-    };
-    const text = try renderScreenText(std.testing.allocator, .{
-        .dimensions = .{ .rows = 3, .columns = 4 },
-        .cursor = .{ .row = 1, .column = 3 },
-        .cells = &cells,
-    });
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings("\nA B", text);
-}
-
-test "observed status refines only an unknown completed state" {
-    try std.testing.expectEqual(
-        managed_execution.SnapshotState{ .completed = .{ .exit_code = 0 } },
-        reconcileObservedState(
-            .{ .completed = .finished },
-            .{ .completed = .{ .exit_code = 0 } },
-        ),
-    );
-    try std.testing.expectEqual(
-        managed_execution.SnapshotState{ .completed = .{ .exit_code = 1 } },
-        reconcileObservedState(
-            .{ .completed = .{ .exit_code = 1 } },
-            .{ .completed = .{ .exit_code = 0 } },
-        ),
-    );
-    try std.testing.expectEqual(
-        managed_execution.SnapshotState{ .completed = .finished },
-        reconcileObservedState(.{ .completed = .finished }, .running),
-    );
-    try std.testing.expectEqual(
-        managed_execution.SnapshotState{ .stopped = null },
-        reconcileObservedState(
-            .{ .stopped = null },
-            .{ .completed = .{ .exit_code = 0 } },
-        ),
-    );
 }

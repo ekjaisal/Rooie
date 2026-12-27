@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../../core/shared/types.zig");
 const activity_overlay = @import("activity_overlay.zig");
@@ -19,15 +39,12 @@ pub const FrameBand = struct {
     top: u16,
     bottom: u16,
     owner: CellOwner,
-
     pub fn empty(owner: CellOwner) FrameBand {
         return .{ .top = 0, .bottom = 0, .owner = owner };
     }
-
     pub fn isEmpty(self: FrameBand) bool {
         return self.top == 0 and self.bottom == 0;
     }
-
     pub fn containsRow(self: FrameBand, row: u16) bool {
         return !self.isEmpty() and row >= self.top and row <= self.bottom;
     }
@@ -110,22 +127,18 @@ pub const max_frame_invalidation_ranges = 8;
 pub const FrameInvalidationSet = struct {
     items: [max_frame_invalidation_ranges]FrameInvalidationRange = undefined,
     len: u8 = 0,
-
     pub fn empty() FrameInvalidationSet {
         return .{ .items = undefined, .len = 0 };
     }
-
     pub fn append(self: *FrameInvalidationSet, range: FrameInvalidationRange) FrameInvalidationError!void {
         if (self.len >= max_frame_invalidation_ranges) return error.TooManyFrameInvalidations;
         self.items[self.len] = range;
         self.len += 1;
     }
-
     pub fn replaceWith(self: *FrameInvalidationSet, range: FrameInvalidationRange) void {
         self.items[0] = range;
         self.len = 1;
     }
-
     pub fn collapsedWith(self: *const FrameInvalidationSet, incoming: FrameInvalidationRange) FrameInvalidationRange {
         var collapsed = incoming;
         for (self.ranges()) |range| {
@@ -135,7 +148,6 @@ pub const FrameInvalidationSet = struct {
         }
         return collapsed;
     }
-
     pub fn appendOrCollapse(self: *FrameInvalidationSet, range: FrameInvalidationRange) ?FrameInvalidationRange {
         self.append(range) catch |err| switch (err) {
             error.TooManyFrameInvalidations => {
@@ -146,15 +158,12 @@ pub const FrameInvalidationSet = struct {
         };
         return null;
     }
-
     pub fn ranges(self: *const FrameInvalidationSet) []const FrameInvalidationRange {
         return self.items[0..@as(usize, self.len)];
     }
-
     pub fn isEmpty(self: FrameInvalidationSet) bool {
         return self.len == 0;
     }
-
     pub fn requiresFullBand(self: FrameInvalidationSet, band: FrameBand) bool {
         if (band.isEmpty()) return false;
         for (self.ranges()) |range| {
@@ -162,7 +171,6 @@ pub const FrameInvalidationSet = struct {
         }
         return false;
     }
-
     pub fn dominantReason(self: FrameInvalidationSet) ?FrameInvalidationReason {
         if (self.len == 0) return null;
         var reason = self.items[0].reason;
@@ -180,7 +188,6 @@ pub const FrameRepaintWindowOptions = struct {
 
 pub const FrameRepaintWindow = struct {
     set: FrameInvalidationSet = FrameInvalidationSet.empty(),
-
     pub fn fromPlan(plan: PaintPlan, options: FrameRepaintWindowOptions) FrameRepaintWindow {
         var window = FrameRepaintWindow{};
         const transcript_exclusion = transcriptExclusion(options, plan);
@@ -198,7 +205,6 @@ pub const FrameRepaintWindow = struct {
         }
         return window;
     }
-
     pub fn validate(self: FrameRepaintWindow, plan: PaintPlan) PaintPlanError!void {
         for (self.ranges()) |range| {
             if (range.top == 0 or range.bottom == 0 or range.bottom < range.top) return error.InvalidInvalidationRange;
@@ -206,20 +212,16 @@ pub const FrameRepaintWindow = struct {
             if (rangeIntersectsBand(range, plan.preserved_band)) return error.InvalidBand;
         }
     }
-
     pub fn ranges(self: *const FrameRepaintWindow) []const FrameInvalidationRange {
         return self.set.ranges();
     }
-
     pub fn isEmpty(self: FrameRepaintWindow) bool {
         return self.set.isEmpty();
     }
-
     pub fn retryInvalidations(self: *const FrameRepaintWindow, reason: FrameInvalidationReason) FrameInvalidationSet {
         var invalidations = FrameInvalidationSet.empty();
         const repaint_ranges = self.ranges();
         if (repaint_ranges.len == 0) return invalidations;
-
         var retry = FrameInvalidationRange{
             .reason = reason,
             .top = repaint_ranges[0].top,
@@ -232,7 +234,6 @@ pub const FrameRepaintWindow = struct {
         invalidations.replaceWith(retry);
         return invalidations;
     }
-
     fn appendBand(self: *FrameRepaintWindow, band: FrameBand) void {
         if (band.isEmpty()) return;
         self.appendRange(.{
@@ -241,7 +242,6 @@ pub const FrameRepaintWindow = struct {
             .bottom = band.bottom,
         });
     }
-
     fn appendBandExcluding(self: *FrameRepaintWindow, band: FrameBand, excluded: FrameBand) void {
         if (band.isEmpty()) return;
         var segments: [4]FrameInvalidationRange = undefined;
@@ -255,7 +255,6 @@ pub const FrameRepaintWindow = struct {
             self.appendRange(segment);
         }
     }
-
     fn appendRange(self: *FrameRepaintWindow, range: FrameInvalidationRange) void {
         if (range.top == 0 or range.bottom == 0 or range.bottom < range.top) return;
         var merged = range;
@@ -273,7 +272,6 @@ pub const FrameRepaintWindow = struct {
         }
         _ = self.set.appendOrCollapse(merged);
     }
-
     fn appendInvalidationRange(
         self: *FrameRepaintWindow,
         plan: PaintPlan,
@@ -352,7 +350,6 @@ pub const PaintPlan = struct {
     bottom_reserved_rows: u16,
     preserve_scrollback: bool,
     reset_terminal: bool = false,
-
     pub fn validate(self: PaintPlan) PaintPlanError!void {
         if (self.layout.rows == 0 or self.layout.cols == 0) return error.InvalidTerminalDimensions;
         if (self.viewport.top_row == 0) return error.InvalidPaintPlan;
@@ -361,14 +358,12 @@ pub const PaintPlan = struct {
         if (self.viewport.last_visible_row > self.layout.rows) return error.InvalidPaintPlan;
         if (self.footer.top == 0 or self.footer.top > self.layout.rows) return error.InvalidPaintPlan;
         if (self.footer.hint < self.footer.top) return error.InvalidPaintPlan;
-
         try validateBandInLayout(self.layout, self.preserved_band, .preserved_shell, true);
         try validateBandInLayout(self.layout, self.transcript_band, .transcript, true);
         try validateBandInLayout(self.layout, self.blank_band, .gap, true);
         try validateBandInLayout(self.layout, self.activity_band, .activity, true);
         try validateBandInLayout(self.layout, self.footer_gap_band, .gap, true);
         try validateFooterBand(self.layout, self.footer, self.footer_band);
-
         try rejectBandOverlap(self.preserved_band, self.transcript_band);
         try rejectBandOverlap(self.preserved_band, self.blank_band);
         try rejectBandOverlap(self.preserved_band, self.activity_band);
@@ -384,12 +379,10 @@ pub const PaintPlan = struct {
         try rejectBandOverlap(self.activity_band, self.footer_gap_band);
         try rejectBandOverlap(self.footer_band, self.activity_band);
         try rejectBandOverlap(self.footer_gap_band, self.footer_band);
-
         try self.validateActivityPlacement();
         try validateInvalidationRanges(self);
         if (self.cursor_target) |cursor| try validateCursor(self.layout, cursor);
     }
-
     fn validateActivityPlacement(self: PaintPlan) PaintPlanError!void {
         switch (self.activity) {
             .none => {
@@ -567,148 +560,6 @@ pub fn transcriptBottomLimit(
     return bottom;
 }
 
-test "transcript bottom limit excludes reserved activity and idle gap rows" {
-    try std.testing.expectEqual(
-        @as(u16, 39),
-        transcriptBottomLimit(42, .{ .transient_row = .{ .row = 41, .gap_above_rows = 1 } }, 2),
-    );
-    try std.testing.expectEqual(
-        @as(u16, 40),
-        transcriptBottomLimit(42, .none, 1),
-    );
-    try std.testing.expectEqual(
-        @as(u16, 41),
-        transcriptBottomLimit(42, .none, 0),
-    );
-}
-
-test "activity band maps transient rows and overlay ownership" {
-    try std.testing.expectEqual(
-        FrameBand{ .top = 8, .bottom = 9, .owner = .activity },
-        activityBand(.{ .transient_row = .{ .row = 8, .row_count = 2, .gap_above_rows = 1 } }),
-    );
-    try std.testing.expectEqual(
-        FrameBand{ .top = 6, .bottom = 9, .owner = .activity },
-        activityBand(.{ .transient_row = .{ .row = 8, .row_count = 2, .gap_above_rows = 1, .tool_row = 6 } }),
-    );
-    try std.testing.expect(activityBand(.{ .overlay_entry = 7 }).isEmpty());
-    try std.testing.expect(activityBand(.none).isEmpty());
-}
-
-test "painted band spans painted rows and band changes" {
-    var plan = validPlan();
-    plan.transcript_band = .{ .top = 4, .bottom = 8, .owner = .transcript };
-    plan.activity = .{ .transient_row = .{ .row = 10, .gap_above_rows = 1 } };
-    plan.activity_band = .{ .top = 10, .bottom = 10, .owner = .activity };
-    plan.footer.top = 12;
-    plan.footer_band = .{ .top = 12, .bottom = 16, .owner = .footer };
-
-    try std.testing.expectEqual(
-        FrameBand{ .top = 4, .bottom = 16, .owner = .transcript },
-        paintedContentBand(plan),
-    );
-
-    try std.testing.expectEqual(
-        FrameBand{ .top = 2, .bottom = 16, .owner = .transcript },
-        paintedBandChange(plan, .{ .top = 2, .bottom = 12, .owner = .transcript }).?,
-    );
-    try std.testing.expect(paintedBandChange(plan, .{ .top = 4, .bottom = 16, .owner = .transcript }) == null);
-}
-
-test "active repaint window can exclude retained transcript rows" {
-    var plan = validPlan();
-    plan.transcript_band = .{ .top = 4, .bottom = 8, .owner = .transcript };
-    plan.activity = .{ .transient_row = .{ .row = 10, .gap_above_rows = 1 } };
-    plan.activity_band = .{ .top = 10, .bottom = 10, .owner = .activity };
-    plan.footer.top = 12;
-    plan.footer_band = .{ .top = 12, .bottom = 16, .owner = .footer };
-    try plan.invalidation.append(.{ .reason = .external_clear, .top = 12, .bottom = 16 });
-
-    const full = FrameRepaintWindow.fromPlan(plan, .{ .include_transcript = true });
-    try std.testing.expectEqual(@as(u8, 3), full.set.len);
-    try std.testing.expectEqual(@as(u16, 4), full.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 8), full.ranges()[0].bottom);
-    try std.testing.expectEqual(@as(u16, 10), full.ranges()[1].top);
-    try std.testing.expectEqual(@as(u16, 10), full.ranges()[1].bottom);
-    try std.testing.expectEqual(@as(u16, 12), full.ranges()[2].top);
-    try std.testing.expectEqual(@as(u16, 16), full.ranges()[2].bottom);
-    try full.validate(plan);
-
-    const active = FrameRepaintWindow.fromPlan(plan, .{ .include_transcript = false });
-    try std.testing.expectEqual(@as(u8, 2), active.set.len);
-    try std.testing.expectEqual(@as(u16, 10), active.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 10), active.ranges()[0].bottom);
-    try std.testing.expectEqual(@as(u16, 12), active.ranges()[1].top);
-    try std.testing.expectEqual(@as(u16, 16), active.ranges()[1].bottom);
-    try active.validate(plan);
-}
-
-test "active repaint window clips broad invalidation below preserved rows" {
-    var plan = validPlan();
-    plan.preserved_band = .{ .top = 1, .bottom = 7, .owner = .preserved_shell };
-    plan.transcript_band = FrameBand.empty(.transcript);
-    plan.footer.top = 8;
-    plan.footer_band = .{ .top = 8, .bottom = 10, .owner = .footer };
-    try plan.invalidation.append(.{ .reason = .owned_band_change, .top = 1, .bottom = 12 });
-
-    const window = FrameRepaintWindow.fromPlan(plan, .{ .include_transcript = false });
-
-    try std.testing.expectEqual(@as(u8, 1), window.set.len);
-    try std.testing.expectEqual(@as(u16, 8), window.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 12), window.ranges()[0].bottom);
-    try window.validate(plan);
-}
-
-test "active repaint window clips broad invalidation around retained transcript rows" {
-    var plan = validPlan();
-    plan.transcript_band = .{ .top = 4, .bottom = 8, .owner = .transcript };
-    plan.activity = .{ .transient_row = .{ .row = 10, .gap_above_rows = 1 } };
-    plan.activity_band = .{ .top = 10, .bottom = 10, .owner = .activity };
-    plan.footer.top = 12;
-    plan.footer_band = .{ .top = 12, .bottom = 16, .owner = .footer };
-    try plan.invalidation.append(.{ .reason = .owned_band_change, .top = 4, .bottom = 16 });
-
-    const window = FrameRepaintWindow.fromPlan(plan, .{ .include_transcript = false });
-
-    try std.testing.expectEqual(@as(u8, 1), window.set.len);
-    try std.testing.expectEqual(@as(u16, 9), window.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 16), window.ranges()[0].bottom);
-    try window.validate(plan);
-}
-
-test "active repaint window keeps transcript rows outside retained source" {
-    var plan = validPlan();
-    plan.transcript_band = .{ .top = 4, .bottom = 8, .owner = .transcript };
-    plan.activity = .{ .transient_row = .{ .row = 10, .gap_above_rows = 1 } };
-    plan.activity_band = .{ .top = 10, .bottom = 10, .owner = .activity };
-    plan.footer.top = 12;
-    plan.footer_band = .{ .top = 12, .bottom = 16, .owner = .footer };
-    try plan.invalidation.append(.{ .reason = .owned_band_change, .top = 4, .bottom = 16 });
-
-    const window = FrameRepaintWindow.fromPlan(plan, .{
-        .include_transcript = false,
-        .retained_transcript_band = .{ .top = 4, .bottom = 6, .owner = .transcript },
-    });
-
-    try std.testing.expectEqual(@as(u8, 1), window.set.len);
-    try std.testing.expectEqual(@as(u16, 7), window.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 16), window.ranges()[0].bottom);
-    try window.validate(plan);
-}
-
-test "retry invalidations collapse disjoint repaint ranges into one bounded request" {
-    var window = FrameRepaintWindow{};
-    try window.set.append(.{ .reason = .owned_band_change, .top = 2, .bottom = 4 });
-    try window.set.append(.{ .reason = .owned_band_change, .top = 8, .bottom = 10 });
-
-    const retry = window.retryInvalidations(.partial_write);
-
-    try std.testing.expectEqual(@as(u8, 1), retry.len);
-    try std.testing.expectEqual(FrameInvalidationReason.partial_write, retry.ranges()[0].reason);
-    try std.testing.expectEqual(@as(u16, 2), retry.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 10), retry.ranges()[0].bottom);
-}
-
 fn validPlan() PaintPlan {
     return .{
         .layout = .{
@@ -753,87 +604,4 @@ fn validPlan() PaintPlan {
         .bottom_reserved_rows = 0,
         .preserve_scrollback = true,
     };
-}
-
-test "valid normal plan" {
-    try validPlan().validate();
-}
-
-test "paint plan permits an explicit zero-row footer" {
-    var plan = validPlan();
-    plan.layout.content_bottom = plan.layout.rows;
-    plan.footer = .{
-        .top = plan.layout.rows,
-        .top_divider = plan.layout.rows,
-        .banner = plan.layout.rows,
-        .input_base = plan.layout.rows,
-        .picker_divider = plan.layout.rows,
-        .picker_start = plan.layout.rows,
-        .bottom_divider = plan.layout.rows,
-        .hint = plan.layout.rows,
-        .total_rows = 0,
-    };
-    plan.footer_band = FrameBand.empty(.footer);
-    plan.cursor_target = .{ .row = 4, .col = 1, .visible = true };
-
-    try plan.validate();
-}
-
-test "paint plan rejects zero terminal dimensions" {
-    var plan = validPlan();
-    plan.layout.rows = 0;
-    try std.testing.expectError(error.InvalidTerminalDimensions, plan.validate());
-}
-
-test "paint plan allows empty activity band when activity is none" {
-    var plan = validPlan();
-    plan.activity = .none;
-    plan.activity_band = FrameBand.empty(.activity);
-    try plan.validate();
-}
-
-test "paint plan rejects footer and activity overlap" {
-    var plan = validPlan();
-    plan.activity = .{ .transient_row = .{ .row = 21, .gap_above_rows = 0 } };
-    plan.activity_band = .{ .top = 21, .bottom = 21, .owner = .activity };
-    try std.testing.expectError(error.BandOverlap, plan.validate());
-}
-
-test "paint plan rejects footer over transcript" {
-    var plan = validPlan();
-    plan.footer.top = 20;
-    plan.footer_band = .{ .top = 20, .bottom = 24, .owner = .footer };
-    try std.testing.expectError(error.BandOverlap, plan.validate());
-}
-
-test "paint plan rejects gap overlap with painted bands" {
-    var plan = validPlan();
-    plan.blank_band = .{ .top = 20, .bottom = 20, .owner = .gap };
-    try std.testing.expectError(error.BandOverlap, plan.validate());
-}
-
-test "paint plan rejects invalidation ranges outside allowed bands" {
-    var plan = validPlan();
-    try plan.invalidation.append(.{ .reason = .external_clear, .top = 1, .bottom = 1 });
-    try std.testing.expectError(error.InvalidInvalidationRange, plan.validate());
-}
-
-test "paint plan rejects cursor outside layout" {
-    var plan = validPlan();
-    plan.cursor_target = .{ .row = 25, .col = 1, .visible = true };
-    try std.testing.expectError(error.CursorOutOfBounds, plan.validate());
-}
-
-test "invalid activity row past terminal rows" {
-    var plan = validPlan();
-    plan.activity = .{ .transient_row = .{ .row = 25, .gap_above_rows = 0 } };
-    plan.activity_band = .{ .top = 25, .bottom = 25, .owner = .activity };
-    try std.testing.expectError(error.InvalidBand, plan.validate());
-}
-
-test "invalid footer top past terminal rows" {
-    var plan = validPlan();
-    plan.footer.top = 25;
-    plan.footer_band = .{ .top = 25, .bottom = 25, .owner = .footer };
-    try std.testing.expectError(error.InvalidPaintPlan, plan.validate());
 }

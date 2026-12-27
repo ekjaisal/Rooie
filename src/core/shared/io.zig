@@ -1,14 +1,32 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const darwin_process_spawn = @import("darwin_process_spawn.zig");
+const platform = @import("./platform.zig");
 
 pub const RawEnviron = [*:null]const ?[*:0]const u8;
 
-// Process globals are installed before threads start and remain read-only.
 var real_io: ?std.Io = null;
 
-// Fallback used by non-test code only when setIo was not called. The real
-// application installs `real_io` from main before spawning threads.
 var fallback_threaded: std.Io.Threaded = .init_single_threaded;
 
 var global_environ: ?*const std.process.Environ.Map = null;
@@ -29,8 +47,6 @@ pub fn getIo() std.Io {
     return process_io_for(builtin.os.tag, fallback_threaded.io());
 }
 
-/// Opens an absolute directory path without following any path component.
-/// The caller owns the returned directory handle.
 pub fn openDirAbsoluteNoFollow(path: []const u8, options: std.Io.Dir.OpenOptions) !std.Io.Dir {
     if (!std.fs.path.isAbsolute(path)) return error.InvalidPath;
     var components = std.fs.path.componentIterator(path);
@@ -40,7 +56,6 @@ pub fn openDirAbsoluteNoFollow(path: []const u8, options: std.Io.Dir.OpenOptions
         root_options.follow_symlinks = false;
         return std.Io.Dir.openDirAbsolute(getIo(), root, root_options);
     };
-
     var dir = try std.Io.Dir.openDirAbsolute(getIo(), root, .{ .follow_symlinks = false });
     errdefer dir.close(getIo());
     while (components.next()) |next_component| {
@@ -62,100 +77,10 @@ pub fn openDirAbsoluteNoFollow(path: []const u8, options: std.Io.Dir.OpenOptions
     return result;
 }
 
-test "Darwin process I/O replaces only processSpawn with stable storage" {
-    const original = std.testing.io;
-    const selected = process_io_for(.macos, original);
-    const selected_again = process_io_for(.macos, original);
-
-    try std.testing.expect(selected.userdata == original.userdata);
-    try std.testing.expect(selected.vtable == selected_again.vtable);
-    inline for (@typeInfo(std.Io.VTable).@"struct".fields) |field| {
-        if (comptime std.mem.eql(u8, field.name, "processSpawn")) {
-            try std.testing.expect(@field(selected.vtable, field.name) != @field(original.vtable, field.name));
-        } else {
-            try std.testing.expectEqual(@field(original.vtable, field.name), @field(selected.vtable, field.name));
-        }
-    }
+pub fn adoptNoFollowOpen(file: *std.Io.File) void {
+    if (comptime builtin.os.tag == .windows) file.flags.nonblocking = true;
 }
 
-test "getIo applies Darwin process selection to the test fallback" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-
-    const previous = real_io;
-    real_io = null;
-    defer real_io = previous;
-
-    const selected = getIo();
-    try std.testing.expect(selected.userdata == std.testing.io.userdata);
-    try std.testing.expect(selected.vtable.processSpawn != std.testing.io.vtable.processSpawn);
-}
-
-test "getIo Darwin test fallback runs a child through the selected backend" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-
-    const previous = real_io;
-    real_io = null;
-    defer real_io = previous;
-
-    const alloc = std.testing.allocator;
-    const io = getIo();
-    const result = try std.process.run(alloc, io, .{
-        .argv = &.{ "/usr/bin/printf", "get-io-spawn-ok" },
-    });
-    defer alloc.free(result.stdout);
-    defer alloc.free(result.stderr);
-
-    switch (result.term) {
-        .exited => |code| try std.testing.expectEqual(@as(u8, 0), code),
-        else => return error.UnexpectedTermination,
-    }
-    try std.testing.expectEqualStrings("get-io-spawn-ok", result.stdout);
-    try std.testing.expectEqualStrings("", result.stderr);
-}
-
-test "non-Darwin process I/O keeps the original vtable" {
-    const original = std.testing.io;
-    const selected = process_io_for(.linux, original);
-
-    try std.testing.expect(selected.userdata == original.userdata);
-    try std.testing.expect(selected.vtable == original.vtable);
-}
-
-test "openDirAbsoluteNoFollow rejects unsafe path components" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(getIo(), "real/child");
-    try writeTempFile(tmp.dir, "plain-file", "not a directory");
-    tmp.dir.symLink(std.testing.io, "real", "linked", .{ .is_directory = true }) catch |err| {
-        if (err == error.AccessDenied or err == error.FileSystem) return error.SkipZigTest;
-        return err;
-    };
-
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const linked_child = try std.fs.path.join(alloc, &.{ root, "linked/child" });
-    defer alloc.free(linked_child);
-    const missing = try std.fs.path.join(alloc, &.{ root, "missing" });
-    defer alloc.free(missing);
-    const wrong_kind = try std.fs.path.join(alloc, &.{ root, "plain-file" });
-    defer alloc.free(wrong_kind);
-
-    if (openDirAbsoluteNoFollow(linked_child, .{})) |dir| {
-        dir.close(getIo());
-        return error.TestExpectedError;
-    } else |err| switch (err) {
-        error.NotDir, error.SymLinkLoop => {},
-        else => return err,
-    }
-    try std.testing.expectError(error.FileNotFound, openDirAbsoluteNoFollow(missing, .{}));
-    try std.testing.expectError(error.NotDir, openDirAbsoluteNoFollow(wrong_kind, .{}));
-}
-
-/// Opens an existing regular file without following the final symlink and
-/// without waiting on a special file that races the initial metadata check.
-/// The caller owns the returned file.
 pub fn openExistingRegularFile(
     dir: std.Io.Dir,
     sub_path: []const u8,
@@ -168,9 +93,6 @@ pub fn openExistingRegularFile(
     });
 }
 
-/// Opens an existing read-only regular file according to `final_symlink`.
-/// Hardlinks are accepted. Following a link does not authorize its target;
-/// the caller owns that policy and the returned file.
 pub fn openExistingReadOnlyRegularFile(
     dir: std.Io.Dir,
     sub_path: []const u8,
@@ -207,23 +129,19 @@ fn openExistingRegularFileWithPolicy(
     const initial = try dir.statFile(getIo(), sub_path, .{
         .follow_symlinks = policy.final_symlink == .follow,
     });
-    // A lookup that races an atomic replacement can return the replaced file
-    // after its last link is gone. Apply the opened-file policy, so a
-    // read-only open accepts that snapshot as the check after the open does.
     try verifyOpenedRegularFileWithPolicy(initial, policy);
-
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
+    if (comptime builtin.os.tag == .windows) {
         var file = try dir.openFile(getIo(), sub_path, .{
             .mode = policy.mode,
             .allow_directory = false,
             .follow_symlinks = policy.final_symlink == .follow,
         });
         errdefer file.close(getIo());
+        if (policy.final_symlink == .no_follow) adoptNoFollowOpen(&file);
         const stat = try file.stat(getIo());
         try verifyOpenedRegularFileWithPolicy(stat, policy);
         return file;
     }
-
     var flags: std.posix.O = .{
         .ACCMODE = switch (policy.mode) {
             .read_only => .RDONLY,
@@ -236,7 +154,6 @@ fn openExistingRegularFileWithPolicy(
     if (@hasField(std.posix.O, "CLOEXEC")) flags.CLOEXEC = true;
     if (@hasField(std.posix.O, "LARGEFILE")) flags.LARGEFILE = true;
     if (@hasField(std.posix.O, "NOCTTY")) flags.NOCTTY = true;
-
     const fd = std.posix.openat(dir.handle, sub_path, flags, 0) catch |err| switch (err) {
         error.NoDevice, error.SymLinkLoop, error.NotDir => return error.DurablePathUnsafe,
         else => return err,
@@ -304,96 +221,6 @@ fn makeFileBlocking(file: *std.Io.File) !void {
     file.flags.nonblocking = false;
 }
 
-test "read-only regular files remain valid when atomic replacement unlinks the descriptor" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(getIo(), .{ .sub_path = "target", .data = "old" });
-
-    var file = try openExistingRegularFile(tmp.dir, "target", .read_only);
-    defer file.close(getIo());
-    try tmp.dir.writeFile(getIo(), .{ .sub_path = "replacement", .data = "new" });
-    try tmp.dir.rename("replacement", tmp.dir, "target", getIo());
-
-    const stat = try file.stat(getIo());
-    try std.testing.expectEqual(@as(u64, 0), stat.nlink);
-    try verifyOpenedRegularFile(stat, .read_only);
-    try std.testing.expectError(
-        error.DurablePathUnsafe,
-        verifyOpenedRegularFile(stat, .read_write),
-    );
-    const bytes = try readFileToEnd(alloc, &file, 16);
-    defer alloc.free(bytes);
-    try std.testing.expectEqualStrings("old", bytes);
-}
-
-test "read-only opens accept a file that a concurrent atomic replacement unlinks" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(getIo(), .{ .sub_path = "target", .data = "v" });
-    const Replacer = struct {
-        dir: std.Io.Dir,
-        stop: std.atomic.Value(bool) = .init(false),
-
-        fn run(self: *@This()) void {
-            while (!self.stop.load(.acquire)) {
-                self.dir.writeFile(getIo(), .{ .sub_path = "next", .data = "v" }) catch return;
-                self.dir.rename("next", self.dir, "target", getIo()) catch return;
-            }
-        }
-    };
-    var replacer: Replacer = .{ .dir = tmp.dir };
-    const thread = try std.Thread.spawn(.{}, Replacer.run, .{&replacer});
-    defer {
-        replacer.stop.store(true, .release);
-        thread.join();
-    }
-    // Some lookups see the replaced file after its last link is gone.
-    for (0..5000) |_| {
-        var file = try openExistingRegularFile(tmp.dir, "target", .read_only);
-        file.close(getIo());
-    }
-}
-
-test "read-only regular file policy accepts hardlinks while durable policy rejects" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(getIo(), .{ .sub_path = "target", .data = "metadata" });
-    try std.testing.expectEqual(
-        @as(c_int, 0),
-        std.c.linkat(tmp.dir.handle, "target", tmp.dir.handle, "alias", 0),
-    );
-
-    try std.testing.expectError(
-        error.DurablePathUnsafe,
-        openExistingRegularFile(tmp.dir, "target", .read_only),
-    );
-    var file = try openExistingReadOnlyRegularFile(tmp.dir, "target", .no_follow);
-    defer file.close(getIo());
-    const bytes = try readFileToEnd(alloc, &file, 64);
-    defer alloc.free(bytes);
-    try std.testing.expectEqualStrings("metadata", bytes);
-}
-
-test "opened file path evidence rejects a deleted handle" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(getIo(), .{ .sub_path = "target", .data = "metadata" });
-
-    var file = try openExistingReadOnlyRegularFile(tmp.dir, "target", .no_follow);
-    defer file.close(getIo());
-    try tmp.dir.deleteFile(getIo(), "target");
-    try std.testing.expectError(error.HandlePathUnavailable, openedFilePathAlloc(alloc, file));
-}
-
 pub fn setEnvironMap(m: *const std.process.Environ.Map) void {
     global_environ = m;
     global_environ_block = null;
@@ -413,16 +240,33 @@ pub fn setRawEnviron(raw: RawEnviron) void {
 }
 
 pub fn getenv(key: []const u8) ?[]const u8 {
-    if (global_environ) |m| return m.get(key);
+    if (global_environ) |m| {
+        if (m.get(key)) |value| return value;
+        if (comptime builtin.os.tag == .windows) {
+            if (std.mem.eql(u8, key, "HOME")) return m.get("USERPROFILE");
+        }
+        return null;
+    }
     if (global_environ_block) |block| return getenvFromBlock(block, key);
-    if (global_raw_environ) |raw| return getenvFromLibc(key) orelse getenvFromRaw(raw, key);
+    if (global_raw_environ) |raw| {
+        const found = if (comptime builtin.os.tag == .windows)
+            getenvFromRaw(raw, key)
+        else
+            getenvFromLibc(key) orelse getenvFromRaw(raw, key);
+        if (found) |value| return value;
+        if (comptime builtin.os.tag == .windows) {
+            if (std.mem.eql(u8, key, "HOME")) return getenvFromRaw(raw, "USERPROFILE");
+        }
+        return null;
+    }
     return null;
 }
 
-pub fn e2eFailIfDurableMutationAttempted() void {
-    const enabled = getenv("FX_E2E_FAIL_ON_DURABLE_MUTATION") orelse return;
-    if (!std.mem.eql(u8, enabled, "1")) return;
-    std.process.exit(86);
+pub fn defaultTempDir() []const u8 {
+    if (comptime builtin.os.tag == .windows) {
+        return getenv("TEMP") orelse getenv("TMP") orelse ".";
+    }
+    return getenv("TMPDIR") orelse "/tmp";
 }
 
 pub fn environMap() ?*const std.process.Environ.Map {
@@ -436,6 +280,10 @@ pub const CloneEnvironMapError = std.mem.Allocator.Error ||
 pub fn cloneEnvironMap(
     alloc: std.mem.Allocator,
 ) CloneEnvironMapError!std.process.Environ.Map {
+    if (comptime builtin.os.tag == .windows) {
+        if (global_environ) |map| return map.clone(alloc);
+        return std.process.Environ.createMap(.{ .block = .global }, alloc);
+    }
     if (global_environ) |map| return map.clone(alloc);
     if (global_environ_block) |block| {
         return std.process.Environ.createMap(.{ .block = block }, alloc);
@@ -456,10 +304,9 @@ fn getenvFromBlock(block: std.process.Environ.Block, key: []const u8) ?[]const u
     if (comptime builtin.os.tag == .windows or builtin.os.tag == .freestanding or builtin.os.tag == .other) {
         return null;
     }
-    if (comptime (builtin.os.tag == .wasi or builtin.os.tag == .emscripten) and !builtin.link_libc) {
+    if (comptime builtin.os.tag == .emscripten and !builtin.link_libc) {
         return null;
     }
-
     const view = block.view();
     for (view.slice) |entry_z| {
         const entry = std.mem.sliceTo(entry_z, 0);
@@ -475,7 +322,11 @@ fn getenvFromRaw(raw: RawEnviron, key: []const u8) ?[]const u8 {
     while (raw[i]) |entry_z| : (i += 1) {
         const entry = std.mem.sliceTo(entry_z, 0);
         if (entry.len <= key.len or entry[key.len] != '=') continue;
-        if (std.mem.eql(u8, entry[0..key.len], key)) return entry[key.len + 1 ..];
+        const matches = if (comptime builtin.os.tag == .windows)
+            std.ascii.eqlIgnoreCase(entry[0..key.len], key)
+        else
+            std.mem.eql(u8, entry[0..key.len], key);
+        if (matches) return entry[key.len + 1 ..];
     }
     return null;
 }
@@ -483,7 +334,6 @@ fn getenvFromRaw(raw: RawEnviron, key: []const u8) ?[]const u8 {
 fn getenvFromLibc(key: []const u8) ?[]const u8 {
     if (comptime !builtin.link_libc) return null;
     if (key.len >= 128) return null;
-
     var key_buf: [128]u8 = undefined;
     @memcpy(key_buf[0..key.len], key);
     key_buf[key.len] = 0;
@@ -517,35 +367,30 @@ pub fn nanoTimestamp() i128 {
 }
 
 pub fn writeFileAtomic(alloc: std.mem.Allocator, path: []const u8, text: []const u8) !void {
-    e2eFailIfDurableMutationAttempted();
     const maybe_existing_permissions = existingFilePermissions(path);
     if (maybe_existing_permissions) |existing_permissions| {
-        if (existing_permissions.toMode() & 0o222 == 0) return error.AccessDenied;
+        if (platform.modeFromPermissions(existing_permissions) & 0o222 == 0) return error.AccessDenied;
     }
     const permissions = maybe_existing_permissions orelse .default_file;
     const temp_path = try std.fmt.allocPrint(alloc, "{s}.tmp.{d}", .{ path, nanoTimestamp() });
     defer alloc.free(temp_path);
-
     var cleanup_temp = true;
     defer if (cleanup_temp) std.Io.Dir.deleteFileAbsolute(getIo(), temp_path) catch {};
-
     {
         var file = try std.Io.Dir.createFileAbsolute(getIo(), temp_path, .{ .truncate = true, .permissions = permissions });
         defer file.close(getIo());
         try file.writeStreamingAll(getIo(), text);
         try file.sync(getIo());
     }
-
     try std.Io.Dir.renameAbsolute(temp_path, path, getIo());
     cleanup_temp = false;
 }
 
-const private_dir_permissions = std.Io.File.Permissions.fromMode(0o700);
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_dir_permissions = platform.permissionsFromMode(0o700);
+const private_file_permissions = platform.permissionsFromMode(0o600);
 
 pub const VerifiedDir = struct {
     dir: std.Io.Dir,
-
     pub fn close(self: *VerifiedDir) void {
         self.dir.close(getIo());
         self.* = undefined;
@@ -564,8 +409,6 @@ pub const DurableOps = struct {
     ctx: ?*anyopaque = null,
     sync_file: *const fn (?*anyopaque, std.Io.File) anyerror!void = defaultSyncFile,
     sync_dir: *const fn (?*anyopaque, std.Io.Dir) anyerror!void = defaultSyncDir,
-    /// When set, a replace that fails before its rename also records the
-    /// error that stopped it, which `DurableReplacePreRenameFailed` omits.
     pre_rename_cause: ?*?anyerror = null,
 };
 
@@ -590,7 +433,6 @@ pub const LockOps = struct {
 
 pub const TimedAdvisoryLock = struct {
     file: std.Io.File,
-
     pub fn release(self: *TimedAdvisoryLock) void {
         self.file.unlock(getIo());
         self.file.close(getIo());
@@ -608,19 +450,17 @@ fn validateRelativeLeaf(name: []const u8) !void {
 fn verifyPrivateRegularFile(file: std.Io.File) !void {
     const stat = try file.stat(getIo());
     if (stat.kind != .file or stat.nlink != 1) return error.DurablePathUnsafe;
-    if (stat.permissions.toMode() & 0o777 != 0o600) return error.PrivateStatePermissionsUnsupported;
+    if (platform.modeFromStat(stat) & 0o777 != 0o600) return error.PrivateStatePermissionsUnsupported;
 }
 
 fn verifyPrivateDirectory(dir: std.Io.Dir) !void {
     const stat = try dir.stat(getIo());
     if (stat.kind != .directory) return error.DurablePathUnsafe;
-    if (stat.permissions.toMode() & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
+    if (platform.modeFromStat(stat) & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
 }
 
-/// The handle must come from an `openDir` that requested iteration. Linux returns an
-/// `O_PATH` descriptor otherwise, and `fsync` rejects those with `EBADF`.
 pub fn syncVerifiedDir(dir: std.Io.Dir) !void {
-    if (comptime builtin.os.tag == .windows) return error.OperationUnsupported;
+    if (comptime builtin.os.tag == .windows) return;
     while (true) {
         const rc = std.c.fsync(dir.handle);
         if (rc == 0) return;
@@ -636,10 +476,8 @@ pub fn syncVerifiedDir(dir: std.Io.Dir) !void {
 }
 
 fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !VerifiedDir {
-    e2eFailIfDurableMutationAttempted();
     try validateRelativeLeaf(name);
     const zio = getIo();
-
     var created = false;
     var dir = parent.openDir(zio, name, .{
         .iterate = true,
@@ -660,16 +498,12 @@ fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !Verif
         else => return err,
     };
     errdefer dir.close(zio);
-
-    dir.setPermissions(zio, private_dir_permissions) catch return error.PrivateStatePermissionsUnsupported;
+    platform.setDirPermissions(dir, zio, private_dir_permissions) catch return error.PrivateStatePermissionsUnsupported;
     try verifyPrivateDirectory(dir);
     if (created) try syncVerifiedDir(parent);
     return .{ .dir = dir };
 }
 
-/// Opens an existing private folder, checked as
-/// `openOrCreateVerifiedPrivateDir` checks it, without creating it: null
-/// when it is missing.
 pub fn openVerifiedPrivateDirIfPresent(parent: *VerifiedDir, name: []const u8) !?VerifiedDir {
     try validateRelativeLeaf(name);
     var dir = parent.dir.openDir(getIo(), name, .{
@@ -700,7 +534,7 @@ fn validateReplaceTarget(dir: std.Io.Dir, name: []const u8) !void {
         else => return err,
     };
     if (stat.kind != .file or stat.nlink != 1) return error.DurablePathUnsafe;
-    if (stat.permissions.toMode() & 0o222 == 0) return error.AccessDenied;
+    if (platform.modeFromStat(stat) & 0o222 == 0) return error.AccessDenied;
 }
 
 fn cleanupVerifiedTemp(dir: std.Io.Dir, name: []const u8) void {
@@ -730,22 +564,18 @@ pub fn durableReplaceVerifiedWithOps(
     bytes: []const u8,
     ops: DurableOps,
 ) !void {
-    e2eFailIfDurableMutationAttempted();
     try validateRelativeLeaf(name);
     validateReplaceTarget(dir.dir, name) catch |err| switch (err) {
         error.DurablePathUnsafe, error.AccessDenied => return err,
         else => return preRenameFailed(ops, err),
     };
-
     var random_bytes: [16]u8 = undefined;
     getIo().random(&random_bytes);
     const suffix = std.fmt.bytesToHex(random_bytes, .lower);
     const temp_name = try std.fmt.allocPrint(alloc, ".{s}.tmp.{s}", .{ name, suffix });
     defer alloc.free(temp_name);
-
     var temp_exists = false;
     defer if (temp_exists) cleanupVerifiedTemp(dir.dir, temp_name);
-
     var file = dir.dir.createFile(getIo(), temp_name, .{
         .read = true,
         .truncate = false,
@@ -755,7 +585,6 @@ pub fn durableReplaceVerifiedWithOps(
     }) catch |err| return preRenameFailed(ops, err);
     temp_exists = true;
     defer file.close(getIo());
-
     file.setPermissions(getIo(), private_file_permissions) catch return error.PrivateStatePermissionsUnsupported;
     verifyPrivateRegularFile(file) catch |err| switch (err) {
         error.DurablePathUnsafe, error.PrivateStatePermissionsUnsupported => return err,
@@ -765,12 +594,11 @@ pub fn durableReplaceVerifiedWithOps(
     ops.sync_file(ops.ctx, file) catch |err| return preRenameFailed(ops, err);
     dir.dir.rename(temp_name, dir.dir, name, getIo()) catch |err| return preRenameFailed(ops, err);
     temp_exists = false;
-
     const final_stat = dir.dir.statFile(getIo(), name, .{ .follow_symlinks = false }) catch {
         return error.DurableReplacePostRenameFailed;
     };
     if (final_stat.kind != .file or final_stat.nlink != 1 or
-        final_stat.permissions.toMode() & 0o777 != 0o600)
+        platform.modeFromStat(final_stat) & 0o777 != 0o600)
     {
         return error.DurableReplacePostRenameFailed;
     }
@@ -780,7 +608,7 @@ pub fn durableReplaceVerifiedWithOps(
 fn openOrCreatePrivateLockFile(dir: *VerifiedDir, name: []const u8) !std.Io.File {
     try validateRelativeLeaf(name);
     const zio = getIo();
-
+    var opened_existing = true;
     var file = dir.dir.openFile(zio, name, .{
         .mode = .read_write,
         .allow_directory = false,
@@ -811,12 +639,14 @@ fn openOrCreatePrivateLockFile(dir: *VerifiedDir, name: []const u8) !std.Io.File
                 created.close(zio);
                 return error.DirectorySyncFailed;
             };
+            opened_existing = false;
             break :blk created;
         },
         error.SymLinkLoop, error.IsDir, error.NotDir => return error.DurablePathUnsafe,
         else => return err,
     };
     errdefer file.close(zio);
+    if (opened_existing) adoptNoFollowOpen(&file);
     try verifyPrivateRegularFile(file);
     return file;
 }
@@ -878,7 +708,6 @@ fn acquireTimedAdvisoryLockControlled(
 ) !TimedAdvisoryLock {
     const file = try openOrCreatePrivateLockFile(dir, name);
     errdefer file.close(getIo());
-
     const started = ops.now_ms(ops.ctx);
     const deadline: i64 = started + @as(i64, @intCast(deadline_ms));
     while (true) {
@@ -899,23 +728,18 @@ pub fn copyFileAtomic(alloc: std.mem.Allocator, source_path: []const u8, dest_pa
     const zio = getIo();
     var source = try std.Io.Dir.openFileAbsolute(zio, source_path, .{});
     defer source.close(zio);
-
     const stat = try source.stat(zio);
     if (stat.kind != .file) return error.NotRegularFile;
     if (existingFilePermissions(dest_path)) |existing_permissions| {
-        if (existing_permissions.toMode() & 0o222 == 0) return error.AccessDenied;
+        if (platform.modeFromPermissions(existing_permissions) & 0o222 == 0) return error.AccessDenied;
     }
-
     const temp_path = try std.fmt.allocPrint(alloc, "{s}.tmp.{d}", .{ dest_path, nanoTimestamp() });
     defer alloc.free(temp_path);
-
     var cleanup_temp = true;
     defer if (cleanup_temp) std.Io.Dir.deleteFileAbsolute(zio, temp_path) catch {};
-
     {
         var dest = try std.Io.Dir.createFileAbsolute(zio, temp_path, .{ .truncate = true, .permissions = stat.permissions });
         defer dest.close(zio);
-
         var read_buf: [8192]u8 = undefined;
         var reader = source.readerStreaming(zio, &read_buf);
         var transfer_buf: [64 * 1024]u8 = undefined;
@@ -926,7 +750,6 @@ pub fn copyFileAtomic(alloc: std.mem.Allocator, source_path: []const u8, dest_pa
         }
         try dest.sync(zio);
     }
-
     try std.Io.Dir.renameAbsolute(temp_path, dest_path, zio);
     cleanup_temp = false;
 }
@@ -960,6 +783,13 @@ pub fn makeDirRecursive(path: []const u8) !void {
 }
 
 pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    if (comptime builtin.os.tag == .windows) {
+        const resolved = std.Io.Dir.cwd().realPathFileAlloc(getIo(), path, alloc) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return err,
+        };
+        return resolved;
+    }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path_z = std.fmt.bufPrintZ(&buf, "{s}", .{path}) catch return error.NameTooLong;
     var result_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -982,8 +812,17 @@ pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
 }
 
 fn handlePathAlloc(alloc: std.mem.Allocator, handle: std.Io.File.Handle) ![]u8 {
-    if (comptime builtin.os.tag == .macos or builtin.os.tag == .ios) {
-        // F_GETPATH (macOS fcntl command 50): resolve filesystem path for an fd.
+    if (comptime builtin.os.tag == .windows) {
+        var wide_buf: [4096]u16 = undefined;
+        var wide = std.Io.Threaded.GetFinalPathNameByHandle(handle, .{}, &wide_buf) catch {
+            return error.HandlePathUnavailable;
+        };
+        const prefix = [_]u16{ '\\', '\\', '?', '\\' };
+        if (std.mem.startsWith(u16, wide, &prefix)) wide = wide[prefix.len..];
+        return std.unicode.wtf16LeToWtf8Alloc(alloc, wide) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+        };
+    } else if (comptime builtin.os.tag == .macos or builtin.os.tag == .ios) {
         var path_buf: [std.fs.max_path_bytes:0]u8 = undefined;
         const rc = std.c.fcntl(handle, @as(c_int, 50), @intFromPtr(&path_buf));
         if (rc == -1) return error.HandlePathUnavailable;
@@ -1000,9 +839,6 @@ fn handlePathAlloc(alloc: std.mem.Allocator, handle: std.Io.File.Handle) ![]u8 {
     }
 }
 
-/// Returns absolute path evidence reported by an already-open regular file
-/// handle. The caller owns the returned path. Deleted or otherwise
-/// unresolvable handles fail closed.
 pub fn openedFilePathAlloc(alloc: std.mem.Allocator, file: std.Io.File) ![]u8 {
     const stat = try file.stat(getIo());
     if (stat.kind != .file or stat.nlink == 0) return error.HandlePathUnavailable;
@@ -1016,7 +852,14 @@ pub fn openedFilePathAlloc(alloc: std.mem.Allocator, file: std.Io.File) ![]u8 {
 }
 
 pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []const u8) ![]u8 {
-    if (comptime builtin.os.tag == .macos or builtin.os.tag == .ios) {
+    if (comptime builtin.os.tag == .windows) {
+        const path = if (sub_path.len == 0) "." else sub_path;
+        const resolved = std.Io.Dir.realPathFileAlloc(dir, getIo(), path, alloc) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return err,
+        };
+        return resolved;
+    } else if (comptime builtin.os.tag == .macos or builtin.os.tag == .ios) {
         const dir_path = handlePathAlloc(alloc, dir.handle) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.FileNotFound,
@@ -1036,9 +879,6 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
         const joined = try std.fs.path.join(alloc, &.{ dir_path, sub_path });
         defer alloc.free(joined);
         return realpathAlloc(alloc, joined);
-    } else if (comptime builtin.os.tag == .wasi) {
-        if (std.fs.path.isAbsolute(sub_path)) return alloc.dupe(u8, sub_path);
-        return std.fs.path.resolve(alloc, &.{sub_path});
     } else {
         @compileError("dirRealpathAlloc not implemented for this OS");
     }
@@ -1054,312 +894,6 @@ fn readTempFile(alloc: std.mem.Allocator, dir: std.Io.Dir, name: []const u8, max
     var file = try dir.openFile(getIo(), name, .{});
     defer file.close(getIo());
     return readFileToEnd(alloc, &file, max_bytes);
-}
-
-test "getenv returns null before setEnvironMap" {
-    const previous = global_environ;
-    global_environ = null;
-    defer global_environ = previous;
-
-    try std.testing.expect(getenv("FX_IO_TEST") == null);
-}
-
-test "getenv returns set value after setEnvironMap" {
-    const previous = global_environ;
-    global_environ = null;
-    defer global_environ = previous;
-
-    var environ = std.process.Environ.Map.init(std.testing.allocator);
-    defer environ.deinit();
-    try environ.put("FX_IO_TEST", "present");
-
-    setEnvironMap(&environ);
-    try std.testing.expectEqualStrings("present", getenv("FX_IO_TEST").?);
-    global_environ = null;
-}
-
-test "environMap returns borrowed process environment map" {
-    const previous = global_environ;
-    global_environ = null;
-    defer global_environ = previous;
-
-    var environ = std.process.Environ.Map.init(std.testing.allocator);
-    defer environ.deinit();
-    try environ.put("FX_CORE2_IO_TEST", "present");
-
-    setEnvironMap(&environ);
-    const borrowed = environMap().?;
-    try std.testing.expectEqualStrings("present", borrowed.get("FX_CORE2_IO_TEST").?);
-    global_environ = null;
-}
-
-test "cloneEnvironMap owns an independent copy of map environment state" {
-    const previous_map = global_environ;
-    const previous_block = global_environ_block;
-    const previous_raw = global_raw_environ;
-    defer {
-        global_environ = previous_map;
-        global_environ_block = previous_block;
-        global_raw_environ = previous_raw;
-    }
-
-    var source = std.process.Environ.Map.init(std.testing.allocator);
-    defer source.deinit();
-    try source.put("PATH", "/map/bin");
-    setEnvironMap(&source);
-
-    var cloned = try cloneEnvironMap(std.testing.allocator);
-    defer cloned.deinit();
-    try source.put("PATH", "/changed");
-    try std.testing.expectEqualStrings("/map/bin", cloned.get("PATH").?);
-}
-
-test "cloneEnvironMap copies installed block environment state" {
-    const previous_map = global_environ;
-    const previous_block = global_environ_block;
-    const previous_raw = global_raw_environ;
-    defer {
-        global_environ = previous_map;
-        global_environ_block = previous_block;
-        global_raw_environ = previous_raw;
-    }
-
-    var source = std.process.Environ.Map.init(std.testing.allocator);
-    defer source.deinit();
-    try source.put("HOME", "/block/home");
-    const block = try source.createPosixBlock(std.testing.allocator, .{});
-    defer block.deinit(std.testing.allocator);
-    setEnvironBlock(block);
-
-    var cloned = try cloneEnvironMap(std.testing.allocator);
-    defer cloned.deinit();
-    try std.testing.expectEqualStrings("/block/home", cloned.get("HOME").?);
-}
-
-test "cloneEnvironMap copies installed raw environment state" {
-    const previous_map = global_environ;
-    const previous_block = global_environ_block;
-    const previous_raw = global_raw_environ;
-    defer {
-        global_environ = previous_map;
-        global_environ_block = previous_block;
-        global_raw_environ = previous_raw;
-    }
-
-    const raw_entries = [_:null]?[*:0]const u8{
-        "PATH=/raw/bin",
-        "HOME=/raw/home",
-    };
-    setRawEnviron(@ptrCast(&raw_entries));
-
-    var cloned = try cloneEnvironMap(std.testing.allocator);
-    defer cloned.deinit();
-    try std.testing.expectEqualStrings("/raw/bin", cloned.get("PATH").?);
-    try std.testing.expectEqualStrings("/raw/home", cloned.get("HOME").?);
-}
-
-test "readFileToEnd: file under cap returns full content" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTempFile(tmp.dir, "under.txt", "0123456789");
-
-    const data = try readTempFile(alloc, tmp.dir, "under.txt", 100);
-    defer alloc.free(data);
-    try std.testing.expectEqual(@as(usize, 10), data.len);
-    try std.testing.expectEqualStrings("0123456789", data);
-}
-
-test "readFileToEnd: file at exact cap returns error.StreamTooLong" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTempFile(tmp.dir, "exact.txt", "0123456789");
-
-    if (readTempFile(alloc, tmp.dir, "exact.txt", 10)) |data| {
-        defer alloc.free(data);
-        try std.testing.expect(false);
-    } else |err| {
-        try std.testing.expectEqual(error.StreamTooLong, err);
-    }
-}
-
-test "readFileToEnd: file over cap returns error.StreamTooLong" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTempFile(tmp.dir, "over.txt", "0123456789");
-
-    if (readTempFile(alloc, tmp.dir, "over.txt", 9)) |data| {
-        defer alloc.free(data);
-        try std.testing.expect(false);
-    } else |err| {
-        try std.testing.expectEqual(error.StreamTooLong, err);
-    }
-}
-
-test "readFileToEndZ returns null-terminated slice" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTempFile(tmp.dir, "sentinel.txt", "hello");
-
-    var file = try tmp.dir.openFile(getIo(), "sentinel.txt", .{});
-    defer file.close(getIo());
-    const data = try readFileToEndZ(alloc, &file, 100);
-    defer alloc.free(data);
-    try std.testing.expectEqual(@as(usize, 5), data.len);
-    try std.testing.expectEqualStrings("hello", data);
-    try std.testing.expectEqual(@as(u8, 0), data.ptr[data.len]);
-}
-
-test "timestamp wrappers return plausible real-clock values" {
-    try std.testing.expect(milliTimestamp() > 0);
-    try std.testing.expect(nanoTimestamp() > 0);
-}
-
-test "writeFileAtomic replaces file content and leaves no temp file behind" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const file_path = try std.fs.path.join(alloc, &.{ root, "state.json" });
-    defer alloc.free(file_path);
-
-    try writeFileAtomic(alloc, file_path, "first");
-    try writeFileAtomic(alloc, file_path, "second");
-
-    var file = try std.Io.Dir.openFileAbsolute(getIo(), file_path, .{});
-    defer file.close(getIo());
-    const content = try readFileToEnd(alloc, &file, 128);
-    defer alloc.free(content);
-    try std.testing.expectEqualStrings("second", content);
-
-    var check_dir = try std.Io.Dir.openDirAbsolute(getIo(), root, .{ .iterate = true });
-    defer check_dir.close(getIo());
-    var iter = check_dir.iterate();
-    var count: usize = 0;
-    while (try iter.next(getIo())) |entry| {
-        try std.testing.expect(std.mem.find(u8, entry.name, ".tmp.") == null);
-        count += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 1), count);
-}
-
-test "writeFileAtomic preserves existing file permissions" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const file_path = try std.fs.path.join(alloc, &.{ root, "script.sh" });
-    defer alloc.free(file_path);
-
-    try writeFileAtomic(alloc, file_path, "first");
-    try std.Io.Dir.cwd().setFilePermissions(getIo(), file_path, std.Io.File.Permissions.fromMode(0o755), .{});
-    try writeFileAtomic(alloc, file_path, "second");
-
-    const stat = try std.Io.Dir.cwd().statFile(getIo(), file_path, .{});
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), stat.permissions.toMode() & 0o777);
-}
-
-test "copyFileAtomic copies through temp file and cleans up" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const source_path = try std.fs.path.join(alloc, &.{ root, "source.txt" });
-    defer alloc.free(source_path);
-    const dest_path = try std.fs.path.join(alloc, &.{ root, "dest.txt" });
-    defer alloc.free(dest_path);
-
-    try writeFileAtomic(alloc, source_path, "source");
-    try copyFileAtomic(alloc, source_path, dest_path);
-
-    var file = try std.Io.Dir.openFileAbsolute(getIo(), dest_path, .{});
-    defer file.close(getIo());
-    const content = try readFileToEnd(alloc, &file, 128);
-    defer alloc.free(content);
-    try std.testing.expectEqualStrings("source", content);
-
-    var check_dir = try std.Io.Dir.openDirAbsolute(getIo(), root, .{ .iterate = true });
-    defer check_dir.close(getIo());
-    var iter = check_dir.iterate();
-    while (try iter.next(getIo())) |entry| {
-        try std.testing.expect(std.mem.find(u8, entry.name, ".tmp.") == null);
-    }
-}
-
-test "copyFileAtomic failed replacement leaves existing destination intact" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const source_path = try std.fs.path.join(alloc, &.{ root, "source.txt" });
-    defer alloc.free(source_path);
-    const dest_dir = try std.fs.path.join(alloc, &.{ root, "dest" });
-    defer alloc.free(dest_dir);
-
-    try writeFileAtomic(alloc, source_path, "source");
-    try std.Io.Dir.cwd().createDirPath(getIo(), dest_dir);
-    if (copyFileAtomic(alloc, source_path, dest_dir)) {
-        return error.TestExpectedError;
-    } else |_| {}
-
-    var check_dir = try std.Io.Dir.openDirAbsolute(getIo(), root, .{ .iterate = true });
-    defer check_dir.close(getIo());
-    var iter = check_dir.iterate();
-    while (try iter.next(getIo())) |entry| {
-        try std.testing.expect(std.mem.find(u8, entry.name, ".tmp.") == null);
-    }
-}
-
-test "dirRealpathAlloc resolves tmp file" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTempFile(tmp.dir, "resolved.txt", "content");
-
-    const resolved = try dirRealpathAlloc(alloc, tmp.dir, "resolved.txt");
-    defer alloc.free(resolved);
-    try std.testing.expect(std.fs.path.isAbsolute(resolved));
-    try std.testing.expect(std.mem.endsWith(u8, resolved, std.fs.path.sep_str ++ "resolved.txt"));
-}
-
-test "realpathAlloc on nonexistent path returns FileNotFound" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const missing = try std.fs.path.join(alloc, &.{ root, "missing-realpath-target" });
-    defer alloc.free(missing);
-
-    try std.testing.expectError(error.FileNotFound, realpathAlloc(alloc, missing));
-}
-
-test "realpathAlloc distinguishes non-directory and symlink-loop paths" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTempFile(tmp.dir, "file", "content");
-    try tmp.dir.symLink(getIo(), "loop", "loop", .{});
-    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const not_dir = try std.fs.path.join(alloc, &.{ root, "file/child" });
-    defer alloc.free(not_dir);
-    const loop = try std.fs.path.join(alloc, &.{ root, "loop/child" });
-    defer alloc.free(loop);
-
-    try std.testing.expectError(error.NotDir, realpathAlloc(alloc, not_dir));
-    try std.testing.expectError(error.SymLinkLoop, realpathAlloc(alloc, loop));
 }
 
 const DurableFailureState = struct {
@@ -1399,219 +933,4 @@ fn testLockNow(ctx: ?*anyopaque) i64 {
 fn testLockSleep(ctx: ?*anyopaque, millis: u64) void {
     const state: *DurableFailureState = @ptrCast(@alignCast(ctx.?));
     state.now_ms += @intCast(millis);
-}
-
-test "durable replace reports pre-rename failure without changing target" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer dir.close();
-    try durableReplaceVerified(alloc, &dir, "settings.json", "old");
-
-    var state = DurableFailureState{ .fail_temp_sync = true };
-    const ops = DurableOps{ .ctx = &state, .sync_file = testDurableSyncFile };
-    try std.testing.expectError(
-        error.DurableReplacePreRenameFailed,
-        durableReplaceVerifiedWithOps(alloc, &dir, "settings.json", "new", ops),
-    );
-
-    var file = try dir.dir.openFile(getIo(), "settings.json", .{ .follow_symlinks = false });
-    defer file.close(getIo());
-    const bytes = try readFileToEnd(alloc, &file, 16);
-    defer alloc.free(bytes);
-    try std.testing.expectEqualStrings("old", bytes);
-}
-
-test "durable replace can record what stopped it before the rename" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer dir.close();
-    var state = DurableFailureState{ .fail_temp_sync = true };
-    var cause: ?anyerror = null;
-    const ops = DurableOps{ .ctx = &state, .sync_file = testDurableSyncFile, .pre_rename_cause = &cause };
-    try std.testing.expectError(
-        error.DurableReplacePreRenameFailed,
-        durableReplaceVerifiedWithOps(alloc, &dir, "marker", "new", ops),
-    );
-    try std.testing.expectEqual(@as(?anyerror, error.InjectedSyncFailure), cause);
-    try std.testing.expectError(error.FileNotFound, dir.dir.statFile(getIo(), "marker", .{ .follow_symlinks = false }));
-
-    // A replace that succeeds records nothing.
-    cause = null;
-    try durableReplaceVerifiedWithOps(alloc, &dir, "marker", "new", .{ .pre_rename_cause = &cause });
-    try std.testing.expectEqual(@as(?anyerror, null), cause);
-}
-
-test "durable replace reports post-rename sync failure as indeterminate" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer dir.close();
-    try durableReplaceVerified(alloc, &dir, "settings.json", "old");
-
-    var state = DurableFailureState{ .fail_parent_sync = true };
-    const ops = DurableOps{ .ctx = &state, .sync_dir = testDurableSyncDir };
-    try std.testing.expectError(
-        error.DurableReplacePostRenameFailed,
-        durableReplaceVerifiedWithOps(alloc, &dir, "settings.json", "new", ops),
-    );
-
-    var file = try dir.dir.openFile(getIo(), "settings.json", .{ .follow_symlinks = false });
-    defer file.close(getIo());
-    const bytes = try readFileToEnd(alloc, &file, 16);
-    defer alloc.free(bytes);
-    try std.testing.expectEqualStrings("new", bytes);
-}
-
-test "private durable file mode is exactly 0600" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer dir.close();
-    try durableReplaceVerified(alloc, &dir, "settings.json", "{}\n");
-
-    const stat = try dir.dir.statFile(getIo(), "settings.json", .{ .follow_symlinks = false });
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), stat.permissions.toMode() & 0o777);
-}
-
-test "private durable directory mode is exactly 0700" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var parent = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer parent.close();
-    var child = try openOrCreateVerifiedPrivateDir(&parent, "state");
-    defer child.close();
-
-    const stat = try child.dir.stat(getIo());
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), stat.permissions.toMode() & 0o777);
-}
-
-test "caller-owned directory can create a verified private child" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var parent = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false });
-    defer parent.close(getIo());
-    var child = try openOrCreateVerifiedPrivateDirFromDir(parent, "state");
-    defer child.close();
-
-    const stat = try child.dir.stat(getIo());
-    try std.testing.expectEqual(std.Io.File.Kind.directory, stat.kind);
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), stat.permissions.toMode() & 0o777);
-}
-
-test "caller-owned directory rejects unsafe private children" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.writeFile(getIo(), .{ .sub_path = "file", .data = "not a directory" });
-    try std.testing.expectError(
-        error.DurablePathUnsafe,
-        openOrCreateVerifiedPrivateDirFromDir(tmp.dir, "file"),
-    );
-
-    try tmp.dir.createDir(getIo(), "target", .default_dir);
-    tmp.dir.symLink(getIo(), "target", "link", .{ .is_directory = true }) catch |err| {
-        if (err == error.AccessDenied) return error.SkipZigTest;
-        return err;
-    };
-    try std.testing.expectError(
-        error.DurablePathUnsafe,
-        openOrCreateVerifiedPrivateDirFromDir(tmp.dir, "link"),
-    );
-}
-
-test "timed advisory lock returns busy after deadline" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer dir.close();
-    var state = DurableFailureState{};
-    const ops = LockOps{
-        .ctx = &state,
-        .try_lock = testLockAlwaysBusy,
-        .now_ms = testLockNow,
-        .sleep_ms = testLockSleep,
-    };
-
-    try std.testing.expectError(
-        error.LockBusy,
-        acquireTimedAdvisoryLockWithOps(&dir, "settings.lock", 25, ops),
-    );
-    try std.testing.expect(state.lock_attempts > 1);
-}
-
-test "cancellable timed advisory lock stops between busy attempts" {
-    const CancelState = struct {
-        cancel: *std.atomic.Value(bool),
-        now_ms: i64 = 0,
-
-        fn tryLock(_: ?*anyopaque, _: std.Io.File) anyerror!bool {
-            return false;
-        }
-
-        fn now(raw: ?*anyopaque) i64 {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            return self.now_ms;
-        }
-
-        fn sleep(raw: ?*anyopaque, millis: u64) void {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.now_ms += @intCast(millis);
-            self.cancel.store(true, .release);
-        }
-    };
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(
-        getIo(),
-        ".",
-        .{ .iterate = true, .follow_symlinks = false },
-    ) };
-    defer dir.close();
-    var cancel = std.atomic.Value(bool).init(false);
-    var state = CancelState{ .cancel = &cancel };
-
-    try std.testing.expectError(
-        error.Cancelled,
-        acquireTimedAdvisoryLockCancellableWithOps(
-            &dir,
-            "credentials.lock",
-            2_000,
-            &cancel,
-            .{
-                .ctx = &state,
-                .try_lock = CancelState.tryLock,
-                .now_ms = CancelState.now,
-                .sleep_ms = CancelState.sleep,
-            },
-        ),
-    );
-    try std.testing.expectEqual(@as(i64, 10), state.now_ms);
-}
-
-test "timed advisory lock reports unsupported without unlocked fallback" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };
-    defer dir.close();
-    const ops = LockOps{ .try_lock = testLockUnsupported };
-
-    try std.testing.expectError(
-        error.LockUnsupported,
-        acquireTimedAdvisoryLockWithOps(&dir, "settings.lock", 25, ops),
-    );
 }

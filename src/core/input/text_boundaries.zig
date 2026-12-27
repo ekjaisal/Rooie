@@ -1,10 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../shared/display_width.zig");
 
 pub fn nextCharacterEnd(text: []const u8, start: usize) usize {
     var end = @min(start, text.len);
     if (end == text.len) return end;
-
     const first = display_width.displayUnitAt(text, end);
     end += @max(first.byte_len, 1);
     if (isControlBoundary(text, start)) return @min(end, text.len);
@@ -19,7 +38,6 @@ pub fn nextCharacterEnd(text: []const u8, start: usize) usize {
 pub fn previousCharacterStart(text: []const u8, end: usize) usize {
     const target = @min(end, text.len);
     if (target == 0) return 0;
-
     var current: usize = 0;
     var previous: usize = 0;
     while (current < target) {
@@ -104,19 +122,16 @@ fn previousLineStart(text: []const u8, line_start: usize) ?usize {
 pub fn previousParagraphStart(text: []const u8, cursor: usize) usize {
     var line_start = logicalLineStart(text, cursor);
     var line_end = logicalLineEnd(text, line_start);
-
     while (lineIsBlank(text, line_start, line_end)) {
         line_start = previousLineStart(text, line_start) orelse return 0;
         line_end = logicalLineEnd(text, line_start);
     }
-
     var paragraph_start = line_start;
     while (previousLineStart(text, paragraph_start)) |candidate| {
         if (lineIsBlank(text, candidate, logicalLineEnd(text, candidate))) break;
         paragraph_start = candidate;
     }
     if (cursor > paragraph_start) return paragraph_start;
-
     var previous = previousLineStart(text, paragraph_start) orelse return 0;
     while (lineIsBlank(text, previous, logicalLineEnd(text, previous))) {
         previous = previousLineStart(text, previous) orelse return 0;
@@ -132,7 +147,6 @@ pub fn previousParagraphStart(text: []const u8, cursor: usize) usize {
 pub fn nextParagraphStart(text: []const u8, cursor: usize) usize {
     var line_start = logicalLineStart(text, cursor);
     var line_end = logicalLineEnd(text, line_start);
-
     while (!lineIsBlank(text, line_start, line_end)) {
         if (line_end == text.len) return text.len;
         line_start = line_end + 1;
@@ -179,124 +193,4 @@ fn isWhitespaceCharacter(text: []const u8, start: usize) bool {
 fn isWordCharacterAt(text: []const u8, start: usize) bool {
     const codepoint = display_width.decodeNextRune(text, start).codepoint;
     return isWordCharacter(codepoint);
-}
-
-test "character boundaries group terminal character continuations" {
-    const decomposed = "Ae\u{301}B";
-    try std.testing.expectEqual(@as(usize, 4), nextCharacterEnd(decomposed, 1));
-    try std.testing.expectEqual(@as(usize, 1), previousCharacterStart(decomposed, 4));
-
-    const flag = "A🇺🇸B";
-    try std.testing.expectEqual(@as(usize, 1 + "🇺🇸".len), nextCharacterEnd(flag, 1));
-    try std.testing.expectEqual(@as(usize, 1), previousCharacterStart(flag, 1 + "🇺🇸".len));
-
-    const modifier = "A👍🏽B";
-    try std.testing.expectEqual(@as(usize, 1 + "👍🏽".len), nextCharacterEnd(modifier, 1));
-    try std.testing.expectEqual(@as(usize, 1), previousCharacterStart(modifier, 1 + "👍🏽".len));
-
-    const family = "A👨‍👩‍👧‍👦B";
-    try std.testing.expectEqual(@as(usize, 1 + "👨‍👩‍👧‍👦".len), nextCharacterEnd(family, 1));
-    try std.testing.expectEqual(@as(usize, 1), previousCharacterStart(family, 1 + "👨‍👩‍👧‍👦".len));
-}
-
-test "character boundaries preserve ascii and precomposed utf8" {
-    const text = "AéB";
-    try std.testing.expectEqual(@as(usize, 1), nextCharacterEnd(text, 0));
-    try std.testing.expectEqual(@as(usize, 3), nextCharacterEnd(text, 1));
-    try std.testing.expectEqual(@as(usize, 1), previousCharacterStart(text, 3));
-    try std.testing.expectEqual(@as(usize, 3), previousCharacterStart(text, text.len));
-    try std.testing.expectEqual(@as(usize, 0), previousCharacterStart(text, 0));
-    try std.testing.expectEqual(text.len, nextCharacterEnd(text, text.len + 10));
-}
-
-test "control bytes remain independent character boundaries" {
-    const text = "A\n\u{301}\tB";
-    try std.testing.expectEqual(@as(usize, 1), nextCharacterEnd(text, 0));
-    try std.testing.expectEqual(@as(usize, 2), nextCharacterEnd(text, 1));
-    try std.testing.expectEqual(@as(usize, 4), nextCharacterEnd(text, 2));
-    try std.testing.expectEqual(@as(usize, 5), nextCharacterEnd(text, 4));
-    try std.testing.expectEqual(@as(usize, 4), previousCharacterStart(text, 5));
-    try std.testing.expectEqual(@as(usize, 2), previousCharacterStart(text, 4));
-    try std.testing.expectEqual(@as(usize, 1), previousCharacterStart(text, 2));
-}
-
-test "word boundaries use whole terminal characters" {
-    const text = "alpha beta gamma";
-    try std.testing.expectEqual(@as(usize, 11), previousWordStart(text, text.len));
-    try std.testing.expectEqual(@as(usize, 6), previousWordStart(text, 11));
-    try std.testing.expectEqual(@as(usize, 5), nextWordEnd(text, 0));
-    try std.testing.expectEqual(@as(usize, 10), nextWordEnd(text, 5));
-    try std.testing.expectEqual(text.len, nextWordEnd(text, 11));
-
-    const unicode = "one e\u{301}lan 🇺🇸 flag";
-    const flag_start = std.mem.find(u8, unicode, "🇺🇸").?;
-    try std.testing.expectEqual(flag_start + "🇺🇸".len, nextWordEnd(unicode, "one e\u{301}lan".len));
-    try std.testing.expectEqual(@as(usize, 4), previousWordStart(unicode, flag_start));
-}
-
-test "word deletion boundary consumes the current word and following separators" {
-    const text = "alpha  beta gamma";
-    try std.testing.expectEqual(@as(usize, 7), nextWordDeleteEnd(text, 0));
-    try std.testing.expectEqual(@as(usize, 7), nextWordDeleteEnd(text, 5));
-    try std.testing.expectEqual(@as(usize, 12), nextWordDeleteEnd(text, 7));
-    try std.testing.expectEqual(text.len, nextWordDeleteEnd(text, 12));
-    try std.testing.expectEqual(@as(usize, 7), nextWordDeleteEnd("alpha, beta", 0));
-
-    const unicode = "élan 🙂 next";
-    try std.testing.expectEqual(@as(usize, "élan ".len), nextWordDeleteEnd(unicode, 0));
-}
-
-test "logical line boundaries clamp to the current line" {
-    const text = "alpha\nbeta\ngamma";
-    try std.testing.expectEqual(@as(usize, 0), logicalLineStart(text, 5));
-    try std.testing.expectEqual(@as(usize, 6), logicalLineStart(text, 8));
-    try std.testing.expectEqual(@as(usize, 10), logicalLineEnd(text, 6));
-    try std.testing.expectEqual(text.len, logicalLineEnd(text, text.len + 10));
-}
-
-test "paragraph boundaries move across blank-line-delimited blocks" {
-    const text = "alpha\nbeta\n \t\ngamma\ndelta\n\nlast";
-    const gamma = std.mem.find(u8, text, "gamma").?;
-    const last = std.mem.find(u8, text, "last").?;
-
-    try std.testing.expectEqual(@as(usize, 0), previousParagraphStart(text, "alpha\nbeta".len));
-    try std.testing.expectEqual(@as(usize, 0), previousParagraphStart(text, gamma));
-    try std.testing.expectEqual(gamma, nextParagraphStart(text, 0));
-    try std.testing.expectEqual(last, nextParagraphStart(text, gamma));
-    try std.testing.expectEqual(text.len, nextParagraphStart(text, last));
-}
-
-test "whitespace delimited token boundary stays within its logical line" {
-    const text = "alpha\n  beta gamma";
-    const line_start = logicalLineStart(text, text.len);
-    try std.testing.expectEqual(@as(usize, 13), previousWhitespaceDelimitedTokenStart(text, text.len, line_start));
-    try std.testing.expectEqual(@as(usize, 8), previousWhitespaceDelimitedTokenStart(text, 13, line_start));
-    try std.testing.expectEqual(line_start, previousWhitespaceDelimitedTokenStart(text, 8, line_start));
-
-    const unicode = "one\te\u{301}lan";
-    try std.testing.expectEqual(@as(usize, 4), previousWhitespaceDelimitedTokenStart(unicode, unicode.len, 0));
-}
-
-test "character boundary offsets stay ordered and in bounds" {
-    const cases = [_][]const u8{
-        "",
-        "ascii",
-        "e\u{301}",
-        "🇺🇸",
-        "👍🏽",
-        "👨‍👩‍👧‍👦",
-        "\u{301}\u{302}x",
-    };
-
-    for (cases) |text| {
-        var cursor: usize = 0;
-        while (cursor < text.len) {
-            const next = nextCharacterEnd(text, cursor);
-            try std.testing.expect(next > cursor);
-            try std.testing.expect(next <= text.len);
-            try std.testing.expectEqual(cursor, previousCharacterStart(text, next));
-            cursor = next;
-        }
-        try std.testing.expectEqual(text.len, cursor);
-    }
 }

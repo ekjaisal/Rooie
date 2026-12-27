@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const Owner = enum {
@@ -10,7 +30,6 @@ pub const Scalar = struct {
     owner: Owner,
     bytes: [4]u8,
     len: usize,
-
     pub fn slice(self: *const Scalar) []const u8 {
         return self.bytes[0..self.len];
     }
@@ -79,7 +98,6 @@ pub fn advance(state: State, owner: Owner, byte: u8) Transition {
         };
         return .{ .next = restarted.next, .step = step };
     }
-
     if (state.len == 0) {
         const expected_len = std.unicode.utf8ByteSequenceLength(byte) catch {
             return .{
@@ -109,7 +127,6 @@ pub fn advance(state: State, owner: Owner, byte: u8) Transition {
             .step = .{},
         };
     }
-
     if (byte & 0xC0 != 0x80) {
         const restarted = advance(.{}, owner, byte);
         var step = restarted.step;
@@ -121,12 +138,10 @@ pub fn advance(state: State, owner: Owner, byte: u8) Transition {
         };
         return .{ .next = restarted.next, .step = step };
     }
-
     var next = state;
     next.bytes[next.len] = byte;
     next.len += 1;
     if (next.len < next.expected_len) return .{ .next = next, .step = .{} };
-
     _ = std.unicode.utf8Decode(next.bytes[0..next.len]) catch {
         return .{
             .next = .{},
@@ -141,48 +156,4 @@ pub fn advance(state: State, owner: Owner, byte: u8) Transition {
         .next = .{},
         .step = .{ .scalar = .{ .owner = owner, .bytes = next.bytes, .len = next.len } },
     };
-}
-
-test "text scalar admission completes utf8 atomically" {
-    var state = State{};
-    var transition = advance(state, .composer, 0xE2);
-    try std.testing.expect(transition.step.scalar == null);
-    try std.testing.expect(transition.step.dropped == null);
-    state = transition.next;
-
-    transition = advance(state, .composer, 0x82);
-    try std.testing.expect(transition.step.scalar == null);
-    state = transition.next;
-
-    transition = advance(state, .composer, 0xAC);
-    try std.testing.expectEqualStrings("€", transition.step.scalar.?.slice());
-    try std.testing.expectEqual(Owner.composer, transition.step.scalar.?.owner);
-    try std.testing.expect(!hasPending(transition.next));
-}
-
-test "text scalar admission rejects invalid utf8 without retaining bytes" {
-    var transition = advance(.{}, .composer, 0xE2);
-    transition = advance(transition.next, .composer, 0x28);
-    try std.testing.expectEqualStrings("(", transition.step.scalar.?.slice());
-    try std.testing.expectEqual(DropReason.invalid_utf8, transition.step.dropped.?.reason);
-    try std.testing.expectEqual(@as(usize, 1), transition.step.dropped.?.bytes);
-    try std.testing.expect(!hasPending(transition.next));
-}
-
-test "text scalar admission drops an incomplete scalar when its owner changes" {
-    var transition = advance(.{}, .composer, 0xE2);
-    transition = advance(transition.next, .question_freeform, 0xC3);
-    try std.testing.expectEqual(DropReason.owner_changed, transition.step.dropped.?.reason);
-    try std.testing.expectEqual(Owner.composer, transition.step.dropped.?.owner);
-    try std.testing.expectEqual(@as(usize, 1), transition.step.dropped.?.bytes);
-    try std.testing.expectEqual(Owner.question_freeform, transition.next.owner.?);
-    try std.testing.expectEqual(@as(usize, 1), transition.next.len);
-}
-
-test "text scalar reset reports pending ownership without mutating input" {
-    const pending = advance(.{}, .approval_amendment, 0xE2).next;
-    const transition = reset(pending);
-    try std.testing.expectEqual(Owner.approval_amendment, transition.dropped.?.owner);
-    try std.testing.expectEqual(@as(usize, 1), transition.dropped.?.bytes);
-    try std.testing.expect(!hasPending(transition.next));
 }

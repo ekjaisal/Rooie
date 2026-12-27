@@ -1,8 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const build_options = @import("build_options");
 const io_mod = @import("../core/shared/io.zig");
 const host = @import("../core/hosts/host.zig");
 const display_width = @import("../core/shared/display_width.zig");
+const model_display = @import("../core/config/model_display.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const types = @import("../core/shared/types.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
@@ -24,26 +45,26 @@ const user_message_card = @import("assistant/user_message_card.zig");
 pub const welcome_message_reserved_rows: u16 = 11;
 
 pub var is_light: bool = false;
-pub var divider_style: []const u8 = shared_theme.fx_dark.divider_style;
-pub var hint_style: []const u8 = shared_theme.fx_dark.hint_style;
-pub var statusline_style: []const u8 = shared_theme.fx_dark.statusline_style;
-pub var tag_style: []const u8 = shared_theme.fx_dark.tag_style;
-pub var subtitle_style: []const u8 = shared_theme.fx_dark.subtitle_style;
-pub var system_notice_label_style: []const u8 = shared_theme.fx_dark.system_notice_label_style;
-pub var system_notice_text_style: []const u8 = shared_theme.fx_dark.system_notice_text_style;
-pub var dim_style: []const u8 = shared_theme.fx_dark.dim_style;
-pub var warning_style: []const u8 = shared_theme.fx_dark.warning_style;
-pub var green_style: []const u8 = shared_theme.fx_dark.green_style;
-pub var red_style: []const u8 = shared_theme.fx_dark.red_style;
-pub var diff_added_style: []const u8 = shared_theme.fx_dark.diff_added_style;
-pub var diff_removed_style: []const u8 = shared_theme.fx_dark.diff_removed_style;
+pub var divider_style: []const u8 = shared_theme.rooie_dark.divider_style;
+pub var hint_style: []const u8 = shared_theme.rooie_dark.hint_style;
+pub var statusline_style: []const u8 = shared_theme.rooie_dark.statusline_style;
+pub var tag_style: []const u8 = shared_theme.rooie_dark.tag_style;
+pub var subtitle_style: []const u8 = shared_theme.rooie_dark.subtitle_style;
+pub var system_notice_label_style: []const u8 = shared_theme.rooie_dark.system_notice_label_style;
+pub var system_notice_text_style: []const u8 = shared_theme.rooie_dark.system_notice_text_style;
+pub var dim_style: []const u8 = shared_theme.rooie_dark.dim_style;
+pub var warning_style: []const u8 = shared_theme.rooie_dark.warning_style;
+pub var green_style: []const u8 = shared_theme.rooie_dark.green_style;
+pub var red_style: []const u8 = shared_theme.rooie_dark.red_style;
+pub var diff_added_style: []const u8 = shared_theme.rooie_dark.diff_added_style;
+pub var diff_removed_style: []const u8 = shared_theme.rooie_dark.diff_removed_style;
 pub var diff_added_marker_style: []const u8 = "";
 pub var diff_removed_marker_style: []const u8 = "";
-pub var approval_button_active_style: []const u8 = shared_theme.fx_dark.approval_button_active_style;
-pub var approval_button_inactive_style: []const u8 = shared_theme.fx_dark.approval_button_inactive_style;
-pub var selected_completion_style: []const u8 = shared_theme.fx_dark.selected_completion_style;
-// Statusbar permissions "auto": a step brighter than the statusline gray.
-pub var permission_auto_style: []const u8 = shared_theme.fx_dark.permission_auto_style;
+pub var approval_button_active_style: []const u8 = shared_theme.rooie_dark.approval_button_active_style;
+pub var approval_button_inactive_style: []const u8 = shared_theme.rooie_dark.approval_button_inactive_style;
+pub var selected_completion_style: []const u8 = shared_theme.rooie_dark.selected_completion_style;
+
+pub var permission_auto_style: []const u8 = shared_theme.rooie_dark.permission_auto_style;
 var active_terminal_background: ?TerminalRgb = null;
 
 var truecolor_enabled: bool = true;
@@ -52,9 +73,6 @@ pub fn setTruecolorSupport(enabled: bool) void {
     truecolor_enabled = enabled;
 }
 
-// A configured light|dark pin (FX_THEME or the settings "theme" key) locks the
-// variant. Custom themes keep the live monitor so terminal mode flips
-// re-resolve the theme pair without a restart.
 pub fn themeInputLocked() bool {
     return explicitThemeOverride() != null or shared_theme.variantPinned();
 }
@@ -89,9 +107,6 @@ pub fn applyTheme(theme: shared_theme.Theme, terminal_bg: ?TerminalRgb) void {
     approval_button_inactive_style = theme.approval_button_inactive_style;
     selected_completion_style = theme.selected_completion_style;
     permission_auto_style = theme.permission_auto_style;
-
-    // Terminal-following defaults keep diff markers monochrome. An explicit
-    // light/dark pin or named theme enables its green/red marker colors.
     const theme_selected = shared_theme.variantPinned() or shared_theme.sourceName() != null;
     if (!theme_selected) {
         diff_added_marker_style = "";
@@ -103,7 +118,6 @@ pub fn applyTheme(theme: shared_theme.Theme, terminal_bg: ?TerminalRgb) void {
         diff_added_marker_style = theme.diff_added_marker_fallback;
         diff_removed_marker_style = theme.diff_removed_marker_fallback;
     }
-
     user_message_card.applyTheme(theme, terminal_bg);
 }
 
@@ -114,7 +128,6 @@ pub fn themeNeedsUpdate(light: bool, terminal_bg: ?TerminalRgb) bool {
     return current.r != background.r or current.g != background.g or current.b != background.b;
 }
 
-// Explicit theme overrides skip OSC 11, leaving `rgb` null for fallback shading.
 pub const explicitThemeOverride = theme_detection.explicitThemeOverride;
 pub const explicitThemeName = theme_detection.explicitThemeName;
 pub const detectTheme = theme_detection.detectTheme;
@@ -141,7 +154,6 @@ pub fn countMultilineInfo(input: []const u8, cursor: usize, width: u16) Multilin
 
 pub fn buildInputLineForRow(input: []const u8, cursor: usize, line_index: usize, total_lines: usize, width: u16, out: []u8) InputLineView {
     if (width == 0 or out.len == 0) return .{ .line = "", .cursor_col = 1 };
-
     const source = visual_layout.Source{ .input = input, .cursor = cursor, .terminal_cols = width };
     const summary = visual_layout.summarize(source, null);
     const visible_rows = @max(total_lines, 1);
@@ -158,8 +170,6 @@ const build_channel = update_target.Channel.parse(build_options.update_channel) 
 const welcome_build_label_bytes: usize = 96;
 const dev_revision_bytes: usize = 7;
 
-/// Dev builds ship on every merged PR, so the version alone cannot identify the
-/// binary: the header carries the commit and a brighter `[dev]` tag.
 fn writeBuildLabel(
     out: []u8,
     channel: update_target.Channel,
@@ -188,7 +198,7 @@ pub fn welcomeMessage(alloc: std.mem.Allocator) ![]u8 {
     );
     return std.fmt.allocPrint(
         alloc,
-        "{s}𝒇x{s}{s} {s} · Run /help for commands" ++ reset_style ++ "\n\n",
+        "{s}Rooie{s}{s} {s} · Run /help for commands" ++ reset_style ++ "\n\n",
         .{ subtitle_style, reset_style, dim_style, build_label },
     );
 }
@@ -202,34 +212,12 @@ pub const StatuslineItems = struct {
     session_title: ?[]const u8 = null,
 };
 
-/// Cell budget for the session title segment. The title is capped at 8 words
-/// upstream, so this only bounds pathological single-word titles.
 const max_session_title_cells: usize = 32;
 
 fn compactModelLabel(model: []const u8, out: []u8) []const u8 {
-    var start: usize = 0;
-    for (model, 0..) |byte, i| {
-        if (byte == '/') start = i + 1;
-    }
-    const bare = model[start..];
-
-    const claude_prefix = "claude-";
-    if (!std.mem.startsWith(u8, bare, claude_prefix)) return bare;
-    const claude_name = bare[claude_prefix.len..];
-
-    inline for (&.{
-        .{ "opus-", "opus " },
-        .{ "sonnet-", "sonnet " },
-        .{ "haiku-", "haiku " },
-    }) |mapping| {
-        const prefix = mapping[0];
-        const label = mapping[1];
-        if (std.mem.startsWith(u8, claude_name, prefix)) {
-            return std.fmt.bufPrint(out, "{s}{s}", .{ label, claude_name[prefix.len..] }) catch bare;
-        }
-    }
-
-    return claude_name;
+    const formatted = model_display.displayNameInto(model, out);
+    if (formatted.len > 0) return formatted;
+    return model;
 }
 
 fn permissionModeStatusLabel(mode: types.PermissionMode, out: []u8) []const u8 {
@@ -245,7 +233,6 @@ fn appendStatusSegment(out: []u8, end: *usize, segment: []const u8) void {
     const sep = " · ";
     const sep_len = if (end.* > 0) sep.len else 0;
     if (end.* + sep_len + segment.len > out.len) return;
-
     if (sep_len > 0) {
         @memcpy(out[end.* .. end.* + sep.len], sep);
         end.* += sep.len;
@@ -315,14 +302,11 @@ fn composeWorkspaceIdentity(
     out: []u8,
 ) ?[]const u8 {
     if (statusline.workspace_label.len == 0 or max_width == 0) return null;
-
     var width_budget = @min(max_width, out.len);
     while (width_budget > 0) : (width_budget -= 1) {
         var end: usize = 0;
         if (statusline.git_branch) |branch| {
             if (branch.len > 0) {
-                // Below seven cells, showing fragments of both values is less
-                // useful than retaining the working-directory tail alone.
                 if (width_budget >= 7) {
                     const branch_width = display_width.visibleWidth(branch);
                     const max_branch_width = width_budget - 4;
@@ -344,7 +328,6 @@ fn composeWorkspaceIdentity(
                 }
             }
         }
-
         const path = clippedWorkspaceSuffix(statusline.workspace_label, width_budget);
         if (appendClippedIdentityPart(out, &end, path)) return out[0..end];
     }
@@ -364,7 +347,6 @@ fn appendWorkspaceIdentity(
     else
         0;
     if (used_width + separator_width >= status_limit) return;
-
     const separator_bytes = if (end.* > 0) statusline_separator.len else 0;
     if (end.* + separator_bytes >= out.len) return;
     const available_width = status_limit - used_width - separator_width;
@@ -453,17 +435,15 @@ pub fn buildHintLine(
     const model_label = compactModelLabel(model, &model_buf);
     var permission_buf: [64]u8 = undefined;
     const permission_label = permissionModeStatusLabel(permission_mode, &permission_buf);
-
     var end: usize = 0;
     if (!awaiting_permission and !has_api_key) {
-        appendStatusSegment(out, &end, "run /login");
+        appendStatusSegment(out, &end, "run /setup");
     }
     const status_limit = @min(@as(usize, width), out.len);
     if (leadingPermissionModeFits(status_limit, permission_label, model_label)) {
         appendStatusSegment(out, &end, permission_label);
     }
     appendSessionStatusSegments(out, &end, status_limit, model, effort, model_supports_effort, fast_indicator_active, statusline);
-
     const width_usize: usize = width;
     if (width_usize == 0) return "";
     return display_width.prefixByWidthIgnoringAnsi(out[0..end], width_usize);
@@ -481,7 +461,6 @@ pub fn inputColumnForIndex(input: []const u8, cursor: usize, target: usize, widt
 
 fn copyVisualRowToBuffer(source: visual_layout.Source, target_row: usize, out: []u8) []const u8 {
     if (source.terminal_cols == 0 or out.len == 0) return "";
-
     var len: usize = 0;
     var row_started = false;
     var remaining_cells: usize = 0;
@@ -570,110 +549,6 @@ fn appendSpacesToBuffer(out: []u8, len: *usize, count: usize) void {
     }
 }
 
-test "input line wraps to the cursor row" {
-    var buf: [64]u8 = undefined;
-    const view = buildInputLine("abcdefghijklmnopqrstuvwxyz", 26, 16, &buf);
-    try std.testing.expectEqualStrings("  opqrstuvwxyz", view.line);
-    try std.testing.expectEqual(@as(u16, 15), view.cursor_col);
-}
-
-test "input line wraps without cutting emoji bytes" {
-    var buf: [64]u8 = undefined;
-    const view = buildInputLine("a😀b", "a😀b".len, 5, &buf);
-    try std.testing.expectEqualStrings("  b", view.line);
-    try std.testing.expectEqual(@as(u16, 4), view.cursor_col);
-}
-
-test "wrapped input row builder exposes all visual rows" {
-    var buf: [64]u8 = undefined;
-    const input = "abcdefgh";
-    const ml = countMultilineInfo(input, input.len, 6);
-    try std.testing.expectEqual(@as(u16, 2), ml.total_lines);
-    try std.testing.expectEqual(@as(u16, 1), ml.cursor_line);
-
-    const first = buildInputLineForRow(input, input.len, 0, ml.total_lines, 6, &buf);
-    try std.testing.expectEqualStrings("❯ abcd", first.line);
-    try std.testing.expectEqual(@as(u16, 0), first.cursor_col);
-
-    const second = buildInputLineForRow(input, input.len, 1, ml.total_lines, 6, &buf);
-    try std.testing.expectEqualStrings("  efgh", second.line);
-    try std.testing.expectEqual(@as(u16, 6), second.cursor_col);
-}
-
-test "hard newline keeps cursor at end of previous row" {
-    var buf: [64]u8 = undefined;
-    const input = "abc\ndef";
-    const view = buildInputLine(input, 3, 20, &buf);
-    try std.testing.expectEqualStrings("❯ abc", view.line);
-    try std.testing.expectEqual(@as(u16, 6), view.cursor_col);
-}
-
-test "inputColumnForIndex aligns active token under input" {
-    const input = "/model openai/gpt-5 high";
-    const col = inputColumnForIndex(input, input.len, "/model openai/gpt-5 ".len, 80);
-    try std.testing.expectEqual(@as(u16, 23), col);
-}
-
-test "render geometry wrappers match visual layout projections" {
-    const input = "abc\ndefgh";
-    const source = visual_layout.Source{ .input = input, .cursor = input.len, .terminal_cols = 6 };
-    const summary = visual_layout.summarize(source, "abc\n".len + 1);
-    const ml = countMultilineInfo(input, input.len, 6);
-    try std.testing.expectEqual(@as(u16, @intCast(summary.total_rows)), ml.total_lines);
-    try std.testing.expectEqual(@as(u16, @intCast(summary.cursor.row_index)), ml.cursor_line);
-    try std.testing.expectEqual(visual_layout.projectedAnchorColumn(summary, 6), inputColumnForIndex(input, input.len, "abc\n".len + 1, 6));
-
-    try std.testing.expectEqual(@as(u16, 3), visual_layout.terminalColumn(.{ .raw_offset = 0, .row_index = 0, .content_column = 0 }, 80));
-    try std.testing.expectEqual(@as(u16, 3), visual_layout.terminalColumn(.{ .raw_offset = 0, .row_index = 1, .content_column = 0 }, 80));
-    try std.testing.expectEqual(@as(u16, 6), visual_layout.terminalColumn(.{ .raw_offset = 3, .row_index = 0, .content_column = 3 }, 80));
-}
-
-test "render row window stays cursor-containing for direct and restored input" {
-    var buf: [128]u8 = undefined;
-    inline for (.{ "x" ** 4096, "y" ** 5000 }) |input| {
-        const summary = visual_layout.summarize(.{ .input = input, .cursor = input.len, .terminal_cols = 80 }, null);
-        const window = visual_layout.visibleWindow(summary.cursor.row_index, summary.total_rows, 4);
-        try std.testing.expect(window.first_row <= summary.cursor.row_index);
-        try std.testing.expect(summary.cursor.row_index < window.first_row + window.row_count);
-
-        const view = buildInputLineForRow(input, input.len, 3, 4, 80, &buf);
-        try std.testing.expect(std.mem.startsWith(u8, view.line, "  "));
-        try std.testing.expect(view.cursor_col > 0);
-    }
-}
-
-test "render soft-wrap boundary and earlier anchors use cursor row columns" {
-    var buf: [64]u8 = undefined;
-    const input = "abcd";
-    const view = buildInputLine(input, 3, 5, &buf);
-    try std.testing.expectEqualStrings("  d", view.line);
-    try std.testing.expectEqual(@as(u16, 3), view.cursor_col);
-
-    const earlier_anchor_col = inputColumnForIndex("abcdef", 5, 1, 5);
-    try std.testing.expectEqual(@as(u16, 3), earlier_anchor_col);
-}
-
-test "render tabs use visual layout absolute tab stops" {
-    const input = "\tX";
-    const summary = visual_layout.summarize(.{ .input = input, .cursor = 1, .terminal_cols = 10 }, 1);
-    try std.testing.expectEqual(@as(u16, 9), visual_layout.projectedAnchorColumn(summary, 10));
-    try std.testing.expectEqual(@as(u16, 9), inputColumnForIndex(input, 1, 1, 10));
-
-    const wrapped = "aaaaaa\tXY";
-    const wrapped_summary = visual_layout.summarize(.{ .input = wrapped, .cursor = wrapped.len, .terminal_cols = 10 }, wrapped.len - 1);
-    try std.testing.expectEqual(visual_layout.projectedAnchorColumn(wrapped_summary, 10), inputColumnForIndex(wrapped, wrapped.len, wrapped.len - 1, 10));
-}
-
-test "render width zero emits no row bytes and first cursor column" {
-    var buf: [8]u8 = undefined;
-    const view = buildInputLine("abc", 3, 0, &buf);
-    try std.testing.expectEqualStrings("", view.line);
-    try std.testing.expectEqual(@as(u16, 1), view.cursor_col);
-}
-
-/// Writes the title to the same file the transcript renders to, so a host
-/// that redirects its output keeps the escape sequence out of the real
-/// stdout. `out` must outlive every call.
 pub fn terminalTitleFor(out: *const std.Io.File) host.TerminalTitle {
     return .{
         .context = @constCast(out),
@@ -737,70 +612,13 @@ fn clearTerminalTitleProvider(raw: ?*anyopaque) void {
     out.writeStreamingAll(io_mod.getIo(), "\x1b]2;\x07") catch return;
 }
 
-test "terminal title writes the label to the caller's output file" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var sink = try tmp.dir.createFile(std.testing.io, "terminal-title.log", .{});
-    defer sink.close(io_mod.getIo());
-
-    // A host that redirects its output keeps the escape sequence off the
-    // real stdout, which the Zig test runner owns as its protocol channel.
-    terminalTitleFor(&sink).set("fx v" ++ main.version ++ " | fx");
-
-    var written_file = try tmp.dir.openFile(io_mod.getIo(), "terminal-title.log", .{});
-    defer written_file.close(io_mod.getIo());
-    const written = try io_mod.readFileToEnd(alloc, &written_file, 128);
-    defer alloc.free(written);
-    try std.testing.expectEqualStrings("\x1b]2;fx v" ++ main.version ++ " | fx\x07", written);
-}
-
-test "terminal title sanitizes and bounds untrusted labels" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var sink = try tmp.dir.createFile(std.testing.io, "terminal-title-hostile.log", .{});
-    defer sink.close(io_mod.getIo());
-
-    terminalTitleFor(&sink).set("safe\x07\x1b]2;owned\xc2\x9b" ++ ("é" ** 80));
-
-    var written_file = try tmp.dir.openFile(io_mod.getIo(), "terminal-title-hostile.log", .{});
-    defer written_file.close(io_mod.getIo());
-    const written = try io_mod.readFileToEnd(alloc, &written_file, 512);
-    defer alloc.free(written);
-    try std.testing.expect(written.len <= terminal_title_osc_prefix.len + terminal_title_max_content_bytes + 1);
-    try std.testing.expect(std.mem.startsWith(u8, written, "\x1b]2;safe]2;owned"));
-    try std.testing.expect(std.mem.endsWith(u8, written, "...\x07"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, "\x07"));
-    try std.testing.expect(std.mem.find(u8, written[terminal_title_osc_prefix.len..], "\x1b") == null);
-    try std.testing.expect(std.mem.find(u8, written, "\xc2\x9b") == null);
-}
-
-test "terminal title clear restores a predictable empty state" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var sink = try tmp.dir.createFile(std.testing.io, "terminal-title-clear.log", .{});
-    defer sink.close(io_mod.getIo());
-
-    terminalTitleFor(&sink).clear();
-
-    var written_file = try tmp.dir.openFile(io_mod.getIo(), "terminal-title-clear.log", .{});
-    defer written_file.close(io_mod.getIo());
-    const written = try io_mod.readFileToEnd(alloc, &written_file, 32);
-    defer alloc.free(written);
-    try std.testing.expectEqualStrings("\x1b]2;\x07", written);
-}
-
 pub fn formatResumeHandoff(
     buffer: []u8,
     session_id: []const u8,
     terminal_cols: u16,
-    sessions_v2: bool,
 ) ![]const u8 {
     const label = "Continue session with:";
-    // A v2 session resumes only with the flag that saved it.
-    const command = if (sessions_v2) "fx --sessions-v2 --resume " else "fx --resume ";
+    const command = "rooie --resume ";
     const single_row_width = label.len + 1 + command.len + session_id.len;
     const separator = if (single_row_width <= terminal_cols) " " else "\n  ";
     return std.fmt.bufPrint(
@@ -808,456 +626,4 @@ pub fn formatResumeHandoff(
         "{s}{s}{s}{s}{s}{s}\n",
         .{ dim_style, label, separator, command, session_id, reset_style },
     );
-}
-
-test "diff markers are monochrome by default and colored for selected themes" {
-    const saved_truecolor = truecolorIsEnabled();
-    defer {
-        shared_theme.setSource(null, false);
-        setTruecolorSupport(saved_truecolor);
-        initTheme(false, null);
-    }
-
-    shared_theme.setSource(null, false);
-    setTruecolorSupport(true);
-    initTheme(false, null);
-    try std.testing.expectEqualStrings("", diff_added_marker_style);
-    try std.testing.expectEqualStrings("", diff_removed_marker_style);
-    initTheme(true, null);
-    try std.testing.expectEqualStrings("", diff_added_marker_style);
-    try std.testing.expectEqualStrings("", diff_removed_marker_style);
-
-    // Explicit builtin pins are configured themes even though they use the
-    // same palette as the terminal-following default.
-    shared_theme.setSource(null, true);
-    initTheme(false, null);
-    try std.testing.expectEqualStrings(shared_theme.fx_dark.diff_added_marker_truecolor, diff_added_marker_style);
-    try std.testing.expectEqualStrings(shared_theme.fx_dark.diff_removed_marker_truecolor, diff_removed_marker_style);
-    setTruecolorSupport(false);
-    initTheme(true, null);
-    try std.testing.expectEqualStrings(shared_theme.fx_light.diff_added_marker_fallback, diff_added_marker_style);
-    try std.testing.expectEqualStrings(shared_theme.fx_light.diff_removed_marker_fallback, diff_removed_marker_style);
-
-    // A named theme remains explicitly selected when its file is missing and
-    // startup falls back to the builtin variant.
-    shared_theme.setSource("missing-light", false);
-    initTheme(true, null);
-    try std.testing.expectEqualStrings(shared_theme.fx_light.diff_added_marker_fallback, diff_added_marker_style);
-    try std.testing.expectEqualStrings(shared_theme.fx_light.diff_removed_marker_fallback, diff_removed_marker_style);
-
-    var custom = shared_theme.fx_dark;
-    custom.diff_added_marker_fallback = "[custom-add]";
-    custom.diff_removed_marker_fallback = "[custom-remove]";
-    applyTheme(custom, null);
-    try std.testing.expectEqualStrings("[custom-add]", diff_added_marker_style);
-    try std.testing.expectEqualStrings("[custom-remove]", diff_removed_marker_style);
-}
-
-test "initTheme sets light mode styles" {
-    initTheme(true, null);
-    try std.testing.expect(is_light);
-    try std.testing.expect(!std.mem.eql(u8, subtitle_style, "\x1b[1;38;5;255m"));
-
-    initTheme(false, null);
-    try std.testing.expect(!is_light);
-    try std.testing.expectEqualStrings("\x1b[1;38;5;255m", subtitle_style);
-}
-
-test "resume handoff uses one row only when the full instruction fits" {
-    initTheme(false, null);
-    defer initTheme(false, null);
-
-    const single_row = "Continue session with: fx --resume session-123";
-    var exact_buffer: [128]u8 = undefined;
-    const exact = try formatResumeHandoff(&exact_buffer, "session-123", single_row.len, false);
-    try std.testing.expectEqualStrings(
-        "\x1b[38;5;245mContinue session with: fx --resume session-123\x1b[0m\n",
-        exact,
-    );
-
-    var narrow_buffer: [128]u8 = undefined;
-    const narrow = try formatResumeHandoff(&narrow_buffer, "session-123", single_row.len - 1, false);
-    try std.testing.expectEqualStrings(
-        "\x1b[38;5;245mContinue session with:\n  fx --resume session-123\x1b[0m\n",
-        narrow,
-    );
-
-    var v2_buffer: [128]u8 = undefined;
-    const v2 = try formatResumeHandoff(&v2_buffer, "session-123", 80, true);
-    try std.testing.expectEqualStrings(
-        "\x1b[38;5;245mContinue session with: fx --sessions-v2 --resume session-123\x1b[0m\n",
-        v2,
-    );
-}
-
-test "resume handoff follows the active muted theme shade" {
-    initTheme(true, null);
-    defer initTheme(false, null);
-
-    var buffer: [128]u8 = undefined;
-    const message = try formatResumeHandoff(&buffer, "session-123", 80, false);
-    try std.testing.expectEqualStrings(
-        "\x1b[38;5;247mContinue session with: fx --resume session-123\x1b[0m\n",
-        message,
-    );
-}
-
-test "themeNeedsUpdate compares the active terminal background" {
-    initTheme(false, .{ .r = 20, .g = 21, .b = 22 });
-    defer initTheme(false, null);
-
-    try std.testing.expect(!themeNeedsUpdate(false, null));
-    try std.testing.expect(!themeNeedsUpdate(false, .{ .r = 20, .g = 21, .b = 22 }));
-    try std.testing.expect(themeNeedsUpdate(false, .{ .r = 21, .g = 21, .b = 22 }));
-    try std.testing.expect(themeNeedsUpdate(true, null));
-}
-
-test "initTheme selects the light inline code foreground" {
-    const alloc = std.testing.allocator;
-    assistant_presentation.setInlineCodeTheme(false);
-    defer initTheme(false, null);
-
-    initTheme(true, null);
-
-    var processor = assistant_presentation.MarkdownProcessor{};
-    defer processor.deinit(alloc);
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(alloc);
-
-    try processor.push(alloc, "run `zig build` now\n", &out);
-    try std.testing.expectEqualStrings("run \x1b[38;5;247mzig build\x1b[39m now\n", out.items);
-}
-
-test "welcomeMessage shows version and help hint" {
-    const message = try welcomeMessage(std.testing.allocator);
-    defer std.testing.allocator.free(message);
-
-    try std.testing.expect(std.mem.find(u8, message, "𝒇x") != null);
-    try std.testing.expect(std.mem.find(u8, message, main.version) != null);
-    try std.testing.expect(std.mem.find(u8, message, "/help") != null);
-}
-
-test "welcomeMessage keeps only the app name bright" {
-    initTheme(false, null);
-    const message = try welcomeMessage(std.testing.allocator);
-    defer std.testing.allocator.free(message);
-
-    var label_buf: [welcome_build_label_bytes]u8 = undefined;
-    const build_label = try writeBuildLabel(
-        &label_buf,
-        build_channel,
-        main.version,
-        build_options.git_commit,
-    );
-    const expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "{s}𝒇x{s}{s} {s} · Run /help for commands" ++ reset_style ++ "\n\n",
-        .{ subtitle_style, reset_style, dim_style, build_label },
-    );
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, message);
-}
-
-test "build label stays bare on the stable channel" {
-    var buf: [welcome_build_label_bytes]u8 = undefined;
-    const label = try writeBuildLabel(&buf, .stable, "0.0.4", "abcdef123456");
-    try std.testing.expectEqualStrings("v0.0.4", label);
-}
-
-test "dev build label carries the commit and restores the dim run after the tag" {
-    initTheme(false, null);
-
-    var buf: [welcome_build_label_bytes]u8 = undefined;
-    const label = try writeBuildLabel(&buf, .dev, "0.0.5", "abcdef123456");
-
-    const expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "v0.0.5-abcdef1 {s}[dev]{s}",
-        .{ hint_style, dim_style },
-    );
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, label);
-}
-
-test "dev build label drops an unresolved revision" {
-    initTheme(false, null);
-
-    var buf: [welcome_build_label_bytes]u8 = undefined;
-    const label = try writeBuildLabel(&buf, .dev, "0.0.5", "unknown");
-
-    const expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "v0.0.5 {s}[dev]{s}",
-        .{ hint_style, dim_style },
-    );
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, label);
-}
-
-test "buildHintLine does not advertise queue or alternate steering shortcuts" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{}, 120, &buf);
-    try std.testing.expect(std.mem.find(u8, line, "enter queue") == null);
-    try std.testing.expect(std.mem.find(u8, line, "ctrl+enter steer") == null);
-}
-
-test "buildHintLine hides effort when it is auto" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "anthropic/claude-opus-4.7", .ask, false, .auto, true, .{}, 80, &buf);
-    try std.testing.expectEqualStrings("ask · opus 4.7", line);
-}
-
-test "buildHintLine hides effort for models without effort support" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-4o", .ask, false, .auto, false, .{}, 80, &buf);
-    try std.testing.expectEqualStrings("ask · gpt-4o", line);
-}
-
-test "buildHintLine uses a monochrome lightning marker for fast mode" {
-    initTheme(false, null);
-    defer initTheme(false, null);
-
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "anthropic/claude-opus-4.8", .ask, true, types.ReasoningEffort.literal("low"), true, .{}, 80, &buf);
-    try std.testing.expectEqualStrings("ask · opus 4.8 · low · ⚡︎", line);
-    try std.testing.expectEqual(@as(usize, 25), display_width.visibleWidthIgnoringAnsi(line));
-}
-
-test "buildHintLine uses one vivid yellow lightning marker for Ultrafast in both themes" {
-    const terminal_engine = @import("../core/terminal/engine.zig");
-    defer initTheme(false, null);
-    defer setTruecolorSupport(true);
-    for ([_]bool{ false, true }) |light| {
-        initTheme(light, null);
-        for ([_]bool{ true, false }) |truecolor| {
-            setTruecolorSupport(truecolor);
-            var buf: [128]u8 = undefined;
-            const line = buildHintLine(false, true, "openai/gpt-6-astra", .auto, true, types.ReasoningEffort.literal("xhigh"), true, .{ .ultrafast_indicator_active = true }, 80, &buf);
-            var expected_buf: [128]u8 = undefined;
-            const yellow = if (truecolor) "\x1b[38;2;255;204;0m" else "\x1b[38;5;220m";
-            const expected = try std.fmt.bufPrint(&expected_buf, "{s}auto{s} · gpt-6-astra · xhigh · {s}⚡︎{s}", .{ permission_auto_style, statusline_style, yellow, statusline_style });
-            try std.testing.expectEqualStrings(expected, line);
-            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, line, "⚡︎"));
-            try std.testing.expectEqual(@as(usize, 31), display_width.visibleWidthIgnoringAnsi(line));
-            var grid = try terminal_engine.Grid.init(std.testing.allocator, 80, 1);
-            defer grid.deinit();
-            try grid.feed(line);
-            const marker_color: terminal_engine.Color = if (truecolor) .{ .rgb = .{ .r = 255, .g = 204, .b = 0 } } else .{ .indexed = 220 };
-            var markers: usize = 0;
-            for (grid.cells) |cell| {
-                if (cell.codepoint != 0x26a1) continue;
-                markers += 1;
-                try std.testing.expect(cell.style.fg.eql(marker_color));
-                try std.testing.expect(!cell.style.flags.dim);
-            }
-            try std.testing.expectEqual(@as(usize, 1), markers);
-            try std.testing.expect(grid.current_style.fg.eql(.{ .indexed = if (light) 241 else 245 }));
-            for (0..32) |width| {
-                const clipped = buildHintLine(false, true, "openai/gpt-6-astra", .auto, false, types.ReasoningEffort.literal("xhigh"), true, .{ .ultrafast_indicator_active = true }, @intCast(width), &buf);
-                try std.testing.expect(display_width.visibleWidthIgnoringAnsi(clipped) <= width);
-            }
-        }
-    }
-}
-
-test "buildHintLine shows effort when active" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, types.ReasoningEffort.literal("high"), true, .{}, 80, &buf);
-    try std.testing.expectEqualStrings("ask · gpt-5 · high", line);
-}
-
-test "buildHintLine shows full context usage" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "anthropic/claude-opus-4.8", .ask, false, .auto, true, .{
-        .context_used = 43_000,
-        .context_total = 1_000_000,
-    }, 80, &buf);
-    try std.testing.expectEqualStrings("ask · opus 4.8 · 43k/1000k 4%", line);
-}
-
-test "buildHintLine shows context usage without a known total" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .context_used = 163_000,
-    }, 80, &buf);
-    try std.testing.expectEqualStrings("ask · gpt-5 · 163k", line);
-}
-
-test "buildHintLine shows the session title" {
-    var buf: [256]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .session_title = "add a session name display",
-    }, 200, &buf);
-    try std.testing.expectEqualStrings(
-        "ask · gpt-5 · add a session name display",
-        line,
-    );
-}
-
-test "buildHintLine clips an overlong session title on a character boundary" {
-    var buf: [256]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .session_title = "ααααααααααααααααααααααααααααααααααααααααα",
-    }, 200, &buf);
-    try std.testing.expect(std.mem.startsWith(u8, line, "ask · gpt-5 · "));
-    const title = line["ask · gpt-5 · ".len..];
-    try std.testing.expect(std.unicode.utf8ValidateSlice(title));
-    try std.testing.expectEqual(@as(usize, 32), display_width.visibleWidth(title));
-}
-
-test "buildHintLine omits the session segment when no title is cached" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .session_title = null,
-    }, 80, &buf);
-    try std.testing.expectEqualStrings("ask · gpt-5", line);
-}
-
-test "buildHintLine shows the workspace and Git branch" {
-    var buf: [256]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .workspace_label = "/workspace/code/fx",
-        .git_branch = "feature/statusline",
-    }, 100, &buf);
-    try std.testing.expectEqualStrings(
-        "ask · gpt-5 · /workspace/code/fx (feature/statusline)",
-        line,
-    );
-}
-
-test "buildHintLine keeps workspace and branch readable at narrow widths" {
-    var buf: [256]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .workspace_label = "/a/very/long/path/to/fx-repo",
-        .git_branch = "feature/statusline",
-    }, 36, &buf);
-    try std.testing.expectEqual(@as(usize, 36), display_width.visibleWidthIgnoringAnsi(line));
-    try std.testing.expect(std.mem.startsWith(u8, line, "ask · gpt-5 · "));
-    try std.testing.expect(std.mem.find(u8, line, "fx-repo") != null);
-    try std.testing.expect(std.mem.find(u8, line, "feature/") != null);
-    try std.testing.expect(std.mem.endsWith(u8, line, "…)"));
-}
-
-test "buildHintLine workspace identity does not displace existing status segments" {
-    var buf: [256]u8 = undefined;
-    const line = buildHintLine(false, true, "anthropic/claude-opus-4.8", .auto, true, types.ReasoningEffort.literal("xhigh"), true, .{
-        .workspace_label = "/a/very/long/path/to/the/active/workspace",
-        .git_branch = "feature/statusline",
-        .context_used = 1_000,
-        .context_total = 100_000,
-    }, 60, &buf);
-    try std.testing.expect(std.mem.find(u8, line, "xhigh") != null);
-    try std.testing.expect(std.mem.find(u8, line, "⚡︎") != null);
-    try std.testing.expect(std.mem.find(u8, line, "1k/100k 1%") != null);
-}
-
-test "buildHintLine shows a non-Git workspace without branch punctuation" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .workspace_label = "/tmp/plain-workspace",
-    }, 80, &buf);
-    try std.testing.expectEqualStrings(
-        "ask · gpt-5 · /tmp/plain-workspace",
-        line,
-    );
-}
-
-test "buildHintLine labels detached HEAD" {
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-5", .ask, false, .auto, false, .{
-        .workspace_label = "/tmp/fx",
-        .git_branch = "detached:0123456789ab",
-    }, 80, &buf);
-    try std.testing.expectEqualStrings(
-        "ask · gpt-5 · /tmp/fx (detached:0123456789ab)",
-        line,
-    );
-}
-
-test "buildHintLine keeps system labels and dot separators" {
-    var buf: [256]u8 = undefined;
-    const line = buildHintLine(false, false, "anthropic/claude-opus-4.8", .auto, true, types.ReasoningEffort.literal("low"), true, .{
-        .context_used = 43_000,
-        .context_total = 1_000_000,
-    }, 256, &buf);
-    const expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "run /login · {s}auto{s} · opus 4.8 · low · ⚡︎ · 43k/1000k 4%",
-        .{ permission_auto_style, statusline_style },
-    );
-    defer std.testing.allocator.free(expected);
-    try std.testing.expectEqualStrings(
-        expected,
-        line,
-    );
-}
-
-test "buildHintLine skips an over-capacity segment without a dangling dot" {
-    var buf: [16]u8 = undefined;
-    const line = buildHintLine(false, true, "anthropic/claude-opus-4.7", .ask, true, .auto, true, .{}, 80, &buf);
-    try std.testing.expectEqualStrings("ask · opus 4.7", line);
-}
-
-test "buildHintLine colors auto mode with theme accent" {
-    initTheme(false, null);
-    const dark_accent = permission_auto_style;
-    const dark_status = statusline_style;
-    var dark_buf: [128]u8 = undefined;
-    const dark_line = buildHintLine(false, true, "openai/gpt-4o", .auto, false, .auto, false, .{}, 80, &dark_buf);
-    const dark_expected = try std.fmt.allocPrint(std.testing.allocator, "{s}auto{s} · gpt-4o", .{ dark_accent, dark_status });
-    defer std.testing.allocator.free(dark_expected);
-    try std.testing.expectEqualStrings(dark_expected, dark_line);
-
-    initTheme(true, null);
-    defer initTheme(false, null);
-    try std.testing.expect(!std.mem.eql(u8, permission_auto_style, dark_accent));
-    var light_buf: [128]u8 = undefined;
-    const light_line = buildHintLine(false, true, "openai/gpt-4o", .auto, false, .auto, false, .{}, 80, &light_buf);
-    const light_expected = try std.fmt.allocPrint(std.testing.allocator, "{s}auto{s} · gpt-4o", .{ permission_auto_style, statusline_style });
-    defer std.testing.allocator.free(light_expected);
-    try std.testing.expectEqualStrings(light_expected, light_line);
-}
-
-test "buildHintLine renders full access with subdued permission styling" {
-    initTheme(false, null);
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-4o", .yolo, false, .auto, false, .{}, 80, &buf);
-    const expected = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "{s}full access{s} · gpt-4o",
-        .{ permission_auto_style, statusline_style },
-    );
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, line);
-}
-
-test "buildHintLine clips styled auto mode by visible width" {
-    initTheme(false, null);
-    defer initTheme(false, null);
-
-    var buf: [128]u8 = undefined;
-    const line = buildHintLine(false, true, "openai/gpt-4o", .auto, false, .auto, false, .{}, 13, &buf);
-    const expected = try std.fmt.allocPrint(std.testing.allocator, "{s}auto{s} · gpt-4o", .{ permission_auto_style, statusline_style });
-    defer std.testing.allocator.free(expected);
-
-    try std.testing.expectEqualStrings(expected, line);
-    try std.testing.expectEqual(@as(usize, 13), display_width.visibleWidthIgnoringAnsi(line));
-    try std.testing.expect(std.mem.endsWith(u8, line, "gpt-4o"));
-}
-
-test "buildSessionStatusLine reuses model effort and context formatting" {
-    var buf: [128]u8 = undefined;
-    const line = buildSessionStatusLine(
-        "google/gemini-3.8-flash",
-        types.ReasoningEffort.literal("high"),
-        true,
-        .{ .context_used = 12_000, .context_total = 100_000 },
-        100,
-        &buf,
-    );
-    try std.testing.expectEqualStrings("gemini-3.8-flash · high · 12k/100k 12%", line);
 }

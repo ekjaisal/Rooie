@@ -1,269 +1,112 @@
+<div align="center">
+  <img src="assets/rooie.svg" alt="Rooie logo" width="128">
+  <h1>Rooie</h1>
+  <p><i>An Adorable Agent Harness</i></p>
+</div>
+
+
+
+Rooie is a lean, model- and provider-agnostic agent harness that works with any OpenAI-compatible Chat Completions endpoint, with no vendor-specific sign-in or gateway lock-in. It runs as a single native binary, with no runtime or package manager required.
+
+Its built-in tools can find, read, and edit files, run terminal commands, use skills, connect to Model Context Protocol (MCP) servers, and delegate work to subagents. Output prints inline to the terminal’s scrollback, so scrolling, searching, and copying keep working.
+
+`rooie acp` speaks the Agent Client Protocol (ACP) over `stdio`, for editors and other environments that support it. Conversations are saved under `~/.rooie/sessions/` (`%USERPROFILE%\.rooie\sessions\` on Windows).
+
+Rooie is small but can munch through a lot, just like an adorable hamster.
+
+## Configure a Model Provider
+
+Run `rooie setup` to create a commented template at `~/.rooie/settings.toml`, then edit it. A minimal configuration looks like this:
+
+```toml
+provider = "my-provider"
+
+[providers.my-provider]
+display_name = "My Provider"
+base_url = "https://api.example.com/v1"
+api_key_env = "MY_PROVIDER_API_KEY"
+default_model = "example-model"
+models = ["example-model", "example-model-light"]
 ```
- ⠀⠀⠀⠀⠀⠀⣠⣾⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀
- ⠀⠀⠀⠀⠀⢰⣿⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
- ⠀⠀⠀⣠⣶⣿⣿⣷⣶⡶⣶⣶⣆⠀⠀⠀⣴⣶⣶⠆
- ⠀⠀⠀⠉⢹⣿⣿⠉⠉⠀⠘⢿⣿⣧⣀⣾⣿⡿⠃⠀             Tiny, open, embeddable, native coding agent.
- ⠀⠀⠀⠀⣼⣿⡏⠀⠀⠀⠀⠀⠻⣿⣿⣿⠟⠀⠀⠀
- ⠀⠀⠀⢀⣿⣿⠃⠀⠀⠀⠀⢠⣦⠘⢿⣿⣷⡀⠀⠀             curl -fsSL https://fx.sh/setup.sh | bash
- ⠀⠀⠀⣸⣿⡟⠀⠀⠀⠀⣰⣿⣿⠗⠀⠻⣿⣿⣄⠀
- ⠀⠀⠀⣿⣿⠇⠀⠀⠀⠾⠿⠿⠋⠀⠀⠀⠘⠿⠿⠦             ⚠ Status: Experimental. Use at your own risk.
-  ⠀⣸⣿⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
- ⣿⣿⣿⠟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
-```
 
-fx is a coding agent CLI written in Zig: a small native binary that is open source (Apache-2.0), model-agnostic, and embeddable as a harness in larger systems. Its interface stays closer to a Unix shell than an IDE in the terminal.
+Each provider needs a `base_url`, and can list its models with `models = [...]`. Display names and capabilities such as context window, output limit, tool use, vision and reasoning effort levels are fetched from the provider when available and cached. Use `rooie models --refresh` to update the cache, or add optional `[providers.<id>.model_overrides."<model-id>"]` entries to override display names, capabilities or `reasoning_efforts` manually. Reasoning effort can be changed with `--effort`, `/model`, `/settings`, or the `effort` config option in ACP clients.
 
-## Highlights
+Set `api_key_env` to the environment variable holding its bearer API key, or omit it for a local server that needs no authentication (for example Ollama at `http://localhost:11434/v1`). If a provider expects a session identifier header other than the default `x-session-id`, set `session_header` in its provider entry.
 
-- **Any model:** Vercel AI Gateway, ChatGPT or Grok subscriptions, or your own OpenAI-compatible endpoint such as Ollama or OpenRouter
-- **Any interface:** interactive shell, one-shot `fx ask` for scripts, or embedded through libfx and ACP
-- **Shell-like output:** inline rendering that preserves your terminal scrollback
-- **Extensible:** skills, MCP servers, and subagents
-
-<p>
-  <a href="https://vercel.com/labs#labs-products"><img alt="Vercel Labs Product" src="https://img.shields.io/badge/LABS-PRODUCT-0a0a0a.svg?style=for-the-badge&amp;logo=Vercel&amp;labelColor=000000" height="28"></a>
-  <a href="https://github.com/vercel-labs/fx/releases/latest"><img alt="fx CLI release" src="https://img.shields.io/github/v/release/vercel-labs/fx.svg?style=for-the-badge&amp;labelColor=000000&amp;label=release" height="28"></a>
-  <a href="https://github.com/vercel-labs/fx/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/github/license/vercel-labs/fx.svg?style=for-the-badge&amp;labelColor=000000" height="28"></a>
-</p>
-
-## Install
+Set the environment variable named by `api_key_env` before starting Rooie. You can also choose a provider or model per run:
 
 ```bash
-curl -fsSL https://fx.sh/setup.sh | bash
+rooie --provider my-provider --model example-model
+ROOIE_MODEL=example-model rooie ask "summarize the failing tests"
 ```
 
-## Get started
+If more than one provider is defined, the first one in `providers` is the default unless `provider` in settings or `--provider` says otherwise.
 
-Sign in with one of:
-
-- `fx login`: Vercel AI Gateway
-- `fx login codex`: ChatGPT subscription (OpenAI Codex OAuth)
-- `fx login grok`: Grok subscription (xAI OAuth)
-- `fx setup`: AI Gateway API key
-
-fx loads Grok models from your subscription's live catalog, so new supported models appear without a static model list. Public xAI metadata enriches image support but does not filter subscription models.
-
-Then start the interactive shell from a project:
+## Usage
 
 ```bash
-cd your_project
-fx
+cd your-project
+rooie
 ```
 
-Or make a one-shot request:
+Enter a prompt, or run `/help` to browse interactive commands. To send one request without the interactive shell:
 
 ```bash
-fx ask "explain the changes in this repository"
+rooie ask "explain the changes in this repository"
+rooie ask --json "summarise the failing tests" | jq -r .final_output
 ```
 
-Inside the shell, run `/help` to browse interactive commands.
+Useful commands:
 
-In tmux, use your usual prefix bindings to switch sessions or enter copy mode.
-fx preserves those tmux views while resizing, including when the switcher zooms a split pane.
+- `rooie status --json` prints configuration and runtime information.
+- `rooie doctor` runs local health checks.
+- `rooie models` lists the active provider's models with friendly display names.
+- `rooie provider <name>` selects a configured provider.
+- `rooie permissions` shows the permission mode and rules.
 
-## Images
+## Extend Rooie
 
-Paste an image, attach one with `fx ask --image PATH`, or ask fx to `read_file` a PNG, JPEG, GIF, or WebP. File-backed attachments retain the original image. Before each model request, it checks the complete image count and sends only images that fit: at most 8000 pixels per side with 20 or fewer images, or 2000 pixels per side with more than 20. The encoded per-image limit is 5 MiB.
+- **Skills:** Rooie loads skills from `.rooie/skills`, `skills/`, and `~/.rooie/skills`.
+- **MCP servers:** Manage them with `rooie mcp` or `/mcp` inside the session.
+- **Project instructions:** Rooie follows `AGENTS.md` in the project, nested `AGENTS.md` files, and `~/.rooie/AGENTS.md`.
 
-When a file-backed image cannot be sent, the model receives its source path and the reason. It can use an image tool already on your system, such as `sips` on macOS or `ffmpeg` on Linux, to save a smaller **new** file and read that copy. fx does not automatically install image tools or overwrite the original. If no usable file or tool is available, the model should ask you for a smaller copy or permission before installing software.
+## Building from Source
 
-## Shell commands
+### Build Prerequisites
 
-Commands run in your login shell, zsh or bash, with your startup files applied, so your aliases, functions, and `PATH` work as they do in your terminal. fx runs the startup files once and restores their result for each command, so a slow `.zshrc` does not slow down every call.
+1. [Zig Compiler](https://ziglang.org/download) 0.16.0
 
-- fx reloads automatically when your zsh or bash startup files change, such as `.zshrc`, `.zprofile`, `.bash_profile`, or `.bashrc`. After changing a file they source, run `/shell reload`.
-- Each command starts fresh: `cd`, `export`, and alias changes do not carry over to the next one.
-- Tools that switch the environment by directory, such as direnv or mise hooks, apply the environment of the directory where fx captured the startup files, usually your workspace.
-- If the startup files cannot be captured, fx says so once and runs them for every command instead.
-- Terminals opened with `tty: true` run your full login shell and end when fx exits.
+### Build Instructions
 
-## Documentation
+1. **Clone the repository** and navigate into the project directory.
 
-Visit [fx.sh/docs](https://fx.sh/docs) for the full manual: sessions, models, custom model connections, permissions, configuration, skills, MCP, subagents, embedding, and the complete CLI and slash command references. Agents can read any page as Markdown by appending `.md` to its URL, or fetch [llms-full.txt](https://fx.sh/llms-full.txt) for everything in one file.
+2. **Compile for the host platform** (Linux, macOS, or Windows):
 
-## Custom model connections
+   ```bash
+   zig build
+   ```
 
-Add named connections for any OpenAI Chat Completions endpoint, including local servers such as Ollama and gateways such as OpenRouter, in `~/.fx/settings.json`, then select one for the profile or a single invocation:
+   The compiled executable is placed in `zig-out/bin/` (`rooie.exe` on Windows).
 
-```bash
-fx provider local
-FX_PROVIDER=openrouter FX_MODEL=openai/gpt-4.1 fx ask "review this change"
-```
+3. **Cross-compile release binaries:**
 
-See [Custom model connections](https://fx.sh/docs/configure-fx/custom-model-connections) for connection JSON, model metadata, and behavior details.
+   ```bash
+   zig build release
+   ```
 
-## Ultrafast mode
+   This produces `ReleaseSafe` binaries for `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, and `windows-x64` under `zig-out/`. Run `scripts/make_release.bat` on Windows to package them into archives under `releases/`.
 
-Ultrafast mode is off by default. It requests OpenAI's higher-cost Gateway service tier with `openai.serviceTier: "ultrafast"` for models whose Gateway metadata advertises Ultra eligibility. `ultrafast_requested` in `fx status --json` and `/status` reports the request, not a guarantee that a provider served the tier.
+## Acknowledgements
 
-Set a profile default in `~/.fx/settings.json`:
-
-```jsonc
-{
-  "provider": "gateway",
-  "models": { "gateway": "openai/gpt-6-astra" },
-  "ultrafast_mode": true
-}
-```
-
-Use it explicitly in an interactive session, a one-shot request, or ACP:
-
-```bash
-fx --ultrafast
-fx ask --ultrafast "review this change"
-fx acp --ultrafast
-```
-
-Use `/ultrafast on`, `/ultrafast off`, or `/ultrafast status` in the shell. The Settings menu includes an Ultra mode row. `FX_ULTRAFAST=1` and `--ultrafast` are process-local opt-ins and are not persisted. `FX_ULTRAFAST=0`, `--no-ultrafast`, and `/ultrafast off` explicitly disable it. A resumed session keeps its saved request unless a higher-precedence explicit disable applies.
-
-Ultra mode is available only through the Vercel AI Gateway's OpenAI service tier. Gateway metadata currently marks Astra eligible. fx does not select Ultra automatically, and switching models clears an existing Ultra request. Subagents inherit the parent turn's request; an explicit parent disable and capability checks override an existing child preference. Background side calls, including titles, reviews, and compaction, do not use Ultra mode.
-
-## Gateway provider routing
-
-When the active model goes through the Vercel AI Gateway, one model is often served by several providers (for example Anthropic directly, AWS Bedrock, or Google Vertex). fx can tell the gateway which providers to use, in what order:
-
-```jsonc
-// ~/.fx/settings.json
-{
-  "provider_order": ["bedrock", "anthropic"], // try Bedrock first, then Anthropic
-  "provider_strict": false                     // true restricts requests to only these providers
-}
-```
-
-Both keys also work in a committed project `.fx.json`, and per launch:
-
-```bash
-fx --provider-order azure,openai --provider-strict
-fx ask --provider-order bedrock "review this change"
-FX_PROVIDER_ORDER=vertex FX_PROVIDER_STRICT=1 fx
-```
-
-Slugs are the gateway's provider identifiers (letters, digits, dashes, for example `anthropic`, `bedrock`, `vertexAnthropic`), listed on the [models page](https://vercel.com/ai-gateway/models). An empty `provider_order` in a higher-precedence layer clears a list set by a lower one. Routing applies to gateway requests only; custom model connections ignore it.
-
-## Themes
-
-fx ships with `fx-dark` and `fx-light` and follows your terminal's light or dark mode. Pin a variant with `FX_THEME=light` or `FX_THEME=dark`, or drop a VS Code format theme at `~/.fx/themes/<name>.json` and select it with the `theme` setting or `FX_THEME=<name>` per launch. Without an explicitly selected theme, diff markers and edit counts stay monochrome; selecting any theme adds its diff marker colors. See [Configuration](https://fx.sh/docs/configure-fx/configuration) for all environment variables.
-
-## Context compaction
-
-When a conversation fills the model's context, fx compacts it so the work can continue. The newest few turns stay unchanged. Every compacted turn keeps your messages and the assistant's final reply word for word. The conversation's own model adds a short note on what the assistant did in between, and a line for each tool call: fx writes what the call was from the call itself, like `shell zig build test (failed, exit 1, 3120 bytes)`, and the model adds why it was used and what it showed. The model also keeps numbered entries for your rules, quoted word for word, and for facts, decisions, status and open questions, plus a list of the skills and MCP tools used. Entries are never rewritten: a later entry can say it replaces an earlier one, and a status entry can close an open entry it answers or finishes. At the next compaction, the one before it is saved whole with an ID like `L2`, and in its place the agent sees a short summary the model writes of all earlier compactions, plus their rules, status and open entries still in force, word for word. The turns of earlier compactions leave the agent's view however many compactions a session has; only those kept entries grow with it. In a session that is not saved, nothing can be stored, so earlier compactions stay in view. fx checks every new note and entry, and marks without removing one that names no source, quotes words you did not write, states a path, long number, version or quoted text found in none of the compacted turns and tool calls or the turns that stay after them, names an ID that does not exist, or calls a failed tool call a success; turns the model skipped, or a missing summary of earlier compactions, are asked for once more. Only when the compacted conversation would leave too little room to continue are its longest texts shortened to their start and end, each naming the saved turn that keeps it whole. Every compacted turn is saved word for word with an ID like `M3`, every tool call with its input and output as the model saw them, plus the handle of any full output saved separately, with an ID like `T12`, and every earlier compaction with an ID like `L2`. The agent can search them by text or open one by ID with `read_tool_result`; a search also says how many saved records hold all of its words, and which came first and last.
-
-Automatic compaction asks the model right after the conversation, exactly as the agent was about to send it and with the same settings, so the provider can reuse what it has cached. When that request does not fit or fails, and when you run `/compact` to compact now, fx writes the turns out in a separate request at the model's lowest reasoning; turns too large for one such request go oldest first, in as many requests as it takes. If a separate request fails or comes back empty on AI Gateway, fx retries it once with a model from another provider.
-
-Automatic compaction starts when a request reaches 80 percent of the model's usable input. Set `auto_compact_percent` in `~/.fx/settings.json` to any value from 10 to 80, or `FX_AUTO_COMPACT_PERCENT` for a single launch:
-
-```jsonc
-// ~/.fx/settings.json
-{ "auto_compact_percent": 60 }
-```
-
-## Embed fx
-
-fx builds as a native binary or WebAssembly. Applications embedding fx can provide network transport, session storage, configuration, permission handling, and terminal I/O.
-
-| Surface | Use |
-| --- | --- |
-| `fx acp` | Connect the native agent to editors and other Agent Client Protocol clients. |
-| `createFxAgent()` | Embed the agent core in a JavaScript host with `fx-core.wasm`. |
-| `createFxTerminal()` | Embed the interactive terminal with `fx-term.wasm`. |
-
-ACP clients can keep their MCP tools loaded on every turn, steer a running turn, supply a session system prompt, serve MCP servers over the ACP connection, and choose each session's workspace. See [ACP embedding](CONTRIBUTING.md#acp-embedding).
-
-The SDK is published to npm as [libfx](https://www.npmjs.com/package/libfx). See the [WebAssembly SDK](sdk/README.md) and the runnable Node.js, browser, Next.js, and Nuxt [examples](examples/README.md). The WebAssembly SDK is experimental.
-
-## Connect your Slack account
-
-Run `/mcp add slack` in an fx session, or `fx mcp add slack` from your terminal.
-The command saves Slack's MCP URL and the public fx Client ID to your profile,
-opens the fx.sh authorization flow, and connects Slack after you consent. Keep
-fx running while you authorize in a browser on the same computer. In an fx
-session, Slack's tools become available without a restart. The **Servers** tab
-in `/mcp` also offers **Add Slack** with the `s` key.
-
-You don't need to edit `~/.fx/mcp.json` or run `fx slack install` to connect your
-personal account. Workspace app approval may still be required. fx reports
-`Slack connected. You can now use Slack.` after the connection succeeds.
-
-Running the command again uses an existing working connection or starts
-missing authorization. It restores a missing fx Client ID and preserves other
-servers, timeouts, and explicit scope overrides. A conflicting Slack endpoint,
-Client ID, or authentication configuration stops setup with guidance instead of
-being overwritten. Use `/mcp auth slack --open` to reauthorize an existing
-configuration. Removing and re-adding the fx preset restores its configuration;
-it does not revoke credentials. Use `/mcp logout slack` to sign out.
-
-## Slack workspace installation
-
-Run `fx slack install` to install the fx bot in the configured Vercel Slack
-workspace. Keep the command running and authorize Slack in a browser on the same
-computer. The HTTPS callback at fx.sh returns the authorization to the CLI;
-PKCE state and the verifier stay in memory. The companion web bridge must be
-deployed and configured first.
-
-After the CLI saves the installation, the browser returns to an fx.sh confirmation
-page. You can close that tab or refresh it after the command exits.
-
-`fx slack status --json` reports local installation metadata without tokens.
-Plain-text output omits Slack IDs and shows expiration as a readable UTC date
-and time. JSON output retains the IDs and Unix timestamps for scripts.
-`fx slack refresh` rotates the local bot credentials when needed. Credentials
-live in the owner-only file `~/.fx/slack/installation.json`; no hosted database
-or background refresh service is created. An expired refresh token requires
-installation again. This workspace operation is separate from each employee's
-MCP user authorization. Employees connect their own account with
-`/mcp add slack` in an fx session (or `fx mcp add slack` from a terminal).
-For `https://mcp.slack.com/mcp`, the CLI recognizes the fx app by its public
-Client ID and uses the HTTPS callback for personal login. Changing that Client
-ID requires a CLI update. OAuth uses the canonical form of Slack's advertised
-resource, `https://mcp.slack.com/`, while the MCP transport remains at
-`https://mcp.slack.com/mcp`. First login and reauthorization request the full shared
-`user_scopes` list from fx.sh. If local `scopes` are configured, they must include
-every shared scope; extra local scopes are not requested. A narrower or explicitly
-empty list stops authorization before opening the browser, leaving the configuration
-and stored credentials unchanged. Remove the override only if you want to authorize
-the full shared scope set. Per-user read-only subsets are not supported for the fx app. Saved scopes,
-Slack's advertised capabilities, and scope challenges cannot expand this
-request. The shared list contains nine personal scopes configured for fx and
-advertised by Slack MCP; changing it requires a deliberate configuration update
-and any necessary Slack approval. This does not revoke
-permissions on previously issued tokens or change token refresh behavior. It
-opens an ephemeral loopback listener instead of the configured `callback_port`,
-keeps PKCE and personal tokens in the CLI, and shows “Slack connected” after
-saving to the existing MCP credential store. Other MCP providers and different
-Slack app Client IDs retain their direct callback behavior without contacting
-fx.sh. Fx app authorization requires fx.sh to be available; an unavailable
-metadata endpoint returns `SlackBridgeUnavailable`. Deploy the web
-personal-authorization routes and scope metadata before releasing this CLI.
-Missing or invalid shared scopes stop authorization rather than falling back
-to Slack's broader capabilities. Keep the registered
-localhost callback for older clients until they have upgraded. Slack workspace
-approval requirements still apply to personal authorization.
-
-Bot installation does not establish whether
-Slack will display a hoverable “Sent using @fx” attribution; that requires a
-live message test.
-
-## Build from source
-
-Building fx requires [Zig 0.16.0+](https://ziglang.org/download/):
-
-```bash
-git clone https://github.com/vercel-labs/fx.git
-cd fx
-zig build -Doptimize=ReleaseSafe
-./zig-out/bin/fx
-```
-
-Run the test suite with `zig build test`. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution guidelines.
-
-## Security
-
-Report security vulnerabilities through the [contact page](https://fx.sh/contact) instead of a public issue.
+Rooie is an independent fork of [fx](https://github.com/vercel-labs/fx) by [Vercel Labs](https://vercel.com/labs). It is not affiliated with the upstream project and modifies it significantly. Rooie is written in [Zig](https://ziglang.org). The interface sound recipes are from [cuelume](https://github.com/Danilaa1/cuelume), and the generated Unicode lookup tables use data from the [Unicode Consortium](https://unicode.org). See the [NOTICE](NOTICE) file for upstream and third-party licences and attributions.
 
 ## License
 
-[Apache-2.0](LICENSE). Third-party licenses and attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Copyright © 2026 [Jaisal E. K.](https://jaisal.in)
 
-## Credits
+Rooie is free software: you can redistribute it and/or modify it under the terms of the [GNU Affero General Public License](https://www.gnu.org/licenses/agpl-3.0.en.html) as published by the [Free Software Foundation](https://www.fsf.org), either version 3 of the License, or (at your option) any later version.
 
-Interface sounds by [cuelume](https://github.com/Danilaa1/cuelume).
+Rooie is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the [GNU Affero General Public License](LICENSE) for more details.
+
+>[!Note]
+>Portions derived from [fx](https://github.com/vercel-labs/fx) are under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) and Copyright © 2025 [Vercel, Inc.](https://vercel.com/labs) and [fx](https://github.com/vercel-labs/fx) contributors. The Rooie project does not claim copyright over the upstream code, which is licensed under its own terms.

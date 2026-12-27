@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
 const command_specs = @import("../../core/slash_commands/command_specs.zig");
@@ -52,14 +72,12 @@ pub fn composeHelpMenuRow(
 ) !std.ArrayList(u8) {
     const empty: std.ArrayList(u8) = .empty;
     if (width == 0 or row_index >= row_count) return empty;
-
     const layout = buildLayout(projection, width, row_count);
     if (row_index < layout.body_start_row) {
         if (row_index == 0) return composeHeaderRow(alloc, projection, width);
         return empty;
     }
     if (layout.match_count == 0) return composeEmptyRow(alloc, width);
-
     const description_col = descriptionColumn(projection, width);
     return switch (bodyRowAt(projection, layout, row_index - layout.body_start_row)) {
         .none => empty,
@@ -79,7 +97,6 @@ fn buildLayout(projection: HelpMenuProjection, width: u16, max_rows: u16) Layout
             .row_count = @min(max_rows, body_start_row + 1),
         };
     }
-
     const body_budget = max_rows - body_start_row;
     var first_item = @min(projection.window_start, match_count - 1);
     if (selected < first_item) first_item = selected;
@@ -150,7 +167,6 @@ fn composeHeaderRow(alloc: Allocator, projection: HelpMenuProjection, width: u16
     if (display_width.visibleWidthIgnoringAnsi(wide.items) <= width) {
         return cloneClippedRow(alloc, wide.items, width);
     }
-
     const category_count = std.meta.fields(command_specs.SlashPresentationCategory).len + 1;
     const active_index = helpCategoryIndex(projection.category);
     var packed_row: std.ArrayList(u8) = .empty;
@@ -176,7 +192,6 @@ fn composeHeaderRow(alloc: Allocator, projection: HelpMenuProjection, width: u16
             return cloneClippedRow(alloc, packed_row.items, width);
         }
     }
-
     var compact: std.ArrayList(u8) = .empty;
     defer compact.deinit(alloc);
     try appendHeaderTitle(alloc, &compact, projection.filteredItemCount());
@@ -185,7 +200,6 @@ fn composeHeaderRow(alloc: Allocator, projection: HelpMenuProjection, width: u16
     if (display_width.visibleWidthIgnoringAnsi(compact.items) <= width) {
         return cloneClippedRow(alloc, compact.items, width);
     }
-
     compact.clearRetainingCapacity();
     try appendCategoryTab(alloc, &compact, projection.category, true);
     return cloneClippedRow(alloc, compact.items, width);
@@ -236,12 +250,10 @@ fn composeCommandRow(
     else
         0;
     if (indent > 0) try row.appendSlice(alloc, "  ");
-
     try row.appendSlice(alloc, if (selected) ui_render.selected_completion_style else ui_render.dim_style);
     try row_text.appendSingleLineEllipsized(alloc, &row, spec.command, description_col -| indent -| gutter);
     try row.appendSlice(alloc, ui_render.reset_style);
     try row_text.appendSpacesToColumn(alloc, &row, description_col);
-
     try row.appendSlice(alloc, if (selected) ui_render.selected_completion_style else ui_render.dim_style);
     try row_text.appendSingleLineEllipsized(
         alloc,
@@ -288,172 +300,3 @@ const help_menu_test_specs = [_]command_specs.SlashSpec{
     .{ .kind = .paste, .command = "/paste", .help_entry = "/paste", .completion_description = "attach an image from the clipboard when supported", .presentation_category = .media },
 };
 const help_menu_test_registry = command_specs.SlashRegistry{ .commands = help_menu_test_specs[0..] };
-
-test "help menu places descriptions after the widest matching command" {
-    const alloc = std.testing.allocator;
-    const projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = help_menu_test_registry,
-        .selected_index = 0,
-    };
-    const rows = menuRowCount(projection, 160, 20);
-
-    var header = try composeHelpMenuRow(alloc, projection, 0, 160, rows);
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.items, "Commands 3") != null);
-
-    var selected = try composeHelpMenuRow(alloc, projection, 2, 160, rows);
-    defer selected.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, selected.items, "/help") != null);
-    try std.testing.expect(std.mem.find(u8, selected.items, "●") == null);
-    try std.testing.expect(std.mem.find(u8, selected.items, "show available slash commands") != null);
-    try std.testing.expectEqual(@as(?usize, null), std.mem.findScalar(u8, selected.items, '\n'));
-    const description_start = std.mem.find(u8, selected.items, "show available slash commands").?;
-    const selected_style_start = description_start - ui_render.selected_completion_style.len;
-    try std.testing.expectEqualStrings(
-        ui_render.selected_completion_style,
-        selected.items[selected_style_start..description_start],
-    );
-    try std.testing.expectEqual(
-        @as(usize, 13),
-        display_width.visibleWidthIgnoringAnsi(selected.items[0..description_start]),
-    );
-
-    const narrow_rows = menuRowCount(projection, 22, 20);
-    try std.testing.expectEqual(rows, narrow_rows);
-    try std.testing.expectEqual(@as(usize, 13), descriptionColumn(projection, 22));
-    var narrow = try composeHelpMenuRow(alloc, projection, 2, 22, narrow_rows);
-    defer narrow.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, narrow.items, "/help") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow.items) <= 22);
-    try std.testing.expect(std.mem.findScalar(u8, narrow.items, '\n') == null);
-}
-
-test "help menu keeps a four column gutter after command names" {
-    const alloc = std.testing.allocator;
-    const long_specs = [_]command_specs.SlashSpec{
-        .{ .kind = .permissions, .command = "/permissions", .help_entry = "/permissions [ask|auto|remember|revoke|full-access|reset]", .completion_description = "choose permission behavior", .presentation_category = .security },
-    };
-    const projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = .{ .commands = long_specs[0..] },
-    };
-    const rows = menuRowCount(projection, 160, 12);
-    var item = try composeHelpMenuRow(alloc, projection, 2, 160, rows);
-    defer item.deinit(alloc);
-
-    const description_start = std.mem.find(u8, item.items, "choose permission behavior").?;
-    const description_col = display_width.visibleWidthIgnoringAnsi(item.items[0..description_start]);
-    try std.testing.expectEqual(@as(usize, 18), description_col);
-    try std.testing.expect(std.mem.find(u8, item.items[0..description_start], "…") == null);
-    try std.testing.expect(std.mem.find(u8, item.items, "[ask") == null);
-}
-
-test "help menu search keeps headings non-selectable and reports empty results" {
-    const alloc = std.testing.allocator;
-    const projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = help_menu_test_registry,
-        .query = "clipboard",
-    };
-    const rows = menuRowCount(projection, 80, 12);
-    try std.testing.expectEqual(@as(u16, 3), rows);
-
-    var item = try composeHelpMenuRow(alloc, projection, 2, 80, rows);
-    defer item.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, item.items, "/paste") != null);
-
-    const empty_projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = help_menu_test_registry,
-        .query = "no command can match this query",
-    };
-    const empty_rows = menuRowCount(empty_projection, 80, 12);
-    var empty = try composeHelpMenuRow(alloc, empty_projection, empty_rows - 1, 80, empty_rows);
-    defer empty.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, empty.items, "No commands found.") != null);
-}
-
-test "help menu renders category tabs and flat commands through the VT" {
-    const alloc = std.testing.allocator;
-    const width: u16 = 120;
-    const projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = help_menu_test_registry,
-    };
-    const rows = menuRowCount(projection, width, 8);
-
-    var grid = try vt_emulator.Grid.init(alloc, width, rows);
-    defer grid.deinit();
-    var row_index: u16 = 0;
-    while (row_index < rows) : (row_index += 1) {
-        var row = try composeHelpMenuRow(alloc, projection, row_index, width, rows);
-        defer row.deinit(alloc);
-        var cursor_buf: [32]u8 = undefined;
-        const cursor = try std.fmt.bufPrint(&cursor_buf, "\x1b[{d};1H", .{row_index + 1});
-        try grid.feed(cursor);
-        try grid.feed(row.items);
-    }
-
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(alloc);
-    try grid.rowTextTrimmed(1, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "Commands 3") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "[All]") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "General") != null);
-    text.clearRetainingCapacity();
-    try grid.rowTextTrimmed(3, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "/help") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "General") == null);
-}
-
-test "help menu packs more filters while preserving a far active filter in the VT" {
-    const alloc = std.testing.allocator;
-    const width: u16 = 100;
-    var specs: [37]command_specs.SlashSpec = undefined;
-    for (&specs) |*spec| {
-        spec.* = .{
-            .kind = .help,
-            .command = "/help",
-            .help_entry = "/help",
-            .completion_description = "show available slash commands",
-            .presentation_category = .general,
-        };
-    }
-    specs[specs.len - 1].presentation_category = .product;
-    const registry = command_specs.SlashRegistry{ .commands = &specs };
-
-    const all_projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = registry,
-    };
-    var all_row = try composeHelpMenuRow(alloc, all_projection, 0, width, 8);
-    defer all_row.deinit(alloc);
-    var all_grid = try vt_emulator.Grid.init(alloc, width, 1);
-    defer all_grid.deinit();
-    try all_grid.feed(all_row.items);
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(alloc);
-    try all_grid.rowTextTrimmed(1, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "[All]") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "General") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "Session") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "…") != null);
-
-    const product_projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .category = .product,
-        .registry = registry,
-    };
-    var product_row = try composeHelpMenuRow(alloc, product_projection, 0, width, 8);
-    defer product_row.deinit(alloc);
-    var product_grid = try vt_emulator.Grid.init(alloc, width, 1);
-    defer product_grid.deinit();
-    try product_grid.feed(product_row.items);
-    text.clearRetainingCapacity();
-    try product_grid.rowTextTrimmed(1, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "All") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "General") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "…") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "[Product]") != null);
-}

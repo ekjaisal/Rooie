@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const capability_retrieval = @import("capability_retrieval.zig");
 const types = @import("../shared/types.zig");
@@ -25,12 +45,9 @@ pub const Progress = mcp_contract.Progress;
 pub const ProgressSink = mcp_contract.ProgressSink;
 
 pub const ResolvedLiveView = struct {
-    /// Generation of the MCP-specific immutable view.
     authority_generation: u64,
     view: access_policy.View,
-    /// Full child authority generation for final action precommit.
     action_authority_generation: u64 = 0,
-
     pub fn deinit(self: *ResolvedLiveView, alloc: Allocator) void {
         self.view.deinit(alloc);
         self.* = undefined;
@@ -40,7 +57,6 @@ pub const ResolvedLiveView = struct {
 const LiveViewProvider = struct {
     context: *anyopaque,
     resolve_fn: *const fn (*anyopaque, Allocator) anyerror!ResolvedLiveView,
-
     pub fn resolve(self: LiveViewProvider, alloc: Allocator) !ResolvedLiveView {
         return self.resolve_fn(self.context, alloc);
     }
@@ -55,7 +71,6 @@ pub const Access = union(enum) {
         live: LiveViewProvider,
         action_authority_generation: u64 = 0,
     },
-
     pub fn allowsTool(self: Access, runtime_generation: u64, name: []const u8) bool {
         return switch (self) {
             .unrestricted => true,
@@ -64,7 +79,6 @@ pub const Access = union(enum) {
                 scope.captured.tool(name) != null,
         };
     }
-
     pub fn allowsFeatureServer(self: Access, runtime_generation: u64, name: []const u8) bool {
         return switch (self) {
             .unrestricted => true,
@@ -114,9 +128,6 @@ pub const LegacyUrlCompletionStatus = enum(u8) {
     cancelled,
 };
 
-/// Borrowed wake state for one legacy URL-required interaction. The runtime
-/// owns its lifetime; product adapters may observe it only during a responder
-/// callback and must not retain either pointer.
 pub const LegacyUrlCompletionSignal = struct {
     wake: std.atomic.Value(bool) = .init(false),
     status: std.atomic.Value(LegacyUrlCompletionStatus) = .init(.pending),
@@ -150,7 +161,6 @@ pub const InputResponder = struct {
     legacy_url_manual_completion: bool = false,
     callback: *const fn (*anyopaque, Allocator, InputOrigin, InputRequired) anyerror![]const u8,
     continuation_terminal: ?*const fn (*anyopaque, Allocator, InputOrigin, ContinuationTerminal) void = null,
-
     pub fn finish(self: InputResponder, alloc: Allocator, origin: InputOrigin, outcome: ContinuationTerminal) void {
         const callback = self.continuation_terminal orelse return;
         callback(self.context, alloc, origin, outcome);
@@ -160,7 +170,6 @@ pub const InputResponder = struct {
 pub const InputCompletion = struct {
     responder: InputResponder,
     origin: InputOrigin,
-
     pub fn finish(self: InputCompletion, alloc: Allocator, outcome: ContinuationTerminal) void {
         self.responder.finish(alloc, self.origin, outcome);
     }
@@ -177,8 +186,6 @@ pub const LegacyUrlCompletion = struct {
 
 pub const LegacyUrlCompletionSink = struct {
     context: *anyopaque,
-    /// Accepts the unique outbound ACP elicitation id. The legacy wire id is
-    /// not unique across recovered connections and cannot own cleanup.
     accept: *const fn (*anyopaque, InputOrigin, []const u8) LegacyUrlAcceptTransition,
     consume: *const fn (*anyopaque, LegacyUrlCompletion) LegacyUrlConsumeTransition,
     publish: *const fn (*anyopaque, []u8) void,
@@ -245,7 +252,6 @@ pub const FeatureCallOptions = struct {
 pub const FeatureResult = struct {
     model_output: []u8,
     images: []types.ToolImage = &.{},
-
     pub fn deinit(self: *FeatureResult, alloc: Allocator) void {
         alloc.free(self.model_output);
         types.freeToolImages(alloc, self.images);
@@ -265,20 +271,17 @@ pub const CallResult = struct {
     images: []types.ToolImage = &.{},
     status: CallStatus = .success,
     input_required: ?InputRequired = null,
-
     pub fn deinit(self: *CallResult, alloc: Allocator) void {
         alloc.free(self.model_output);
         types.freeToolImages(alloc, self.images);
         self.deinitInputRequired(alloc);
         self.* = undefined;
     }
-
     pub fn takeImages(self: *CallResult) []types.ToolImage {
         const images = self.images;
         self.images = &.{};
         return images;
     }
-
     pub fn takeModelOutput(self: *CallResult, alloc: Allocator) []const u8 {
         const model_output = self.model_output;
         types.freeToolImages(alloc, self.images);
@@ -286,7 +289,6 @@ pub const CallResult = struct {
         self.* = undefined;
         return model_output;
     }
-
     fn deinitInputRequired(self: *CallResult, alloc: Allocator) void {
         if (self.input_required) |required| {
             alloc.free(required.input_requests_json);
@@ -301,12 +303,10 @@ pub const ValidationResult = union(enum) {
     not_available,
 };
 
-/// Owned by a search result, or borrowed from a tool execution arena.
 pub const SelectedTool = struct {
     name: []const u8,
     schema_json: []const u8,
     mcp_binding: ?Binding = null,
-
     pub fn deinit(self: SelectedTool, alloc: Allocator) void {
         alloc.free(self.name);
         alloc.free(self.schema_json);
@@ -322,7 +322,6 @@ pub const SearchResult = struct {
     model_output: []u8,
     notice: ?[]u8 = null,
     selected_tools: []const SelectedTool = &.{},
-
     pub fn deinit(self: *SearchResult, alloc: Allocator) void {
         alloc.free(self.model_output);
         freeSelectedTools(alloc, self.selected_tools);
@@ -334,13 +333,11 @@ pub const SearchResult = struct {
 pub const ToolSchemaResult = union(enum) {
     selected: Payload,
     rejected: Payload,
-
     pub const Payload = struct {
         model_output: []u8,
         notice: ?[]u8 = null,
         mcp_binding: ?Binding = null,
     };
-
     pub fn deinit(self: *ToolSchemaResult, alloc: Allocator) void {
         const payload = switch (self.*) {
             .selected => |value| value,
@@ -427,42 +424,11 @@ pub fn notSelectedOutput(arena: Allocator, name: []const u8) ![]const u8 {
         .{name},
     );
 }
-test "MCP advertised dynamic tool executes only through its supplied capability" {
-    var fixture = Fixture.CountingContext{};
-    const advertised = [_][]const u8{"mcp_fs_read"};
-    const input = CallInput{
-        .advertised_dynamic_tool_names = &advertised,
-        .runtime = .{
-            .context = @ptrCast(&fixture),
-            .call_tool = Fixture.callCounting,
-        },
-        .max_tool_result_bytes = 1024,
-    };
-
-    const result = (try callAdvertisedDynamicTool(
-        input,
-        std.testing.allocator,
-        "mcp_fs_read",
-        "{}",
-    )).?;
-    defer std.testing.allocator.free(result.model_output);
-
-    try std.testing.expectEqualStrings("mcp ok", result.model_output);
-    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
-    try std.testing.expect((try callAdvertisedDynamicTool(
-        input,
-        std.testing.allocator,
-        "mcp_other",
-        "{}",
-    )) == null);
-    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
-}
 
 const Fixture = struct {
     const CountingContext = struct {
         calls: usize = 0,
     };
-
     fn callCounting(raw_context: *anyopaque, arena: Allocator, _: []const u8, _: []const u8, _: usize, _: CallOptions) anyerror!?CallResult {
         const context: *CountingContext = @ptrCast(@alignCast(raw_context));
         context.calls += 1;

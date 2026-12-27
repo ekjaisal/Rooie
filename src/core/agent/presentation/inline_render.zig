@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ansi = @import("ansi.zig");
@@ -6,8 +26,6 @@ const unicode_classes = @import("unicode_classes.zig");
 const payload = @import("payload.zig");
 const shared_theme = @import("../../shared/theme.zig");
 
-/// Renders heading content: emphasis is resolved normally, but bold tags are
-/// suppressed because the heading style already owns bold.
 pub fn writeInlineNoBold(
     alloc: Allocator,
     text: []const u8,
@@ -40,17 +58,6 @@ const InlineOptions = struct {
     suppress_bold: bool = false,
 };
 
-/// Inline rendering runs in three passes over one line:
-///
-/// 1. Tokenize. Escapes, entities, code spans, links, images, autolinks,
-///    footnotes, and bare URLs become atomic tokens; runs of `*`, `_`, and
-///    `~~` become delimiter tokens whose ability to open or close is decided
-///    once from the bytes around them.
-/// 2. Match delimiters with the CommonMark delimiter stack, so every span is
-///    a real pair and unmatched runs fall out as literal text without any
-///    lookahead or state dependent rescanning.
-/// 3. Emit ANSI, tracking nesting depth so closing an inner span re-opens an
-///    outer span of the same style.
 fn renderInline(
     alloc: Allocator,
     text: []const u8,
@@ -62,11 +69,9 @@ fn renderInline(
     var tokens: std.ArrayList(Token) = .empty;
     defer tokens.deinit(alloc);
     try tokenize(alloc, text, &tokens, footnotes);
-
     var matches: std.ArrayList(Match) = .empty;
     defer matches.deinit(alloc);
     try matchDelimiters(alloc, tokens.items, &matches);
-
     try emitTokens(alloc, text, tokens.items, matches.items, out, options, link_id);
 }
 
@@ -79,18 +84,12 @@ const Delimiter = struct {
     remaining: usize,
     can_open: bool,
     can_close: bool,
-    /// Matches this run opens, newest first, so emission in list order puts
-    /// the outermost span first.
     open_head: ?u32 = null,
-    /// Matches this run closes, oldest first, so the innermost span closes
-    /// first.
     close_head: ?u32 = null,
     close_tail: ?u32 = null,
 };
 
 const Token = union(enum) {
-    /// Literal bytes copied from the source line, including the character
-    /// produced by a backslash escape.
     text: []const u8,
     entity: DecodedEntity,
     code: []const u8,
@@ -114,18 +113,9 @@ fn tokenize(
     var i: usize = 0;
     var literal_start: usize = 0;
     var link_admission_suppressed_until: usize = 0;
-    // Every bracket construct starting at `i` ends at the first `]` at or
-    // after `i`, so that position is found once and shared: a `[` whose `]`
-    // is not followed by `(` cannot be a link or image, and a footnote label
-    // ends there too. Without this every `[` in a long run rescans to the
-    // same `]`.
     const last_close_bracket = std.mem.lastIndexOfScalar(u8, text, ']');
     var next_close_bracket: ?usize = null;
-    // End of the most recent delimiter run that can open emphasis. A bare URL
-    // may follow such a run directly, and the tokenizer owns that decision
-    // rather than a second flanking rule inside the URL parser.
     var opening_delimiter_end: usize = 0;
-
     while (i < text.len) {
         const c = text[i];
         const after_opening_delimiter = i > 0 and opening_delimiter_end == i;
@@ -134,7 +124,6 @@ fn tokenize(
         }
         const bracket_link_possible = next_close_bracket != null and next_close_bracket.? >= i and
             next_close_bracket.? + 1 < text.len and text[next_close_bracket.? + 1] == '(';
-
         if (c == '`') {
             if (codeSpanAt(text, i)) |span| {
                 try flushLiteral(alloc, text, tokens, literal_start, i);
@@ -143,11 +132,9 @@ fn tokenize(
                 literal_start = i;
                 continue;
             }
-            // A backtick run without a partner is literal text.
             i += backtickRunLength(text, i);
             continue;
         }
-
         if (c == '&') {
             if (decodeEntity(text, i)) |entity| {
                 try flushLiteral(alloc, text, tokens, literal_start, i);
@@ -157,7 +144,6 @@ fn tokenize(
                 continue;
             }
         }
-
         if (c == '\\' and i + 1 < text.len and tu.isEscapedPunctuationAt(text, i + 1)) {
             try flushLiteral(alloc, text, tokens, literal_start, i);
             if (text[i + 1] == '<') {
@@ -185,7 +171,6 @@ fn tokenize(
             literal_start = i;
             continue;
         }
-
         if (bracket_link_possible and i >= link_admission_suppressed_until and c == '!' and i + 1 < text.len and text[i + 1] == '[') {
             if (parseInlineImage(text, i)) |image| {
                 try flushLiteral(alloc, text, tokens, literal_start, i);
@@ -198,7 +183,6 @@ fn tokenize(
                 link_admission_suppressed_until = @max(link_admission_suppressed_until, candidate_end);
             }
         }
-
         if (c == '[' and next_close_bracket != null) {
             if (footnotes) |sink| {
                 if (parseFootnoteReference(text, i, next_close_bracket.?)) |reference| {
@@ -211,7 +195,6 @@ fn tokenize(
                 }
             }
         }
-
         if (bracket_link_possible and i >= link_admission_suppressed_until and c == '[') {
             if (parseInlineLink(text, i)) |link| {
                 try flushLiteral(alloc, text, tokens, literal_start, i);
@@ -224,7 +207,6 @@ fn tokenize(
                 link_admission_suppressed_until = @max(link_admission_suppressed_until, candidate_end);
             }
         }
-
         if (i >= link_admission_suppressed_until and c == '<') {
             if (parseAngleAutolink(text, i)) |link| {
                 try flushLiteral(alloc, text, tokens, literal_start, i);
@@ -238,7 +220,6 @@ fn tokenize(
                 angleAutolinkCandidateEnd(text, i),
             );
         }
-
         if (i >= link_admission_suppressed_until) {
             if (parseBareUrl(text, i, after_opening_delimiter)) |link| {
                 try flushLiteral(alloc, text, tokens, literal_start, i);
@@ -248,7 +229,6 @@ fn tokenize(
                 continue;
             }
         }
-
         if (c == '*' or c == '_' or c == '~') {
             const run_end = markerRunEnd(text, i);
             if (delimiterAt(text, i, run_end)) |delimiter| {
@@ -260,7 +240,6 @@ fn tokenize(
             i = run_end;
             continue;
         }
-
         i += 1;
     }
     try flushLiteral(alloc, text, tokens, literal_start, text.len);
@@ -270,7 +249,6 @@ fn flushLiteral(alloc: Allocator, text: []const u8, tokens: *std.ArrayList(Token
     if (end > start) try tokens.append(alloc, .{ .text = text[start..end] });
 }
 
-/// End of the run of `text[i]` bytes starting at `i`.
 fn markerRunEnd(text: []const u8, i: usize) usize {
     const marker = text[i];
     var end = i;
@@ -278,28 +256,21 @@ fn markerRunEnd(text: []const u8, i: usize) usize {
     return end;
 }
 
-/// Classifies the marker run `text[start..end]` with the CommonMark flanking
-/// rules. Returns null for a run that can neither open nor close, or for a
-/// tilde run that is not exactly two long, so it stays literal text.
 fn delimiterAt(text: []const u8, start: usize, end: usize) ?Delimiter {
     const marker = text[start];
     const len = end - start;
     if (marker == '~' and len != 2) return null;
-
     const before = codepointBefore(text, start);
     const after = codepointAt(text, end);
     const before_space = isFlankingWhitespace(before);
     const after_space = isFlankingWhitespace(after);
     const before_punct = isFlankingPunctuation(before);
     const after_punct = isFlankingPunctuation(after);
-
     const left_flanking = !after_space and (!after_punct or before_space or before_punct);
     const right_flanking = !before_space and (!before_punct or after_space or after_punct);
-
     var can_open = left_flanking;
     var can_close = right_flanking;
     if (marker == '_') {
-        // Intraword underscores never delimit, so snake_case stays literal.
         can_open = left_flanking and (!right_flanking or before_punct);
         can_close = right_flanking and (!left_flanking or after_punct);
     }
@@ -314,7 +285,6 @@ fn delimiterAt(text: []const u8, start: usize, end: usize) ?Delimiter {
     };
 }
 
-/// Code point ending just before `index`, or a space at the line start.
 fn codepointBefore(text: []const u8, index: usize) u21 {
     if (index == 0) return ' ';
     var start = index - 1;
@@ -323,7 +293,6 @@ fn codepointBefore(text: []const u8, index: usize) u21 {
     return std.unicode.utf8Decode(text[start..index]) catch text[index - 1];
 }
 
-/// Code point starting at `index`, or a space at the line end.
 fn codepointAt(text: []const u8, index: usize) u21 {
     if (index >= text.len) return ' ';
     const len = std.unicode.utf8ByteSequenceLength(text[index]) catch return text[index];
@@ -339,33 +308,19 @@ fn isFlankingPunctuation(cp: u21) bool {
     return unicode_classes.isPunctuationOrSymbol(cp);
 }
 
-/// CommonMark "process emphasis" over an explicit stack of open delimiters.
-/// A closer searches the stack from the top for a compatible opener; the pair
-/// is recorded and every entry above the opener is popped, since a run
-/// between a matched pair can no longer open anything. Each entry is pushed
-/// and popped at most once, and `openers_bottom` records, per closer kind,
-/// how deep a failed search reached so the same entries are never rescanned
-/// for that kind, which keeps the pass linear.
 fn matchDelimiters(alloc: Allocator, tokens: []Token, matches: *std.ArrayList(Match)) !void {
     const StackEntry = struct { token: u32, seq: u32 };
     var stack: std.ArrayList(StackEntry) = .empty;
     defer stack.deinit(alloc);
     var next_seq: u32 = 1;
-    // Sequence number of the top entry when a search for this closer kind
-    // last failed; entries at or below it stay unusable for that kind.
     var openers_bottom: [3][2][3]u32 = .{.{.{ 0, 0, 0 }} ** 2} ** 3;
-
     for (tokens, 0..) |*token, token_index| {
         const closer = switch (token.*) {
             .delimiter => |*d| d,
             else => continue,
         };
-
         if (closer.can_close) {
             const bottom = &openers_bottom[markerSlot(closer.marker)][@intFromBool(closer.can_open)][closer.orig_len % 3];
-            // Each part of the closer runs its own search: once a match pops
-            // the stack, the remainder searches again from the new top, and a
-            // failed remainder is cached like any other failed search.
             var matched_in_search = false;
             var depth = stack.items.len;
             while (closer.remaining > 0 and depth > 0) {
@@ -375,7 +330,6 @@ fn matchDelimiters(alloc: Allocator, tokens: []Token, matches: *std.ArrayList(Ma
                 const opener = &tokens[entry.token].delimiter;
                 if (opener.marker != closer.marker) continue;
                 if (opener.marker != '~' and violatesRuleOfThree(opener.*, closer.*)) continue;
-
                 const use_len: usize = if (opener.marker == '~' or (opener.remaining >= 2 and closer.remaining >= 2)) 2 else 1;
                 const style: Style = switch (opener.marker) {
                     '~' => .strike,
@@ -392,8 +346,6 @@ fn matchDelimiters(alloc: Allocator, tokens: []Token, matches: *std.ArrayList(Ma
                 closer.close_tail = match_index;
                 opener.remaining -= use_len;
                 closer.remaining -= use_len;
-
-                // Everything above the opener sat between the pair.
                 const keep = if (opener.remaining == 0) depth else depth + 1;
                 stack.shrinkRetainingCapacity(keep);
                 depth = stack.items.len;
@@ -401,7 +353,6 @@ fn matchDelimiters(alloc: Allocator, tokens: []Token, matches: *std.ArrayList(Ma
             }
             if (!matched_in_search and stack.items.len > 0) bottom.* = stack.items[stack.items.len - 1].seq;
         }
-
         if (closer.can_open and closer.remaining > 0) {
             try stack.append(alloc, .{ .token = @intCast(token_index), .seq = next_seq });
             next_seq += 1;
@@ -417,8 +368,6 @@ fn markerSlot(marker: u8) usize {
     };
 }
 
-/// A run that can both open and close only pairs with another run when their
-/// combined length is not a multiple of three, unless both lengths are.
 fn violatesRuleOfThree(opener: Delimiter, closer: Delimiter) bool {
     if (!opener.can_close and !closer.can_open) return false;
     const sum = opener.orig_len + closer.orig_len;
@@ -445,7 +394,7 @@ fn emitTokens(
                 const id = link_id.*;
                 link_id.* +%= 1;
                 var id_buf: [32]u8 = undefined;
-                const open = try std.fmt.bufPrint(&id_buf, "\x1b]8;id=fx-{d};", .{id});
+                const open = try std.fmt.bufPrint(&id_buf, "\x1b]8;id=rooie-{d};", .{id});
                 try out.appendSlice(alloc, open);
                 try out.appendSlice(alloc, content[0..url_end]);
                 try out.appendSlice(alloc, "\x1b\\");
@@ -494,8 +443,6 @@ fn emitStyle(alloc: Allocator, out: *std.ArrayList(u8), style: Style, opening: b
     depth[slot] -= 1;
     if (!visible) return;
     try out.appendSlice(alloc, close_seq);
-    // Closing an inner span must not switch off an enclosing span of the
-    // same style.
     if (depth[slot] > 0) try out.appendSlice(alloc, open_seq);
 }
 
@@ -504,7 +451,6 @@ const ParsedFootnoteReference = struct {
     end: usize,
 };
 
-/// `close` is the first `]` at or after `start`, found by the tokenizer.
 fn parseFootnoteReference(text: []const u8, start: usize, close: usize) ?ParsedFootnoteReference {
     if (start + 4 > text.len or text[start] != '[' or text[start + 1] != '^') return null;
     if (close <= start + 2 or close >= text.len or text[close] != ']') return null;
@@ -537,12 +483,11 @@ fn emitInlineLink(
     const id = link_id.*;
     link_id.* +%= 1;
     var id_buf: [32]u8 = undefined;
-    const open = std.fmt.bufPrint(&id_buf, "\x1b]8;id=fx-{d};", .{id}) catch unreachable;
+    const open = std.fmt.bufPrint(&id_buf, "\x1b]8;id=rooie-{d};", .{id}) catch unreachable;
     try out.appendSlice(alloc, open);
     try out.appendSlice(alloc, link.destination_prefix);
     try out.appendSlice(alloc, link.url);
     try out.appendSlice(alloc, "\x1b\\");
-    // Link text carries the theme's link color in addition to the underline.
     const link_style = shared_theme.current().link_style;
     try out.appendSlice(alloc, link_style);
     try out.appendSlice(alloc, ansi.underline_open);
@@ -558,7 +503,6 @@ fn emitInlineLink(
     if (restore_underline_after_link) try out.appendSlice(alloc, ansi.underline_open);
 }
 
-/// Rejects control bytes so a URL cannot terminate its OSC 8 wrapper.
 fn parseInlineLink(text: []const u8, start: usize) ?InlineLink {
     return parseInlineBracketDestination(text, start, false);
 }
@@ -587,17 +531,12 @@ fn parseInlineBracketDestination(text: []const u8, start: usize, allow_empty_tex
 
 const LinkDestination = struct {
     url: []const u8,
-    /// Index just past the closing `)`.
     end: usize,
 };
 
-/// Parses `(destination "optional title")` starting just after the `(`.
-/// The destination is either `<...>` or a run without spaces whose
-/// parentheses balance; the title is validated and dropped.
 fn parseLinkDestination(text: []const u8, start: usize) ?LinkDestination {
     var k = skipInlineSpaces(text, start);
     if (k >= text.len) return null;
-
     var url: []const u8 = undefined;
     if (text[k] == '<') {
         const close = std.mem.indexOfScalarPos(u8, text, k + 1, '>') orelse return null;
@@ -624,7 +563,6 @@ fn parseLinkDestination(text: []const u8, start: usize) ?LinkDestination {
         if (depth != 0 or k == url_start) return null;
         url = text[url_start..k];
     }
-
     const after_url = k;
     k = skipInlineSpaces(text, k);
     if (k > after_url and k < text.len and text[k] != ')') {
@@ -641,7 +579,6 @@ fn skipInlineSpaces(text: []const u8, start: usize) usize {
     return k;
 }
 
-/// Returns the index just past a `"..."`, `'...'`, or `(...)` link title.
 fn linkTitleEnd(text: []const u8, start: usize) ?usize {
     if (start >= text.len) return null;
     const closer: u8 = switch (text[start]) {
@@ -665,7 +602,6 @@ fn linkTitleEnd(text: []const u8, start: usize) ?usize {
 const CodeSpan = struct {
     content_start: usize,
     content_end: usize,
-    /// Index just past the closing backtick run.
     end: usize,
 };
 
@@ -675,10 +611,6 @@ fn backtickRunLength(text: []const u8, start: usize) usize {
     return end - start;
 }
 
-/// Finds the code span opened by the backtick run at `start`: the content
-/// ends at the next run of exactly the same length. One leading and one
-/// trailing space are stripped when both are present and the content is
-/// not all spaces.
 fn codeSpanAt(text: []const u8, start: usize) ?CodeSpan {
     const run = backtickRunLength(text, start);
     if (run == 0) return null;
@@ -709,32 +641,23 @@ fn codeSpanAt(text: []const u8, start: usize) ?CodeSpan {
 const DecodedEntity = struct {
     utf8: [4]u8,
     len: usize,
-    /// Index just past the terminating `;`.
     end: usize,
 };
 
-/// Longest reference body accepted between `&` and `;`: the numeric form
-/// `#x10FFFF` is eight characters and every named entity in the table is
-/// shorter, so the terminator search never needs to look further.
 const max_entity_name_len = 8;
 
-/// Decodes the HTML entities models commonly emit plus numeric references.
 fn decodeEntity(text: []const u8, start: usize) ?DecodedEntity {
     if (start >= text.len or text[start] != '&') return null;
-    // Bound the terminator search so a line full of ampersands stays linear.
     const window_end = @min(text.len, start + 1 + max_entity_name_len + 1);
     const semicolon = std.mem.indexOfScalarPos(u8, text[0..window_end], start + 1, ';') orelse return null;
     const name = text[start + 1 .. semicolon];
     if (name.len == 0) return null;
-
     var codepoint: u21 = undefined;
     if (name[0] == '#') {
         const hex = name.len > 1 and (name[1] == 'x' or name[1] == 'X');
         const digits = if (hex) name[2..] else name[1..];
         if (digits.len == 0) return null;
         const value = std.fmt.parseInt(u21, digits, if (hex) 16 else 10) catch return null;
-        // Control characters would reach the terminal as real control bytes,
-        // so the reference stays literal instead of decoding.
         if (value != 0 and (value < 0x20 or (value >= 0x7F and value <= 0x9F))) return null;
         codepoint = if (value == 0 or (value >= 0xD800 and value <= 0xDFFF)) 0xFFFD else value;
     } else {
@@ -757,7 +680,6 @@ fn decodeEntity(text: []const u8, start: usize) ?DecodedEntity {
             if (std.mem.eql(u8, entry.name, name)) break entry.codepoint;
         } else return null;
     }
-
     var decoded: DecodedEntity = .{ .utf8 = undefined, .len = 0, .end = semicolon + 1 };
     decoded.len = std.unicode.utf8Encode(codepoint, &decoded.utf8) catch return null;
     return decoded;
@@ -765,10 +687,8 @@ fn decodeEntity(text: []const u8, start: usize) ?DecodedEntity {
 
 fn parseAngleAutolink(text: []const u8, start: usize) ?InlineLink {
     if (start >= text.len or text[start] != '<') return null;
-
     const end = angleAutolinkCandidateEnd(text, start);
     if (end <= start + 1 or end > text.len or text[end - 1] != '>') return null;
-
     const value = text[start + 1 .. end - 1];
     if (isValidAngleAutolinkUri(value) and isValidLinkUrl(value)) {
         return .{
@@ -792,7 +712,6 @@ fn parseAngleAutolink(text: []const u8, start: usize) ?InlineLink {
 
 fn angleAutolinkCandidateEnd(text: []const u8, start: usize) usize {
     if (start >= text.len or text[start] != '<') return start;
-
     var end = start + 1;
     while (end < text.len and text[end] != '>' and text[end] != '\n') : (end += 1) {}
     return if (end < text.len and text[end] == '>') end + 1 else end;
@@ -802,7 +721,6 @@ fn isValidAngleAutolinkUri(value: []const u8) bool {
     var colon: usize = 0;
     while (colon < value.len and value[colon] != ':') : (colon += 1) {}
     if (colon < 2 or colon > 32 or colon == value.len or !tu.isAsciiAlpha(value[0])) return false;
-
     for (value[1..colon]) |byte| {
         if (!tu.isAsciiAlphaNumeric(byte) and byte != '+' and byte != '-' and byte != '.') return false;
     }
@@ -820,11 +738,9 @@ fn isValidAngleAutolinkEmail(value: []const u8) bool {
             at_index = index;
         }
     }
-
     const at = at_index orelse return false;
     if (at == 0 or at + 1 >= value.len) return false;
     for (value[0..at]) |byte| if (!isAngleAutolinkEmailLocalByte(byte)) return false;
-
     var label_start = at + 1;
     var index = label_start;
     while (index <= value.len) : (index += 1) {
@@ -861,9 +777,6 @@ fn codeSpanUrlEnd(content: []const u8) ?usize {
         "http://".len
     else
         return null;
-
-    // Only a sentence-final period is excluded; other suffixes can be URI bytes
-    // in literal code, including _, *, ~, !, ?, ;, :, and ,.
     const end = if (content.len > scheme_len and content[content.len - 1] == '.')
         content.len - 1
     else
@@ -873,11 +786,6 @@ fn codeSpanUrlEnd(content: []const u8) ?usize {
     return end;
 }
 
-/// Bare URL starting at `start`, or null. The extent does not depend on any
-/// emphasis state: it ends at whitespace or a closing bracket, and trailing
-/// punctuation, including `*`, `_`, and `~`, is left outside the link the
-/// way GFM autolinks do, so a delimiter that follows a URL can still close
-/// the span that contains it.
 fn parseBareUrl(text: []const u8, start: usize, after_opening_delimiter: bool) ?InlineLink {
     if (!isBareUrlBoundary(text, start, after_opening_delimiter)) return null;
     const scheme_len: usize = if (std.mem.startsWith(u8, text[start..], "https://"))
@@ -886,11 +794,9 @@ fn parseBareUrl(text: []const u8, start: usize, after_opening_delimiter: bool) ?
         "http://".len
     else
         return null;
-
     var end = start + scheme_len;
     while (end < text.len and !isBareUrlTerminator(text[end])) : (end += 1) {}
     while (end > start + scheme_len and isTrailingBareUrlByte(text[end - 1])) : (end -= 1) {}
-
     const url = text[start..end];
     if (!isValidLinkUrl(url)) return null;
     return .{
@@ -902,12 +808,10 @@ fn parseBareUrl(text: []const u8, start: usize, after_opening_delimiter: bool) ?
 
 fn malformedInlineLinkCandidateEnd(text: []const u8, start: usize) ?usize {
     if (start >= text.len or text[start] != '[') return null;
-
     var label_end = start + 1;
     while (label_end < text.len and text[label_end] != ']' and text[label_end] != '\n') : (label_end += 1) {}
     if (label_end >= text.len or text[label_end] != ']') return null;
     if (label_end + 1 >= text.len or text[label_end + 1] != '(') return null;
-
     var candidate_end = label_end + 2;
     while (candidate_end < text.len and text[candidate_end] != ')' and text[candidate_end] != '\n') : (candidate_end += 1) {}
     if (candidate_end < text.len and text[candidate_end] == ')') return candidate_end + 1;
@@ -926,8 +830,6 @@ fn isValidLinkUrlWithPrefix(prefix: []const u8, url: []const u8) bool {
     return isValidLinkUrl(url);
 }
 
-/// A bare URL may start at the line start, directly after a delimiter run
-/// that can open emphasis, or after a non word byte other than `<`.
 fn isBareUrlBoundary(text: []const u8, start: usize, after_opening_delimiter: bool) bool {
     if (start == 0 or after_opening_delimiter) return true;
     const previous = text[start - 1];

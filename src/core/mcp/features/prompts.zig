@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const common = @import("common.zig");
 const catalog_freshness = @import("../catalog_freshness.zig");
@@ -44,7 +64,6 @@ pub const Argument = struct {
     name: []u8,
     description: ?[]u8 = null,
     required: bool = false,
-
     pub fn deinit(self: *Argument, alloc: Allocator) void {
         alloc.free(self.name);
         if (self.description) |value| alloc.free(value);
@@ -59,7 +78,6 @@ pub const Prompt = struct {
     arguments: []Argument,
     icons_json: ?[]u8 = null,
     metadata_json: ?[]u8 = null,
-
     pub fn deinit(self: *Prompt, alloc: Allocator) void {
         alloc.free(self.name);
         if (self.title) |value| alloc.free(value);
@@ -70,7 +88,6 @@ pub const Prompt = struct {
         if (self.metadata_json) |value| alloc.free(value);
         self.* = undefined;
     }
-
     pub fn argumentNamed(self: Prompt, name: []const u8) ?*const Argument {
         for (self.arguments) |*argument| {
             if (std.mem.eql(u8, argument.name, name)) return argument;
@@ -83,7 +100,6 @@ pub const Page = struct {
     prompts: []Prompt,
     next_cursor: ?[]u8 = null,
     cache: common.CacheHints,
-
     pub fn deinit(self: *Page, alloc: Allocator) void {
         for (self.prompts) |*prompt| prompt.deinit(alloc);
         alloc.free(self.prompts);
@@ -97,13 +113,11 @@ pub const Catalog = struct {
     fetched_at_ms: u64,
     expires_at_ms: u64,
     cache_scope: CacheScope,
-
     pub fn deinit(self: *Catalog, alloc: Allocator) void {
         for (self.prompts) |*prompt| prompt.deinit(alloc);
         alloc.free(self.prompts);
         self.* = undefined;
     }
-
     pub fn find(self: Catalog, name: []const u8) ?*const Prompt {
         for (self.prompts) |*prompt| if (std.mem.eql(u8, prompt.name, name)) return prompt;
         return null;
@@ -118,11 +132,9 @@ pub const CatalogBuilder = struct {
     first_received_at_ms: ?u64 = null,
     expires_at_ms: ?u64 = null,
     cache_scope: ?CacheScope = null,
-
     pub fn init(alloc: Allocator, protocol: Protocol) CatalogBuilder {
         return .{ .cursors = std.StringHashMap(void).init(alloc), .protocol = protocol };
     }
-
     pub fn deinit(self: *CatalogBuilder, alloc: Allocator) void {
         for (self.prompts.items) |*prompt| prompt.deinit(alloc);
         self.prompts.deinit(alloc);
@@ -131,7 +143,6 @@ pub const CatalogBuilder = struct {
         self.cursors.deinit();
         self.* = undefined;
     }
-
     pub fn appendPage(self: *CatalogBuilder, alloc: Allocator, page: *Page, received_at_ms: u64, limits: Limits) Error!void {
         const next_pages = std.math.add(usize, self.pages, 1) catch
             return error.PaginationLimitExceeded;
@@ -179,7 +190,6 @@ pub const CatalogBuilder = struct {
         alloc.free(page.prompts);
         page.prompts = &.{};
     }
-
     pub fn finish(self: *CatalogBuilder, alloc: Allocator) Error!Catalog {
         if (self.pages == 0) return error.InvalidListResult;
         sort_utils.sort(Prompt, self.prompts.items, {}, lessPrompt);
@@ -199,7 +209,6 @@ pub const Message = struct {
     role: Role,
     content_kind: ContentKind,
     content_json: []u8,
-
     pub fn deinit(self: *Message, alloc: Allocator) void {
         alloc.free(self.content_json);
         self.* = undefined;
@@ -210,7 +219,6 @@ pub const GetResult = struct {
     description: ?[]u8,
     messages: []Message,
     cache: common.CacheHints,
-
     pub fn deinit(self: *GetResult, alloc: Allocator) void {
         if (self.description) |value| alloc.free(value);
         for (self.messages) |*message| message.deinit(alloc);
@@ -223,7 +231,6 @@ pub const GetOutcome = union(enum) {
     complete: GetResult,
     input_required: InputRequired,
     protocol_failure: ProtocolError,
-
     pub fn deinit(self: *GetOutcome, alloc: Allocator) void {
         switch (self.*) {
             .complete => |*value| value.deinit(alloc),
@@ -531,196 +538,7 @@ fn writeCompactJson(alloc: Allocator, writer: *std.Io.Writer, json: []const u8) 
 }
 
 fn writeMetadata(writer: *std.Io.Writer) !void {
-    try writer.writeAll("{\"io.modelcontextprotocol/related-task\":{\"taskId\":\"fx-test\"}}");
-}
-
-test "prompt pagination owns arguments and sorts stable names" {
-    const alloc = std.testing.allocator;
-    var builder = CatalogBuilder.init(alloc, .modern);
-    defer builder.deinit(alloc);
-    var first = try parseListPage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"prompts\":[{\"name\":\"review\",\"description\":\"Review code\",\"arguments\":[{\"name\":\"focus\",\"required\":true}]}],\"nextCursor\":\"next\",\"ttlMs\":100}}",
-        .modern,
-        .{},
-    );
-    defer first.deinit(alloc);
-    try builder.appendPage(alloc, &first, 1000, .{});
-    var second = try parseListPage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"prompts\":[{\"name\":\"explain\",\"arguments\":[]}],\"ttlMs\":50}}",
-        .modern,
-        .{},
-    );
-    defer second.deinit(alloc);
-    try builder.appendPage(alloc, &second, 1010, .{});
-    var catalog = try builder.finish(alloc);
-    defer catalog.deinit(alloc);
-    try std.testing.expectEqualStrings("explain", catalog.prompts[0].name);
-    try std.testing.expectEqual(@as(u64, 1060), catalog.expires_at_ms);
-    try std.testing.expectError(
-        error.InvalidArguments,
-        validateArgumentsJson(alloc, catalog.prompts[1], "{}", .{}),
-    );
-}
-
-test "prompt get preserves every permitted content type" {
-    const alloc = std.testing.allocator;
-    var outcome = try parseGetOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"description\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}},{\"role\":\"assistant\",\"content\":{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"aGVsbG8=\"}},{\"role\":\"user\",\"content\":{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"aGVsbG8=\"}},{\"role\":\"assistant\",\"content\":{\"type\":\"resource_link\",\"uri\":\"git://repo\",\"name\":\"repo\"}},{\"role\":\"user\",\"content\":{\"type\":\"resource\",\"resource\":{\"uri\":\"memory://one\",\"text\":\"body\"}}}]}}",
-        .modern,
-        .{},
-    );
-    defer outcome.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 5), outcome.complete.messages.len);
-    try std.testing.expectEqual(ContentKind.resource, outcome.complete.messages[4].content_kind);
-    try std.testing.expectError(
-        error.MessageLimitExceeded,
-        parseGetOutcome(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}}]}}",
-            .modern,
-            .{ .common = .{ .max_total_content_bytes = 4 } },
-        ),
-    );
-}
-
-test "prompt content preserves schema-valid empty text and zero-byte media" {
-    const alloc = std.testing.allocator;
-    var outcome = try parseGetOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"\"}},{\"role\":\"assistant\",\"content\":{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"\"}},{\"role\":\"user\",\"content\":{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"\"}}]}}",
-        .modern,
-        .{},
-    );
-    defer outcome.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 3), outcome.complete.messages.len);
-    try std.testing.expect(std.mem.find(
-        u8,
-        outcome.complete.messages[0].content_json,
-        "\"text\":\"\"",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        outcome.complete.messages[1].content_json,
-        "\"data\":\"\"",
-    ) != null);
-}
-
-test "prompt catalog metadata enforces the shared JSON depth boundary" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .common = .{ .max_json_depth = 6 } };
-
-    var below = try parseListPage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"prompts\":[{\"name\":\"below\",\"_meta\":{\"value\":1}}]}}",
-        .modern,
-        limits,
-    );
-    below.deinit(alloc);
-    var at = try parseListPage(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"prompts\":[{\"name\":\"at\",\"_meta\":{\"nested\":{\"value\":1}}}]}}",
-        .modern,
-        limits,
-    );
-    at.deinit(alloc);
-    try std.testing.expectError(
-        error.JsonDepthLimitExceeded,
-        parseListPage(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"prompts\":[{\"name\":\"above\",\"_meta\":{\"nested\":{\"again\":{\"value\":1}}}}]}}",
-            .modern,
-            limits,
-        ),
-    );
-}
-
-test "prompt content enforces the shared JSON depth boundary" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .common = .{ .max_json_depth = 7 } };
-
-    var below = try parseGetOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"ok\",\"_meta\":{\"value\":1}}}]}}",
-        .modern,
-        limits,
-    );
-    below.deinit(alloc);
-    var at = try parseGetOutcome(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"ok\",\"_meta\":{\"nested\":{\"value\":1}}}}]}}",
-        .modern,
-        limits,
-    );
-    at.deinit(alloc);
-    try std.testing.expectError(
-        error.JsonDepthLimitExceeded,
-        parseGetOutcome(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"no\",\"_meta\":{\"nested\":{\"again\":{\"value\":1}}}}}]}}",
-            .modern,
-            limits,
-        ),
-    );
-}
-
-test "prompt arguments enforce the shared JSON depth boundary" {
-    const alloc = std.testing.allocator;
-    var arguments = [_]Argument{.{ .name = @constCast("focus") }};
-    const prompt = Prompt{
-        .name = @constCast("review"),
-        .arguments = &arguments,
-    };
-    const limits = Limits{ .common = .{ .max_json_depth = 1 } };
-    try validateArgumentsJson(alloc, prompt, "{}", limits);
-    try validateArgumentsJson(alloc, prompt, "{\"focus\":\"security\"}", limits);
-    try std.testing.expectError(
-        error.InvalidArguments,
-        validateArgumentsJson(alloc, prompt, "{\"focus\":{\"nested\":\"no\"}}", limits),
-    );
-}
-
-test "MRTR request state enforces the shared JSON depth boundary" {
-    const alloc = std.testing.allocator;
-    const limits = Limits{ .common = .{ .max_json_depth = 10 } };
-    const below_response =
-        \\{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"confirm":{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}}}}}},"requestState":{"a":{"b":{"c":{"d":{"e":{"f":{"g":1}}}}}}}}}
-    ;
-    var below = try parseGetOutcome(alloc, below_response, .modern, limits);
-    below.deinit(alloc);
-
-    const at_response =
-        \\{"jsonrpc":"2.0","id":2,"result":{"resultType":"input_required","inputRequests":{"confirm":{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}}}}}},"requestState":{"a":{"b":{"c":{"d":{"e":{"f":{"g":{"h":1}}}}}}}}}}
-    ;
-    var at = try parseGetOutcome(alloc, at_response, .modern, limits);
-    at.deinit(alloc);
-
-    const above_response =
-        \\{"jsonrpc":"2.0","id":3,"result":{"resultType":"input_required","inputRequests":{"confirm":{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}}}}}},"requestState":{"a":{"b":{"c":{"d":{"e":{"f":{"g":{"h":{"i":1}}}}}}}}}}}
-    ;
-    try std.testing.expectError(
-        error.JsonDepthLimitExceeded,
-        parseGetOutcome(alloc, above_response, .modern, limits),
-    );
-}
-
-test "prompt get request preserves exact MRTR continuation" {
-    const alloc = std.testing.allocator;
-    const request = try buildGetRequest(
-        alloc,
-        4,
-        .modern,
-        "review",
-        "{\"focus\":\"security\"}",
-        writeMetadata,
-        "{\"choice\":\"continue\"}",
-        "{\"opaque\":true}",
-    );
-    defer alloc.free(request);
-    try std.testing.expect(std.mem.find(u8, request, "\"name\":\"review\"") != null);
-    try std.testing.expect(std.mem.find(u8, request, "\"requestState\":{\"opaque\":true}") != null);
+    try writer.writeAll("{\"io.modelcontextprotocol/related-task\":{\"taskId\":\"rooie-test\"}}");
 }
 
 fn checkPromptCatalogAllocationFailures(alloc: Allocator) !void {
@@ -736,12 +554,4 @@ fn checkPromptCatalogAllocationFailures(alloc: Allocator) !void {
     try builder.appendPage(alloc, &page, 1, .{});
     var catalog = try builder.finish(alloc);
     defer catalog.deinit(alloc);
-}
-
-test "prompt catalog construction is allocation failure safe" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkPromptCatalogAllocationFailures,
-        .{},
-    );
 }

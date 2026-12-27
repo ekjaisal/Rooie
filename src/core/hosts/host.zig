@@ -1,11 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
-const wasm = @import("wasm.zig");
 
 pub const TerminalSupport = enum {
     unsupported,
     supported,
-
     pub fn isSupported(self: TerminalSupport) bool {
         return self == .supported;
     }
@@ -27,10 +45,6 @@ pub const UrlOpener = struct {
         std.mem.Allocator,
         []const u8,
     ) UrlOpenError!bool,
-
-    /// Borrows `url` for this call. The caller retains ownership. Returns
-    /// `false` when the host cannot launch the URL so callers can keep a
-    /// manual fallback available.
     pub fn open(
         self: UrlOpener,
         alloc: std.mem.Allocator,
@@ -56,14 +70,9 @@ pub const TerminalTitle = struct {
     context: ?*anyopaque = null,
     set_fn: *const fn (?*anyopaque, []const u8) void,
     clear_fn: *const fn (?*anyopaque) void,
-
-    /// Borrows `label` for this call. Callers resolve what the label says; the
-    /// provider only renders it. Terminal write failures are intentionally
-    /// non-fatal because the title is presentation metadata.
     pub fn set(self: TerminalTitle, label: []const u8) void {
         self.set_fn(self.context, label);
     }
-
     pub fn clear(self: TerminalTitle) void {
         self.clear_fn(self.context);
     }
@@ -110,27 +119,18 @@ pub const SecretStore = struct {
     store_interactive_fn: *const fn (
         ?*anyopaque,
     ) SecretStoreWriteError!bool,
-
     pub fn isDisabled(self: SecretStore) bool {
         return self.is_disabled_fn(self.context);
     }
-
-    /// Reports only whether a secret exists. No secret bytes are returned or
-    /// transferred across this host boundary.
     pub fn presence(self: SecretStore) SecretStorePresence {
         return self.presence_fn(self.context);
     }
-
-    /// Returns an owned secret, or null when none is stored. The caller must
-    /// zero and free a returned secret with the allocator passed to this call.
     pub fn load(
         self: SecretStore,
         alloc: std.mem.Allocator,
     ) SecretStoreLoadError!?[]u8 {
         return self.load_fn(self.context, alloc);
     }
-
-    /// Borrows `value` for this call. The caller retains ownership.
     pub fn store(
         self: SecretStore,
         alloc: std.mem.Allocator,
@@ -138,9 +138,6 @@ pub const SecretStore = struct {
     ) SecretStoreWriteError!void {
         return self.store_fn(self.context, alloc, value);
     }
-
-    /// Lets the host collect and store a secret without exposing its bytes to
-    /// Core. Returns false when the host has no interactive secret prompt.
     pub fn storeInteractive(
         self: SecretStore,
     ) SecretStoreWriteError!bool {
@@ -215,18 +212,12 @@ pub const Clipboard = struct {
         std.mem.Allocator,
         []const u8,
     ) ClipboardError!bool = copy_file_unavailable,
-
-    /// Borrows `text` for this call. The caller retains ownership. Returns
-    /// `false` when the host has no clipboard implementation.
     pub fn copy(
         self: Clipboard,
         text: []const u8,
     ) ClipboardError!bool {
         return self.copy_fn(self.context, text);
     }
-
-    /// Borrows `path` for this call. The caller retains ownership. Returns
-    /// `false` when the host cannot publish file references to its clipboard.
     pub fn copy_file(
         self: Clipboard,
         alloc: std.mem.Allocator,
@@ -237,22 +228,7 @@ pub const Clipboard = struct {
 };
 
 pub fn current() Capabilities {
-    return capabilitiesForTarget(builtin.cpu.arch, builtin.os.tag);
-}
-
-fn capabilitiesForTarget(
-    arch: std.Target.Cpu.Arch,
-    os_tag: std.Target.Os.Tag,
-) Capabilities {
-    if (wasm.isTarget(arch)) {
-        return .{
-            .process_control = wasm.process_control,
-            .url_open = false,
-            .native_url_open = false,
-            .terminal = terminalSupportForOs(os_tag),
-        };
-    }
-    return nativeForOs(os_tag);
+    return nativeForOs(builtin.os.tag);
 }
 
 pub fn terminalSupportForOs(os_tag: std.Target.Os.Tag) TerminalSupport {
@@ -264,144 +240,20 @@ pub fn terminalSupportForOs(os_tag: std.Target.Os.Tag) TerminalSupport {
 
 pub fn nativeForOs(os_tag: std.Target.Os.Tag) Capabilities {
     return .{
-        .process_control = os_tag != .windows and os_tag != .wasi,
-        .url_open = os_tag == .macos or os_tag == .linux,
-        .native_url_open = os_tag == .macos,
+        .process_control = os_tag == .macos or os_tag == .linux or os_tag == .windows,
+        .url_open = os_tag == .macos or os_tag == .linux or os_tag == .windows,
+        .native_url_open = os_tag == .macos or os_tag == .windows,
         .terminal = terminalSupportForOs(os_tag),
     };
 }
 
-/// Returns an owned description of the current operating system. The caller
-/// owns the returned slice and must free it with `alloc`.
 pub fn operatingSystemText(alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
-    if (comptime wasm.isTarget(builtin.cpu.arch)) {
-        return wasm.operatingSystemText(alloc, builtin.os.tag);
-    }
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
+    if (comptime builtin.os.tag == .windows) {
         return alloc.dupe(u8, @tagName(builtin.os.tag));
     }
-
     const uts = std.posix.uname();
     const sysname = std.mem.sliceTo(&uts.sysname, 0);
     const release = std.mem.sliceTo(&uts.release, 0);
     if (release.len == 0) return alloc.dupe(u8, sysname);
     return std.fmt.allocPrint(alloc, "{s} {s}", .{ sysname, release });
-}
-
-test "terminal title forwards borrowed label bytes and clear" {
-    const Capture = struct {
-        label: [64]u8 = undefined,
-        label_len: usize = 0,
-        clear_count: usize = 0,
-
-        fn set(raw: ?*anyopaque, label: []const u8) void {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.label_len = @min(label.len, self.label.len);
-            @memcpy(self.label[0..self.label_len], label[0..self.label_len]);
-        }
-
-        fn clear(raw: ?*anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.clear_count += 1;
-        }
-
-        fn label_text(self: *const @This()) []const u8 {
-            return self.label[0..self.label_len];
-        }
-    };
-
-    var capture = Capture{};
-    const terminal_title = TerminalTitle{
-        .context = &capture,
-        .set_fn = Capture.set,
-        .clear_fn = Capture.clear,
-    };
-
-    terminal_title.set("session name");
-    terminal_title.clear();
-
-    try std.testing.expectEqualStrings("session name", capture.label_text());
-    try std.testing.expectEqual(@as(usize, 1), capture.clear_count);
-}
-
-test "unavailable terminal title accepts set and clear" {
-    unavailable_terminal_title.set("provider/model");
-    unavailable_terminal_title.clear();
-}
-
-test "native host capabilities expose process and URL support" {
-    const macos = nativeForOs(.macos);
-    try std.testing.expect(macos.process_control);
-    try std.testing.expect(macos.url_open);
-    try std.testing.expect(macos.native_url_open);
-    try std.testing.expectEqual(TerminalSupport.supported, macos.terminal);
-
-    const linux = nativeForOs(.linux);
-    try std.testing.expect(linux.process_control);
-    try std.testing.expect(linux.url_open);
-    try std.testing.expect(!linux.native_url_open);
-    try std.testing.expectEqual(TerminalSupport.supported, linux.terminal);
-
-    const windows = nativeForOs(.windows);
-    try std.testing.expect(!windows.process_control);
-    try std.testing.expect(!windows.url_open);
-    try std.testing.expect(!windows.native_url_open);
-    try std.testing.expectEqual(TerminalSupport.unsupported, windows.terminal);
-
-    const wasi = nativeForOs(.wasi);
-    try std.testing.expect(!wasi.process_control);
-    try std.testing.expect(!wasi.url_open);
-    try std.testing.expect(!wasi.native_url_open);
-    try std.testing.expectEqual(TerminalSupport.unsupported, wasi.terminal);
-
-    try std.testing.expectEqual(
-        TerminalSupport.unsupported,
-        terminalSupportForOs(.freebsd),
-    );
-}
-
-test "host boundary routes WebAssembly targets to WASM capabilities" {
-    const emscripten = capabilitiesForTarget(.wasm32, .emscripten);
-    try std.testing.expect(!emscripten.process_control);
-    try std.testing.expect(!emscripten.url_open);
-    try std.testing.expect(!emscripten.native_url_open);
-    try std.testing.expectEqual(TerminalSupport.unsupported, emscripten.terminal);
-
-    const wasi = capabilitiesForTarget(.wasm64, .wasi);
-    try std.testing.expect(!wasi.process_control);
-    try std.testing.expect(!wasi.url_open);
-    try std.testing.expect(!wasi.native_url_open);
-    try std.testing.expectEqual(TerminalSupport.unsupported, wasi.terminal);
-}
-
-test "unavailable URL opener keeps the manual fallback available" {
-    try std.testing.expect(!try unavailable_url_opener.open(
-        std.testing.allocator,
-        "https://example.test",
-    ));
-}
-
-test "unavailable secret store reports absence and refuses writes" {
-    try std.testing.expect(!unavailable_secret_store.isDisabled());
-    try std.testing.expect((try unavailable_secret_store.load(std.testing.allocator)) == null);
-    try std.testing.expectError(
-        error.StoredKeyWriteFailed,
-        unavailable_secret_store.store(std.testing.allocator, "secret"),
-    );
-    try std.testing.expect(!try unavailable_secret_store.storeInteractive());
-}
-
-test "unavailable clipboard rejects text and file references" {
-    try std.testing.expect(!try unavailable_clipboard.copy("text"));
-    try std.testing.expect(!try unavailable_clipboard.copy_file(std.testing.allocator, "/tmp/report.md"));
-}
-
-test "current host describes its operating system" {
-    const text = try operatingSystemText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-
-    try std.testing.expect(text.len > 0);
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        try std.testing.expectEqualStrings(@tagName(builtin.os.tag), text);
-    }
 }

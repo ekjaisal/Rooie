@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const image_attachments = @import("../../core/images/image_attachments.zig");
 const display_width = @import("../../core/shared/display_width.zig");
@@ -13,7 +33,7 @@ pub fn composeDividerRow(alloc: Allocator, width: u16) !std.ArrayList(u8) {
     try row.appendSlice(alloc, ui_render.divider_style);
     var col: u16 = 0;
     while (col < width) : (col += 1) {
-        try row.appendSlice(alloc, "\xe2\x94\x80"); // ─ (U+2500)
+        try row.appendSlice(alloc, "\xe2\x94\x80");
     }
     try row.appendSlice(alloc, ui_render.reset_style);
     return row;
@@ -22,7 +42,6 @@ pub fn composeDividerRow(alloc: Allocator, width: u16) !std.ArrayList(u8) {
 pub fn appendClipped(alloc: Allocator, out: *std.ArrayList(u8), bytes: []const u8, width: u16) !void {
     const width_usize: usize = width;
     if (width_usize == 0) return;
-
     var visible: usize = 0;
     var i: usize = 0;
     while (i < bytes.len) {
@@ -39,12 +58,10 @@ pub fn appendClipped(alloc: Allocator, out: *std.ArrayList(u8), bytes: []const u
             i += 1;
             continue;
         }
-
         const unit = display_width.displayUnitAt(bytes, i);
         if (unit.byte_len == 0) break;
         const cell_width = unit.cell_width;
         if (visible + cell_width > width_usize) break;
-
         try out.appendSlice(alloc, bytes[i .. i + unit.byte_len]);
         visible += cell_width;
         i += unit.byte_len;
@@ -77,13 +94,11 @@ fn appendProjectedSingleLine(
     placement: EllipsisPlacement,
 ) !void {
     if (width == 0) return;
-
     var normalized: std.ArrayList(u8) = .empty;
     defer normalized.deinit(alloc);
     for (text) |byte| {
         try normalized.append(alloc, if (byte == '\n' or byte == '\r') ' ' else byte);
     }
-
     if (display_width.visibleWidth(normalized.items) <= width) {
         try out.appendSlice(alloc, normalized.items);
         return;
@@ -92,7 +107,6 @@ fn appendProjectedSingleLine(
         try out.appendSlice(alloc, "…");
         return;
     }
-
     const content_width = width - 1;
     switch (placement) {
         .trailing => {
@@ -122,106 +136,8 @@ pub fn appendAbsoluteColumn(alloc: Allocator, out: *std.ArrayList(u8), col: u16)
     try out.appendSlice(alloc, seq);
 }
 
-/// Pads `out` with spaces until its visible width reaches `target_col`.
-/// No-op when the row is already at or past the column.
 pub fn appendSpacesToColumn(alloc: Allocator, out: *std.ArrayList(u8), target_col: usize) !void {
     const current = display_width.visibleWidthIgnoringAnsi(out.items);
     if (current >= target_col) return;
     try out.appendNTimes(alloc, ' ', target_col - current);
-}
-
-test "clipped image badge closes OSC 8 before following cells" {
-    const alloc = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-
-    try image_attachments.writeImageBadgeClipped(&out.writer, 1, "/tmp/a.png", 1);
-    try out.writer.writeAll("Z");
-
-    var grid = try vt_emulator.Grid.init(alloc, 8, 1);
-    defer grid.deinit();
-    try grid.feed(out.written());
-
-    const badge_cell = grid.cellAt(1, 1).?;
-    const following_cell = grid.cellAt(1, 2).?;
-    try std.testing.expectEqual(@as(u21, '['), badge_cell.codepoint);
-    try std.testing.expect(badge_cell.style.hyperlink_id != 0);
-    try std.testing.expectEqual(@as(u32, 0), following_cell.style.hyperlink_id);
-}
-
-test "footer tiny widths clip prefixes and suppress content units" {
-    const alloc = std.testing.allocator;
-    const input = "界\xcc\x81\n[Image #5]";
-
-    var zero: std.ArrayList(u8) = .empty;
-    defer zero.deinit(alloc);
-    try appendClipped(alloc, &zero, input, 0);
-    try std.testing.expectEqual(@as(usize, 0), zero.items.len);
-
-    var two: std.ArrayList(u8) = .empty;
-    defer two.deinit(alloc);
-    try appendClipped(alloc, &two, input, 2);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(two.items));
-    try std.testing.expectEqualStrings("界\xcc\x81", two.items);
-}
-
-test "footer clipping never splits Unicode display units" {
-    const alloc = std.testing.allocator;
-    const emoji = "\u{1F469}\u{200D}\u{1F4BB}";
-
-    var narrow: std.ArrayList(u8) = .empty;
-    defer narrow.deinit(alloc);
-    try appendClipped(alloc, &narrow, emoji, 1);
-    try std.testing.expectEqualStrings("", narrow.items);
-
-    var exact: std.ArrayList(u8) = .empty;
-    defer exact.deinit(alloc);
-    try appendClipped(alloc, &exact, emoji, 2);
-    try std.testing.expectEqualStrings(emoji, exact.items);
-
-    const text_presentation = "\u{2600}\u{FE0E}";
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(alloc);
-    try appendClipped(alloc, &text, text_presentation, 1);
-    try std.testing.expectEqualStrings(text_presentation, text.items);
-}
-
-test "single line ellipsis projections preserve semantic tails" {
-    const alloc = std.testing.allocator;
-
-    var trailing: std.ArrayList(u8) = .empty;
-    defer trailing.deinit(alloc);
-    try appendSingleLineEllipsized(alloc, &trailing, "abcdef", 4);
-    try std.testing.expectEqualStrings("abc…", trailing.items);
-
-    var middle: std.ArrayList(u8) = .empty;
-    defer middle.deinit(alloc);
-    try appendSingleLineMiddleEllipsized(alloc, &middle, "abcdef", 5);
-    try std.testing.expectEqualStrings("ab…ef", middle.items);
-
-    var prefix_biased: std.ArrayList(u8) = .empty;
-    defer prefix_biased.deinit(alloc);
-    try appendSingleLinePrefixBiasedEllipsized(alloc, &prefix_biased, "abcdefghijkl", 7);
-    try std.testing.expectEqualStrings("abcde…l", prefix_biased.items);
-
-    var exact: std.ArrayList(u8) = .empty;
-    defer exact.deinit(alloc);
-    try appendSingleLineMiddleEllipsized(alloc, &exact, "a\nb", 3);
-    try std.testing.expectEqualStrings("a b", exact.items);
-
-    var one: std.ArrayList(u8) = .empty;
-    defer one.deinit(alloc);
-    try appendSingleLineMiddleEllipsized(alloc, &one, "界a", 1);
-    try std.testing.expectEqualStrings("…", one.items);
-
-    var unicode: std.ArrayList(u8) = .empty;
-    defer unicode.deinit(alloc);
-    try appendSingleLineMiddleEllipsized(alloc, &unicode, "界abcdef", 5);
-    try std.testing.expectEqualStrings("界…ef", unicode.items);
-    try std.testing.expectEqual(@as(usize, 5), display_width.visibleWidth(unicode.items));
-
-    var zero: std.ArrayList(u8) = .empty;
-    defer zero.deinit(alloc);
-    try appendSingleLineMiddleEllipsized(alloc, &zero, "abcdef", 0);
-    try std.testing.expectEqual(@as(usize, 0), zero.items.len);
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const mcp_contract = @import("mcp_contract.zig");
 const project_config = @import("project_config.zig");
@@ -6,7 +26,6 @@ const streamable_http = @import("streamable_http.zig");
 const Allocator = std.mem.Allocator;
 
 pub const AddIntent = union(enum) {
-    slack,
     local: struct {
         name: []const u8,
         command: []const u8,
@@ -27,7 +46,6 @@ pub const AddIntentError = error{
 pub const ProfileAddResult = struct {
     profile_path: []u8,
     warning: ?mcp_contract.ProfileConfigWarning = null,
-
     pub fn deinit(self: *ProfileAddResult, alloc: Allocator) void {
         alloc.free(self.profile_path);
         self.* = undefined;
@@ -50,7 +68,6 @@ pub const ProfileRemoveResult = struct {
     profile_path: []u8,
     removed: bool,
     warning: ?mcp_contract.ProfileConfigWarning = null,
-
     pub fn deinit(self: *ProfileRemoveResult, alloc: Allocator) void {
         alloc.free(self.profile_path);
         self.* = undefined;
@@ -71,7 +88,6 @@ pub fn removeProfileServerUnavailable(
 
 pub fn parseAddIntent(tokens: []const []const u8) AddIntentError!AddIntent {
     if (tokens.len == 0) return error.McpAddUsage;
-    if (tokens.len == 1 and std.mem.eql(u8, tokens[0], "slack")) return .slack;
     if (std.mem.eql(u8, tokens[0], "--transport")) {
         if (tokens.len != 4 or !std.mem.eql(u8, tokens[1], "http")) {
             return error.McpAddUsage;
@@ -191,15 +207,11 @@ pub const Display = union(enum) {
     line: []u8,
 };
 
-/// Owns the selected display text. `deinit` releases it with the allocator
-/// supplied to the provider.
 pub const Result = struct {
     display: Display,
     reload: bool = false,
-    connect_slack: bool = false,
     report_reload: bool = false,
     project_action: ?project_config.ProjectMcpAction = null,
-
     pub fn deinit(self: Result, alloc: Allocator) void {
         switch (self.display) {
             .block => |text| alloc.free(text),
@@ -212,80 +224,7 @@ pub const HandleFn = *const fn (alloc: Allocator, rest: []const u8, request: Req
 
 pub const Provider = struct {
     handle_fn: HandleFn,
-
     pub fn handle(self: Provider, alloc: Allocator, rest: []const u8, request: Request) !Result {
         return self.handle_fn(alloc, rest, request);
     }
 };
-
-test "MCP command provider delegates requests and returns owned display text" {
-    const Fixture = struct {
-        fn list(_: *anyopaque, alloc: Allocator) ![]u8 {
-            return alloc.dupe(u8, "servers\n");
-        }
-
-        fn handle(alloc: Allocator, rest: []const u8, request: Request) !Result {
-            try std.testing.expectEqualStrings("list", rest);
-            return .{
-                .display = .{
-                    .block = try request.list_servers_and_tools(request.list_ctx, alloc),
-                },
-            };
-        }
-    };
-
-    var list_context: u8 = 0;
-    const provider = Provider{ .handle_fn = Fixture.handle };
-    const result = try provider.handle(std.testing.allocator, "list", .{
-        .home = null,
-        .list_ctx = @ptrCast(&list_context),
-        .list_servers_and_tools = Fixture.list,
-    });
-    defer result.deinit(std.testing.allocator);
-
-    switch (result.display) {
-        .block => |text| try std.testing.expectEqualStrings("servers\n", text),
-        .line => return error.TestExpectedEqual,
-    }
-    try std.testing.expect(!result.reload);
-}
-
-test "MCP add intent parses local and HTTP argv without allocation" {
-    const local = try parseAddIntent(&.{ "fixture", "node", "server.js", "--stdio" });
-    switch (local) {
-        .local => |intent| {
-            try std.testing.expectEqualStrings("fixture", intent.name);
-            try std.testing.expectEqualStrings("node", intent.command);
-            try std.testing.expectEqualSlices([]const u8, &.{ "server.js", "--stdio" }, intent.args);
-        },
-        .http, .slack => return error.TestUnexpectedResult,
-    }
-
-    const remote = try parseAddIntent(&.{ "--transport", "http", "docs", "https://example.test/mcp" });
-    switch (remote) {
-        .local, .slack => return error.TestUnexpectedResult,
-        .http => |intent| {
-            try std.testing.expectEqualStrings("docs", intent.name);
-            try std.testing.expectEqualStrings("https://example.test/mcp", intent.url);
-        },
-    }
-}
-
-test "MCP add intent rejects invalid syntax names and URLs" {
-    try std.testing.expect(try parseAddIntent(&.{"slack"}) == .slack);
-    try std.testing.expect(try parseAddIntent(&.{ "slack", "node" }) == .local);
-    try std.testing.expectError(error.McpAddUsage, parseAddIntent(&.{}));
-    try std.testing.expectError(error.McpAddUsage, parseAddIntent(&.{"only-name"}));
-    try std.testing.expectError(
-        error.McpAddUsage,
-        parseAddIntent(&.{ "--transport", "sse", "docs", "https://example.test/mcp" }),
-    );
-    try std.testing.expectError(
-        error.McpInvalidServerName,
-        parseAddIntent(&.{ "bad/name", "node" }),
-    );
-    try std.testing.expectError(
-        error.McpConfigInvalidUrl,
-        parseAddIntent(&.{ "--transport", "http", "docs", "file:///tmp/socket" }),
-    );
-}

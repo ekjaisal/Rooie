@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../../shared/types.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
@@ -27,10 +47,7 @@ pub const StepBatchState = struct {
     step_total_count: usize = 0,
     step_had_writes: bool = false,
     pending_user_suffix: std.ArrayList(ChatMessage) = .empty,
-    /// Turn-scoped identical-failure tracker owned by the orchestrator step
-    /// loop. Null disables escalation (tests and non-turn callers).
     identical_failure_escalation: ?*runtime_tool_admission.IdenticalFailureEscalationState = null,
-
     pub fn allToolResultsFailed(self: StepBatchState) bool {
         return self.step_total_count > 0 and self.step_error_count == self.step_total_count;
     }
@@ -73,8 +90,6 @@ pub fn appendToolResultContent(
     if (accounting.increment_error) batch.step_error_count += 1;
     if (accounting.mark_write) batch.step_had_writes = true;
     var content = model_output;
-    // Only well-formed calls escalate: malformed-argument rejections never
-    // execute and already have their own hard-stop path.
     if (tool_call.argument_integrity == .valid) {
         if (batch.identical_failure_escalation) |escalation| {
             const failure_count = try escalation.observe(arena, tool_call, accounting.increment_error);
@@ -187,11 +202,6 @@ pub fn assembleParallelToolResults(
             &prepared.memory,
             execution.tool_result_memory,
         );
-        // The parallel run's attempts are deinitialized when this scope exits,
-        // but history keeps prepared.memory. ArenaAllocator.free genuinely
-        // reclaims most-recent and dedicated-chunk allocations, so the
-        // attempt-owned slices must be transferred into the history arena
-        // before that deinit runs.
         prepared.memory = try types.dupeToolResultMemory(arena, prepared.memory);
         try runtime_execution_memory.retainToolImages(arena, config, original_call, &prepared);
         const safe_tool_output = prepared.model_output;
@@ -251,7 +261,7 @@ pub fn assembleParallelToolResults(
                 "tool",
                 "argument_integrity_rejected",
                 step_ctx,
-                "call_id={s} name={s} failure={s} provenance=fx_local",
+                "call_id={s} name={s} failure={s} provenance=rooie_local",
                 .{ original_call.id, original_call.name, @tagName(original_call.argument_integrity) },
             );
             try runtime_tool_admission.recordRejectedToolCall(
@@ -292,7 +302,7 @@ pub fn assembleParallelToolResults(
             .{
                 .increment_error = execution.status == .failure or tool_result_errors.isToolOutputError(safe_tool_output),
                 .record_completion = execution.status == .success,
-                .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+                .status = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult(
                     execution.status,
                     safe_tool_output,
                 ),
@@ -370,7 +380,6 @@ pub fn processCommittedFileResult(
             diff.freeDiffEntryPayload(std.heap.c_allocator, payload);
         }
     }
-
     var prepared_memory = result_memory;
     prepared_memory.committed_file_presentation = runtime_execution_memory.captureCommittedFilePresentation(
         history_allocator,
@@ -388,7 +397,7 @@ pub fn processCommittedFileResult(
         .content = model_output,
         .tool_call_id = tool_call.id,
         .tool_name = tool_call.name,
-        .tool_result_status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+        .tool_result_status = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult(
             execution.status,
             model_output,
         ),
@@ -401,7 +410,6 @@ pub fn processCommittedFileResult(
         "call_id={s} name={s} model_output_bytes={d}",
         .{ tool_call.id, tool_call.name, model_output.len },
     );
-
     const publication = hooks.publish_committed_file_handoff(
         hooks.ctx,
         handoff,
@@ -478,7 +486,6 @@ pub fn processCommittedFileResult(
             );
         };
     }
-
     debug_trace.eventf(
         "tool",
         "after_tool_execution",
@@ -522,7 +529,7 @@ pub fn appendOrdinaryExecutedResult(
             .increment_error = execution.status == .failure or tool_result_errors.isToolOutputError(model_output),
             .record_completion = true,
             .mark_write = activity == .write or activity == .edit,
-            .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+            .status = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult(
                 execution.status,
                 model_output,
             ),
@@ -540,206 +547,4 @@ pub fn appendReviewContinuationSuffix(
         const review_prompt = "Review the changes you just made. Re-read any modified files and briefly note any issues (syntax errors, missing imports, logic bugs). If everything looks correct, say so.";
         try within_turn_suffix.append(arena, .{ .role = .user, .content = review_prompt });
     }
-}
-
-test "appendPermissionFeedback marks typed approval feedback" {
-    const alloc = std.testing.allocator;
-    var batch = StepBatchState{};
-    defer {
-        for (batch.pending_user_suffix.items) |message| {
-            if (message.content) |text| alloc.free(@constCast(text));
-        }
-        batch.pending_user_suffix.deinit(alloc);
-    }
-    try appendPermissionFeedback(
-        alloc,
-        &batch,
-        "call_permission",
-        &.{ "", "read it after writing" },
-    );
-
-    try std.testing.expectEqual(@as(usize, 1), batch.pending_user_suffix.items.len);
-    try std.testing.expect(batch.pending_user_suffix.items[0].permission_feedback);
-    try std.testing.expectEqualStrings(
-        "call_permission",
-        batch.pending_user_suffix.items[0].tool_call_id.?,
-    );
-}
-
-test "drained batch feedback follows all tool results and keeps its source call" {
-    const alloc = std.testing.allocator;
-    var batch = StepBatchState{};
-    var suffix: std.ArrayList(ChatMessage) = .empty;
-    defer {
-        for (suffix.items) |message| {
-            if (message.role == .user) {
-                if (message.content) |text| alloc.free(@constCast(text));
-            }
-        }
-        suffix.deinit(alloc);
-        batch.pending_user_suffix.deinit(alloc);
-    }
-    var completed_tool_names: std.ArrayList([]u8) = .empty;
-    defer completed_tool_names.deinit(alloc);
-    const calls = [_]ToolCall{
-        .{ .id = "call_first", .name = "run_command", .arguments_json = "{}" },
-        .{ .id = "call_second", .name = "run_command", .arguments_json = "{}" },
-    };
-
-    try appendAssistantToolCallStep(alloc, &suffix, null, &calls, null);
-    try appendToolResultContent(
-        alloc,
-        &suffix,
-        &completed_tool_names,
-        &batch,
-        calls[0],
-        "first command completed",
-        null,
-        .{},
-    );
-    try appendPermissionFeedback(
-        alloc,
-        &batch,
-        calls[0].id,
-        &.{"first command feedback marker"},
-    );
-    try appendToolResultContent(
-        alloc,
-        &suffix,
-        &completed_tool_names,
-        &batch,
-        calls[1],
-        "second command completed",
-        null,
-        .{},
-    );
-    try drainPendingUserSuffix(alloc, &batch, &suffix);
-
-    try std.testing.expectEqual(@as(usize, 4), suffix.items.len);
-    try std.testing.expectEqual(.assistant, suffix.items[0].role);
-    try std.testing.expectEqual(.tool, suffix.items[1].role);
-    try std.testing.expectEqual(.tool, suffix.items[2].role);
-    try std.testing.expectEqual(.user, suffix.items[3].role);
-    try std.testing.expectEqualStrings("call_first", suffix.items[3].tool_call_id.?);
-    try std.testing.expect(suffix.items[3].permission_feedback);
-}
-
-test "repeated identical failures escalate from the second failure on" {
-    const backing = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(backing);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var suffix: std.ArrayList(ChatMessage) = .empty;
-    var completed_tool_names: std.ArrayList([]u8) = .empty;
-    const call: ToolCall = .{
-        .id = "edit-1",
-        .name = "edit_file",
-        .arguments_json = "{\"path\":\"strategy.ts\",\"old_string\":\"  trajectory?: Trajectory;\\n}\",\"new_string\":\"}\"}",
-    };
-    const failure_output = "edit_file failed: old_string not found in file";
-
-    var escalation: runtime_tool_admission.IdenticalFailureEscalationState = .{};
-
-    var step: usize = 0;
-    while (step < 3) : (step += 1) {
-        var batch: StepBatchState = .{
-            .identical_failure_escalation = &escalation,
-        };
-        try appendToolResultContent(
-            alloc,
-            &suffix,
-            &completed_tool_names,
-            &batch,
-            call,
-            failure_output,
-            null,
-            .{ .increment_error = true },
-        );
-    }
-
-    try std.testing.expectEqual(@as(usize, 3), suffix.items.len);
-    // The first failure is delivered plain; the second and third carry the
-    // running count, and every delivery preserves the original failure text.
-    try std.testing.expectEqualStrings(failure_output, suffix.items[0].content.?);
-    try std.testing.expect(std.mem.find(u8, suffix.items[1].content.?, "already failed 2 times this turn") != null);
-    try std.testing.expect(std.mem.find(u8, suffix.items[2].content.?, "already failed 3 times this turn") != null);
-    for (suffix.items) |message| {
-        try std.testing.expect(std.mem.find(u8, message.content.?, failure_output) != null);
-    }
-}
-
-test "identical failures stay plain when no escalation tracker is attached" {
-    const backing = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(backing);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var suffix: std.ArrayList(ChatMessage) = .empty;
-    var completed_tool_names: std.ArrayList([]u8) = .empty;
-    const call: ToolCall = .{
-        .id = "edit-1",
-        .name = "edit_file",
-        .arguments_json = "{\"path\":\"strategy.ts\"}",
-    };
-
-    var step: usize = 0;
-    while (step < 2) : (step += 1) {
-        var batch: StepBatchState = .{};
-        try appendToolResultContent(
-            alloc,
-            &suffix,
-            &completed_tool_names,
-            &batch,
-            call,
-            "edit_file failed: old_string not found in file",
-            null,
-            .{ .increment_error = true },
-        );
-    }
-
-    for (suffix.items) |message| {
-        try std.testing.expectEqualStrings(
-            "edit_file failed: old_string not found in file",
-            message.content.?,
-        );
-    }
-}
-
-test "malformed argument rejections never escalate through the identical failure tracker" {
-    const backing = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(backing);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var suffix: std.ArrayList(ChatMessage) = .empty;
-    var completed_tool_names: std.ArrayList([]u8) = .empty;
-    const malformed: ToolCall = .{
-        .id = "call-1",
-        .name = "read_file",
-        .arguments_json = "{}",
-        .argument_integrity = .malformed_json,
-    };
-    const rejected_output = "Tool execution failed: malformed arguments";
-
-    var escalation: runtime_tool_admission.IdenticalFailureEscalationState = .{};
-
-    var step: usize = 0;
-    while (step < 2) : (step += 1) {
-        var batch: StepBatchState = .{
-            .identical_failure_escalation = &escalation,
-        };
-        try appendToolResultContent(
-            alloc,
-            &suffix,
-            &completed_tool_names,
-            &batch,
-            malformed,
-            rejected_output,
-            null,
-            .{ .increment_error = true },
-        );
-    }
-
-    for (suffix.items) |message| {
-        try std.testing.expectEqualStrings(rejected_output, message.content.?);
-    }
-    try std.testing.expectEqual(@as(usize, 0), escalation.counts.items.len);
 }

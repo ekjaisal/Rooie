@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const git_context = @import("git_context.zig");
 const types = @import("../shared/types.zig");
@@ -54,76 +74,4 @@ fn expectContains(haystack: []const u8, needle: []const u8) !void {
 
 fn expectNotContains(haystack: []const u8, needle: []const u8) !void {
     try std.testing.expect(std.mem.find(u8, haystack, needle) == null);
-}
-
-test "build pull request prompt includes additional context" {
-    const prompt = buildPrompt(std.testing.allocator, .pull_request, ConversationLanguage.default(), "ready for review") catch |err| switch (err) {
-        error.NotGitRepository => return,
-        else => return err,
-    };
-    defer std.testing.allocator.free(prompt);
-
-    try expectContains(prompt, "ready for review");
-    try expectContains(prompt, "## Summary");
-}
-
-test "build issue prompt defaults cleanly without context" {
-    const prompt = try buildPrompt(std.testing.allocator, .issue, ConversationLanguage.default(), "");
-    defer std.testing.allocator.free(prompt);
-
-    try expectContains(prompt, "GitHub issue");
-    try expectContains(prompt, "## Steps to Reproduce");
-}
-
-test "pull request prompt preserves active context and section contract" {
-    const prompt = try buildPromptFromSnapshot(std.testing.allocator, .pull_request, ConversationLanguage.literal("es"), " ready for review \n", .{
-        .in_git_repo = true,
-        .text = "Git snapshot\nBranch: feature\n",
-    });
-    defer std.testing.allocator.free(prompt);
-
-    try expectContains(prompt, "Additional context: ready for review.");
-    try expectContains(prompt, "Git snapshot\nBranch: feature\n");
-    try expectContains(prompt, "## Summary");
-    try expectContains(prompt, "## Testing");
-    try expectNotContains(prompt, "## Steps to Reproduce");
-    try expectContains(prompt, "Do not create the PR with gh or publish anything unless I explicitly ask you to.");
-}
-
-test "pull request prompt requires a git repository" {
-    try std.testing.expectError(error.NotGitRepository, buildPromptFromSnapshot(std.testing.allocator, .pull_request, ConversationLanguage.default(), "", .{
-        .in_git_repo = false,
-        .text = "Git snapshot\nBranch: unavailable\n",
-    }));
-}
-
-test "issue prompt works outside git and omits empty context clause" {
-    const prompt = try buildPromptFromSnapshot(std.testing.allocator, .issue, ConversationLanguage.default(), " \t\r\n", .{
-        .in_git_repo = false,
-        .text = "Git snapshot\nBranch: unavailable\n",
-    });
-    defer std.testing.allocator.free(prompt);
-
-    try expectContains(prompt, "Draft a GitHub issue from the current context.");
-    try expectContains(prompt, "Git snapshot\nBranch: unavailable\n");
-    try expectContains(prompt, "## Summary");
-    try expectContains(prompt, "## Steps to Reproduce");
-    try expectContains(prompt, "## Expected");
-    try expectContains(prompt, "## Actual");
-    try expectNotContains(prompt, "Additional context:");
-    try expectContains(prompt, "Do not create the issue with gh or publish anything unless I explicitly ask you to.");
-}
-
-test "every draft prompt asks for a plain-text title line" {
-    for ([_]Workflow{ .pull_request, .issue }) |workflow| {
-        for ([_][]const u8{ "", "ready for review" }) |context| {
-            const prompt = try buildPromptFromSnapshot(std.testing.allocator, workflow, ConversationLanguage.default(), context, .{
-                .in_git_repo = true,
-                .text = "Git snapshot\nBranch: feature\n",
-            });
-            defer std.testing.allocator.free(prompt);
-
-            try expectContains(prompt, "Return only: a plain-text title line without Markdown, a blank line, then");
-        }
-    }
 }

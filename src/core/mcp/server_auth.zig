@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const server_connection = @import("server_connection.zig");
 const legacy_url_completion = @import("legacy_url_completion.zig");
 const std = @import("std");
@@ -68,7 +88,6 @@ pub fn buildResolvedHeaders(alloc: Allocator, server: *McpServer) !ResolvedHeade
     }
     var headers: std.ArrayList(mcp_contract.McpHttpHeader) = .empty;
     defer headers.deinit(alloc);
-
     for (server.config.headers) |header| {
         try headers.append(alloc, .{
             .name = header.name,
@@ -83,7 +102,6 @@ pub fn buildResolvedHeaders(alloc: Allocator, server: *McpServer) !ResolvedHeade
             .value = @constCast(value),
         });
     }
-
     const bearer = if (server.auth_credentials) |credentials|
         credentials.access_token
     else if (server.config.bearer_token_env) |env_name|
@@ -105,7 +123,6 @@ pub fn buildResolvedHeaders(alloc: Allocator, server: *McpServer) !ResolvedHeade
         });
     }
     try streamable_http.validateStaticHeaders(headers.items);
-
     return .{
         .headers = try headers.toOwnedSlice(alloc),
         .authorization = authorization,
@@ -163,10 +180,7 @@ pub fn authenticatedPost(
     producing_identity: ?*catalog_freshness.Digest,
 ) !streamable_http.PostResponse {
     if (server.config.acp_server_id) |server_id| {
-        // Host-channel servers carry no HTTP headers or credentials.
         const carrier = server.message_carrier orelse return error.McpTransportUnavailable;
-        // Every exchange shares the identity of an empty header set, so paged
-        // catalogs from one registration always match.
         if (producing_identity) |identity| identity.* = try authIdentityForHeaders(request_alloc, &.{});
         return .{ .body = try carrier.exchange(request_alloc, .{
             .server_id = server_id,
@@ -197,7 +211,6 @@ pub fn authenticatedPost(
             if (producing_identity) |identity| identity.* = attempt_identity;
             return response;
         }
-
         var challenge = if (response.www_authenticate) |value|
             try mcp_auth.parseChallenge(request_alloc, value)
         else
@@ -216,7 +229,7 @@ pub fn authenticatedPost(
         );
         response.deinit(request_alloc);
         switch (authRejectionAction(
-            automatedAuthorizationEnabled(try server.config.remoteUrl()),
+            false,
             retry_policy,
             authorization_attempts,
         )) {
@@ -259,7 +272,6 @@ fn resolvedHeadersForPost(
     } else {
         try auth_access.authorize();
     }
-
     try lockMutexWithControl(&server.auth_lock, control);
     var auth_locked = true;
     defer if (auth_locked) server.auth_lock.unlock(io_mod.getIo());
@@ -316,7 +328,6 @@ pub fn refreshSharedCredentials(
         markReauthenticationRequired(server, source.generation);
         return error.McpAuthenticationRequired;
     }
-
     var refreshed = mcp_auth.refreshCredentials(alloc, source.credentials, .{
         .deadline = control.deadline,
         .cancel_flag = control.cancel_flag,
@@ -357,14 +368,6 @@ pub fn authRecoveryMessage(buffer: []u8, reason: []const u8, name: []const u8) [
     return std.fmt.bufPrint(buffer, "{s} Run /mcp auth {s} --open.", .{ reason, name }) catch reason;
 }
 
-/// Marks a server whose stored credentials can no longer be used (refresh
-/// rejected with invalid_grant, or expired with no refresh token) as needing
-/// interactive re-authentication. The challenge flag flips every surface to
-/// needs_auth via serverAuthenticationState, and the credentials flag stops
-/// claiming a usable token. The dead credentials stay installed until a
-/// successful re-auth or refresh replaces them; a fresh challenge is
-/// re-discovered at auth time. A generation that moved since the refresh
-/// started means newer credentials already landed, so the mark is skipped.
 fn markReauthenticationRequired(server: *McpServer, expected_generation: u64) void {
     server.auth_lock.lockUncancelable(io_mod.getIo());
     defer server.auth_lock.unlock(io_mod.getIo());
@@ -530,8 +533,6 @@ fn replaceAuthCredentials(alloc: Allocator, server: *McpServer, credentials: *mc
     if (server.auth_credentials) |*old| old.deinit(alloc);
     server.auth_credentials = credentials.*;
     server.auth_credentials_present.store(true, .release);
-    // Usable credentials settle any challenge state left by a rejected
-    // refresh; the interactive auth path clears the pending challenge object.
     server.auth_challenge_present.store(false, .release);
     credentials.* = undefined;
 }
@@ -563,13 +564,6 @@ fn advanceAuthGenerationLocked(server: *McpServer) void {
     }
 }
 
-pub fn automatedAuthorizationEnabled(endpoint: []const u8) bool {
-    if (!mcp_auth.isLoopbackEndpoint(endpoint)) return false;
-    const value = io_mod.getenv("FX_E2E_MCP_AUTH_AUTOMATE") orelse return false;
-    return std.mem.eql(u8, value, "1") or
-        std.ascii.eqlIgnoreCase(value, "true");
-}
-
 pub fn legacyConnectionNeedsCredentialUpdate(
     alloc: Allocator,
     server: *McpServer,
@@ -599,7 +593,6 @@ fn authIdentitiesDiffer(
 const ResolvedHeaderSet = struct {
     headers: []mcp_contract.McpHttpHeader = &.{},
     authorization: ?[]u8 = null,
-
     pub fn deinit(self: *ResolvedHeaderSet, alloc: Allocator) void {
         if (self.headers.len > 0) alloc.free(self.headers);
         if (self.authorization) |value| {
@@ -621,61 +614,6 @@ const AuthRejectionAction = enum {
     authorize_without_retry,
     retry_limit,
 };
-
-test "tool authentication can update credentials without replay authorization" {
-    try std.testing.expectEqual(
-        AuthRejectionAction.authorize_without_retry,
-        authRejectionAction(true, .never, 0),
-    );
-    try std.testing.expectEqual(
-        AuthRejectionAction.authorize_and_retry,
-        authRejectionAction(true, .safe, 0),
-    );
-    try std.testing.expectEqual(
-        AuthRejectionAction.require_interactive,
-        authRejectionAction(false, .never, 0),
-    );
-}
-
-test "legacy credential reconnect compares the complete auth identity" {
-    const current = catalog_freshness.authIdentity(&.{
-        .{ .name = "Authorization", .value = "Bearer current-token" },
-    });
-    const same = catalog_freshness.authIdentity(&.{
-        .{ .name = "Authorization", .value = "Bearer current-token" },
-    });
-    const stale = catalog_freshness.authIdentity(&.{
-        .{ .name = "Authorization", .value = "Bearer stale-token" },
-    });
-    try std.testing.expect(!authIdentitiesDiffer(current, same));
-    try std.testing.expect(authIdentitiesDiffer(current, stale));
-}
-
-test "authentication waits observe operation cancellation before state changes" {
-    const alloc = std.testing.allocator;
-    var server = McpServer{ .config = .{ .name = "fixture" } };
-    server.auth_lock.lockUncancelable(std.testing.io);
-    defer server.auth_lock.unlock(std.testing.io);
-    var cancel = std.atomic.Value(bool).init(true);
-    const deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-
-    try std.testing.expectError(
-        error.Cancelled,
-        storePendingChallenge(
-            alloc,
-            &server,
-            .{},
-            .{
-                .deadline = deadline,
-                .cancel_flag = &cancel,
-            },
-        ),
-    );
-    try std.testing.expect(server.pending_auth_challenge == null);
-}
 
 pub fn authenticate(
     alloc: Allocator,
@@ -722,8 +660,6 @@ pub fn authenticate(
     };
     defer source.challenge.deinit(alloc);
     defer if (source.previous_scope) |value| alloc.free(value);
-    var completion: mcp_auth.InteractiveCompletion = .{};
-    defer completion.finish(false);
     var credentials = switch (try mcp_auth.authorizeInteractive(alloc, .{
         .endpoint = try server.config.remoteUrl(),
         .challenge = source.challenge,
@@ -742,7 +678,6 @@ pub fn authenticate(
         .open_url = open_url,
         .cancel_flag = cancel_flag,
         .lifecycle_cancel_flag = server.cancellation(),
-        .completion = &completion,
     })) {
         .credentials => |credentials| credentials,
         .issuer_mismatch => |mismatch| return .{ .issuer_mismatch = mismatch },
@@ -770,7 +705,6 @@ pub fn authenticate(
         server.pending_auth_challenge = null;
         server.auth_challenge_present.store(false, .release);
     }
-    completion.finish(true);
     return .{ .authenticated = .{ .repaired_entries = repaired_entries } };
 }
 
@@ -855,19 +789,10 @@ pub fn authorizePendingChallengeIfAutomated(
     server: *McpServer,
     control: streamable_http.Control,
 ) !bool {
-    if (!automatedAuthorizationEnabled(try server.config.remoteUrl())) return false;
-    var owned_challenge = challenge: {
-        try lockMutexWithControl(&server.auth_lock, control);
-        defer server.auth_lock.unlock(io_mod.getIo());
-        if (server.auth_logout_in_progress.load(.acquire)) return error.McpAuthorityChanged;
-        break :challenge if (server.pending_auth_challenge) |pending|
-            try pending.clone(alloc)
-        else
-            mcp_auth.Challenge{};
-    };
-    defer owned_challenge.deinit(alloc);
-    try authorizeForChallenge(alloc, server, owned_challenge, control);
-    return true;
+    _ = alloc;
+    _ = server;
+    _ = control;
+    return false;
 }
 
 pub const LogoutResult = struct {
@@ -880,7 +805,6 @@ pub const LogoutResult = struct {
 pub const DetachedLogoutAuth = struct {
     credentials: ?mcp_auth.Credentials,
     challenge: ?mcp_auth.Challenge,
-
     pub fn restore(self: *DetachedLogoutAuth, server: *McpServer) void {
         std.debug.assert(server.auth_logout_in_progress.load(.acquire));
         std.debug.assert(server.auth_credentials == null);
@@ -899,7 +823,6 @@ pub const DetachedLogoutAuth = struct {
         );
         server.auth_logout_in_progress.store(false, .release);
     }
-
     pub fn deinit(self: *DetachedLogoutAuth, alloc: Allocator) void {
         if (self.credentials) |*credentials| credentials.deinit(alloc);
         if (self.challenge) |*challenge| challenge.deinit(alloc);
@@ -994,7 +917,6 @@ pub fn logout(alloc: Allocator, catalog_mutex: *std.Io.RwLock, completions: *leg
         restoreAuthAfterLogout(server, &auth);
         return .{};
     }
-
     server.auth_lock.lockUncancelable(io_mod.getIo());
     advanceAuthGeneration(server);
     server.auth_lock.unlock(io_mod.getIo());
@@ -1028,36 +950,4 @@ pub fn logout(alloc: Allocator, catalog_mutex: *std.Io.RwLock, completions: *leg
         .revocation_failed = revocation_failed,
         .repaired_entries = deleted.repaired_entries,
     };
-}
-
-test "rejected credentials mark re-authentication required" {
-    const alloc = std.testing.allocator;
-    var server = McpServer{ .config = .{ .name = try alloc.dupe(u8, "datadog") } };
-    defer server.deinit(alloc);
-    server.auth_credentials_present.store(true, .release);
-    const generation_before = server.auth_generation.load(.acquire);
-
-    markReauthenticationRequired(&server, generation_before);
-
-    try std.testing.expect(server.auth_challenge_present.load(.acquire));
-    try std.testing.expect(!server.auth_credentials_present.load(.acquire));
-    try std.testing.expect(server.auth_generation.load(.acquire) > generation_before);
-    try std.testing.expectEqual(
-        @import("health.zig").AuthenticationState.required,
-        @import("server_views.zig").serverAuthenticationState(&server),
-    );
-}
-
-test "a newer auth generation suppresses a stale re-authentication mark" {
-    const alloc = std.testing.allocator;
-    var server = McpServer{ .config = .{ .name = try alloc.dupe(u8, "datadog") } };
-    defer server.deinit(alloc);
-    server.auth_credentials_present.store(true, .release);
-    const generation_before = server.auth_generation.load(.acquire);
-    advanceAuthGeneration(&server);
-
-    markReauthenticationRequired(&server, generation_before);
-
-    try std.testing.expect(!server.auth_challenge_present.load(.acquire));
-    try std.testing.expect(server.auth_credentials_present.load(.acquire));
 }

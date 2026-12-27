@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const question_prompt = @import("../agent/question_prompt.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
@@ -12,7 +32,6 @@ const input_interrupt_runtime = @import("input_interrupt_runtime.zig");
 pub fn QuestionRuntime(comptime App: type) type {
     return struct {
         const interrupt = input_interrupt_runtime.InterruptRuntime(App);
-
         pub fn handleQuestionAction(app: *App, action: question_prompt.Action) !bool {
             return switch (try handleQuestionActionWithLimit(app, action, null)) {
                 .consumed => true,
@@ -20,7 +39,6 @@ pub fn QuestionRuntime(comptime App: type) type {
                 .limit_exceeded => unreachable,
             };
         }
-
         pub fn handleQuestionActionBounded(
             app: *App,
             action: question_prompt.Action,
@@ -28,7 +46,6 @@ pub fn QuestionRuntime(comptime App: type) type {
         ) !edit_contract.ByteResult {
             return handleQuestionActionWithLimit(app, action, max_len);
         }
-
         fn handleQuestionActionWithLimit(
             app: *App,
             action: question_prompt.Action,
@@ -55,7 +72,6 @@ pub fn QuestionRuntime(comptime App: type) type {
                 .limit_exceeded => return .limit_exceeded,
             }
         }
-
         pub fn cancelQuestionPrompt(app: *App) !void {
             const route_recovery = isRouteRecoveryPrompt(app);
             const mcp_elicitation = isMcpElicitationPrompt(app);
@@ -79,7 +95,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             app.stopStream();
             app.shell.render_requests.request(.modal);
         }
-
         pub fn submitQuestionBatch(app: *App) !void {
             var labels: std.ArrayList([]const u8) = .empty;
             defer labels.deinit(app.alloc);
@@ -87,7 +102,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             for (app.question_prompt.entries.items) |entry| {
                 labels.appendAssumeCapacity(entry.answer.?);
             }
-
             if (!isRouteRecoveryPrompt(app) and !isMcpElicitationPrompt(app)) {
                 try finalizeQuestionTranscript(app, false);
             }
@@ -96,11 +110,9 @@ pub fn QuestionRuntime(comptime App: type) type {
             app.input_runtime.input_limit_rejection = input_limit_rejection.clear();
             app.shell.render_requests.request(.modal);
         }
-
         pub fn rerenderQuestionBlock(app: *App) !void {
             app.shell.render_requests.request(.modal);
         }
-
         fn isRouteRecoveryPrompt(app: *App) bool {
             const Worker = @TypeOf(app.worker);
             if (comptime @hasDecl(Worker, "pendingQuestionBatchSource")) {
@@ -108,7 +120,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             }
             return false;
         }
-
         fn isMcpElicitationPrompt(app: *App) bool {
             const Worker = @TypeOf(app.worker);
             if (comptime @hasDecl(Worker, "pendingQuestionBatchSource")) {
@@ -116,7 +127,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             }
             return false;
         }
-
         fn finalizeQuestionTranscript(app: *App, cancelled: bool) !void {
             const text = try question_ui.composeQuestionResolutions(
                 app.alloc,
@@ -127,7 +137,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             defer app.alloc.free(text);
             try appendQuestionResolution(app, text, cancelled);
         }
-
         fn appendQuestionResolution(app: *App, body: []const u8, cancelled: bool) !void {
             _ = if (cancelled)
                 try app.appendReplaceableTranscriptLineClassified(body, .question_resolution)
@@ -135,7 +144,6 @@ pub fn QuestionRuntime(comptime App: type) type {
                 try app.appendReplaceableTranscriptLine(body);
             app.shell.render_requests.request(.modal);
         }
-
         pub fn routeQuestionEscapeAction(
             app: *App,
             action: input_action.Action,
@@ -149,8 +157,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             if (app.question_prompt.isFreeformSelected()) {
                 switch (action) {
                     .cursor_up => {
-                        // At the top of the freeform draft, Up leaves the
-                        // slot and resumes option navigation.
                         if (!moveFreeformCursorVertical(app, .up)) {
                             app.question_prompt.moveChoice(-1);
                         }
@@ -177,7 +183,6 @@ pub fn QuestionRuntime(comptime App: type) type {
                     else => {},
                 }
             }
-
             switch (action) {
                 .history_up, .cursor_up => {
                     app.question_prompt.moveChoice(-1);
@@ -194,12 +199,10 @@ pub fn QuestionRuntime(comptime App: type) type {
                     }
                 },
                 .cursor_right, .word_right => {
-                    // Enter advances; right arrow remains inert to avoid skipping answers.
                 },
                 else => {},
             }
         }
-
         fn moveFreeformCursorVertical(
             app: *App,
             direction: question_freeform_layout.Direction,
@@ -221,7 +224,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             );
             return movement.moved;
         }
-
         fn questionActionConsumesNoop(action: question_prompt.Action) bool {
             return switch (action) {
                 .backspace, .insert_ascii, .edit_freeform => true,

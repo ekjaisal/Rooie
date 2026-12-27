@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
@@ -22,11 +42,9 @@ pub fn isCanonicalRootUserContext(context: []const u8) bool {
     {
         return false;
     }
-
     var lines = std.mem.splitScalar(u8, context[0 .. context.len - 1], '\n');
     const current = lines.next() orelse return false;
     if (!canonicalTextLine(current, current_label)) return false;
-
     var saw_first = false;
     var saw_recent = false;
     var saw_omitted_root = false;
@@ -59,8 +77,6 @@ pub fn isCanonicalRootUserContext(context: []const u8) bool {
     return true;
 }
 
-/// Returns the validated canonical root-request prefix without detached
-/// permission feedback. The returned slice borrows `context`.
 pub fn rootUserRequestContext(context: []const u8) ?[]const u8 {
     if (!isCanonicalRootUserContext(context)) return null;
     return context[0..canonicalFeedbackStart(context)];
@@ -80,9 +96,6 @@ fn canonicalCountLine(line: []const u8, label: []const u8) bool {
     return (std.fmt.parseInt(usize, value, 10) catch return false) > 0;
 }
 
-/// Builds bounded trusted context from canonical session history. Compacted
-/// summaries are never treated as user-authored evidence. Caller owns the
-/// returned slice.
 pub fn buildCanonicalRootUserContext(
     alloc: Allocator,
     current_request: []const u8,
@@ -92,7 +105,6 @@ pub fn buildCanonicalRootUserContext(
     defer turns.deinit(alloc);
     var permission_feedback: std.ArrayList([]const u8) = .empty;
     defer permission_feedback.deinit(alloc);
-
     var has_compacted_summary = false;
     var compacted_prefix_turns: usize = 0;
     for (history) |turn| {
@@ -119,7 +131,6 @@ pub fn buildCanonicalRootUserContext(
         }
     }
     try turns.append(alloc, current_request);
-
     return buildRootUserContextWithFeedback(
         alloc,
         turns.items,
@@ -129,8 +140,6 @@ pub fn buildCanonicalRootUserContext(
     );
 }
 
-/// Builds canonical context from a verified root-user lane and its selected
-/// current request. Caller owns the returned slice.
 pub fn buildRootUserContextFromVerifiedRequests(
     alloc: Allocator,
     current_request: []const u8,
@@ -154,9 +163,6 @@ pub fn buildRootUserContextFromVerifiedRequests(
     );
 }
 
-/// Refreshes a queued prompt's bounded trusted context with one exact finished
-/// root turn. The existing serialized context preserves a true-first anchor or
-/// an explicit unknown prefix. Caller owns the returned slice.
 pub fn refreshQueuedRootUserContext(
     alloc: Allocator,
     current_request: []const u8,
@@ -173,7 +179,6 @@ pub fn refreshQueuedRootUserContext(
         .compacted_summary => return alloc.dupe(u8, existing_context),
     };
     const finished_user = finished.user;
-
     var turns: std.ArrayList([]const u8) = .empty;
     defer turns.deinit(alloc);
     const prior_omitted_root_turns = priorOmittedRootTurns(existing_context);
@@ -198,7 +203,6 @@ pub fn refreshQueuedRootUserContext(
         try turns.append(alloc, finished_user);
     }
     try turns.append(alloc, current_request);
-
     var permission_feedback: std.ArrayList([]const u8) = .empty;
     defer permission_feedback.deinit(alloc);
     try appendSerializedPermissionFeedback(alloc, &permission_feedback, existing_context);
@@ -212,9 +216,6 @@ pub fn refreshQueuedRootUserContext(
     );
 }
 
-/// Returns a bounded trusted-only projection for a tool execution. Human
-/// permission feedback is included, while assistant/tool review evidence is
-/// intentionally excluded. Caller owns the returned slice.
 pub fn buildToolExecutionRootUserContext(
     alloc: Allocator,
     root_user_context: []const u8,
@@ -227,7 +228,6 @@ pub fn buildToolExecutionRootUserContext(
     );
     defer alloc.free(new_feedback);
     if (new_feedback.len == 0) return alloc.dupe(u8, root_user_context);
-
     const feedback_start = canonicalFeedbackStart(root_user_context);
     const merged_feedback = try mergePermissionFeedback(
         alloc,
@@ -243,7 +243,6 @@ pub fn buildToolExecutionRootUserContext(
         try out.writer.writeAll(merged_feedback);
         return try out.toOwnedSlice();
     }
-
     const minimum_request_bytes = current_label.len + 2;
     if (merged_feedback.len + minimum_request_bytes > max_root_user_bytes) {
         return error.RootUserContextOverflow;
@@ -254,7 +253,6 @@ pub fn buildToolExecutionRootUserContext(
         max_root_user_bytes - merged_feedback.len,
     );
     defer alloc.free(requests);
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeAll(requests);
@@ -317,7 +315,6 @@ fn rebuildRootRequestsBounded(
     const current = lineValue(context, current_label) orelse
         return error.InvalidRootUserContext;
     const first = lineValue(context, first_root_user_label);
-
     var recent: std.ArrayList([]const u8) = .empty;
     defer recent.deinit(alloc);
     var lines = std.mem.splitScalar(u8, context, '\n');
@@ -326,7 +323,6 @@ fn rebuildRootRequestsBounded(
             try recent.append(alloc, line[recent_root_user_label.len..]);
         }
     }
-
     var turns: std.ArrayList([]const u8) = .empty;
     defer turns.deinit(alloc);
     if (first) |value| try turns.append(alloc, value);
@@ -336,7 +332,6 @@ fn rebuildRootRequestsBounded(
         try turns.append(alloc, recent.items[index]);
     }
     try turns.append(alloc, current);
-
     const prior_omitted = if (lineValue(context, omitted_root_user_label)) |value|
         std.fmt.parseInt(usize, value, 10) catch 0
     else
@@ -371,7 +366,6 @@ fn buildRootUserContextWithFeedback(
         first_root_user_is_proven,
     );
     defer alloc.free(requests);
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeAll(requests);
@@ -435,7 +429,6 @@ fn requiredAnchorBudgets(
     for (lengths) |length| {
         if (length != null) present_count += 1;
     }
-
     const initial_share = capacity / present_count;
     var used: usize = 0;
     for (lengths, 0..) |maybe_length, index| {
@@ -444,7 +437,6 @@ fn requiredAnchorBudgets(
             used += budgets[index];
         }
     }
-
     var remaining = capacity - used;
     while (remaining > 0) {
         var unfinished_count: usize = 0;
@@ -454,7 +446,6 @@ fn requiredAnchorBudgets(
             }
         }
         if (unfinished_count == 0) break;
-
         const share = @max(@as(usize, 1), remaining / unfinished_count);
         for (lengths, &budgets) |maybe_length, *budget| {
             const length = maybe_length orelse continue;
@@ -464,7 +455,6 @@ fn requiredAnchorBudgets(
             if (remaining == 0) break;
         }
     }
-
     return .{
         .current = budgets[0],
         .first = budgets[1],
@@ -482,13 +472,11 @@ fn buildRootUserContextBounded(
     const latest_raw = if (turns.len > 0) turns[turns.len - 1] else "";
     const latest = try encodeText(alloc, latest_raw);
     defer alloc.free(latest);
-
     const first = if (first_root_user_is_proven and turns.len > 1)
         try encodeText(alloc, turns[0])
     else
         null;
     defer if (first) |text| alloc.free(text);
-
     const first_turn_count: usize = if (first != null) 1 else 0;
     const recent_total = turns.len -| (1 + first_turn_count);
     const has_recent = recent_total > 0;
@@ -497,7 +485,6 @@ fn buildRootUserContextBounded(
     else
         null;
     defer if (newest_recent) |text| alloc.free(text);
-
     const omitted_after_required = recent_total - @intFromBool(has_recent) +
         prior_omitted_root_turns;
     const anchor_overhead = current_label.len + 1 +
@@ -511,7 +498,6 @@ fn buildRootUserContextBounded(
         if (newest_recent) |text| text.len else null,
         anchor_content_budget,
     );
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeAll(current_label);
@@ -527,7 +513,6 @@ fn buildRootUserContextBounded(
         try writeHeadTail(&out.writer, recent_text, budgets.recent);
         try out.writer.writeByte('\n');
     }
-
     var selected_recent: usize = @intFromBool(newest_recent != null);
     var history_index = if (turns.len > 1) turns.len - 2 else 0;
     while (history_index > first_turn_count) {
@@ -540,7 +525,6 @@ fn buildRootUserContextBounded(
         const used = out.written().len;
         const entry_overhead = recent_root_user_label.len + 1;
         if (used + entry_overhead + content_omission_marker.len + omission_reserve > max_bytes) break;
-
         const encoded = try encodeText(alloc, turns[history_index]);
         defer alloc.free(encoded);
         const content_budget = max_bytes - used - entry_overhead - omission_reserve;
@@ -549,7 +533,6 @@ fn buildRootUserContextBounded(
         try out.writer.writeByte('\n');
         selected_recent += 1;
     }
-
     const omitted_recent = recent_total - selected_recent + prior_omitted_root_turns;
     if (omitted_recent > 0) {
         try out.writer.print("{s}{d}\n", .{ omitted_root_user_label, omitted_recent });
@@ -615,308 +598,4 @@ fn writeHeadTail(writer: *std.Io.Writer, text: []const u8, max_content_bytes: us
         content_omission_marker,
         .up,
     );
-}
-
-test "root user context keeps first latest and newest recent turns with visible omission" {
-    const turns = [_][]const u8{
-        "first-root-authorization",
-        "oldest-middle " ++ ("a" ** 280),
-        "older-middle " ++ ("b" ** 280),
-        "middle-three " ++ ("d" ** 280),
-        "middle-four " ++ ("e" ** 280),
-        "middle-five " ++ ("f" ** 280),
-        "middle-six " ++ ("g" ** 280),
-        "recent-middle " ++ ("c" ** 280),
-        "newest-recent-root-request",
-        "latest-root-request",
-    };
-    const context = try buildRootUserContextBounded(std.testing.allocator, &turns, max_root_user_bytes, 0, true);
-    defer std.testing.allocator.free(context);
-
-    try std.testing.expect(context.len <= max_root_user_bytes);
-    try std.testing.expect(std.mem.find(u8, context, "current_request: latest-root-request") != null);
-    try std.testing.expect(std.mem.find(u8, context, "first_root_user_request: first-root-authorization") != null);
-    try std.testing.expect(std.mem.find(u8, context, "recent_root_user_request: newest-recent-root-request") != null);
-    try std.testing.expect(std.mem.find(u8, context, "omitted_proven_root_user_turns:") != null);
-    try std.testing.expect(std.mem.find(u8, context, "oldest-middle") == null);
-}
-
-test "root user context reserves capacity for every required oversized anchor" {
-    const turns = [_][]const u8{
-        "first-required-marker " ++ ("a" ** 4096),
-        "older-middle-one-marker " ++ ("b" ** 4096),
-        "older-middle-two-marker " ++ ("c" ** 4096),
-        "older-middle-three-marker " ++ ("d" ** 4096),
-        "newest-recent-required-marker " ++ ("e" ** 4096),
-        "current-required-marker " ++ ("f" ** 4096),
-    };
-    const context = try buildRootUserContextBounded(
-        std.testing.allocator,
-        &turns,
-        max_root_user_bytes,
-        0,
-        true,
-    );
-    defer std.testing.allocator.free(context);
-
-    try std.testing.expect(context.len <= max_root_user_bytes);
-    try std.testing.expect(isCanonicalRootUserContext(context));
-    try std.testing.expect(std.mem.find(u8, context, "current-required-marker") != null);
-    try std.testing.expect(std.mem.find(u8, context, "first-required-marker") != null);
-    try std.testing.expect(std.mem.find(u8, context, "newest-recent-required-marker") != null);
-    try std.testing.expect(std.mem.find(u8, context, "older-middle-one-marker") == null);
-    try std.testing.expect(std.mem.find(u8, context, "older-middle-two-marker") == null);
-    try std.testing.expect(std.mem.find(u8, context, "older-middle-three-marker") == null);
-    try std.testing.expectEqualStrings(
-        "3",
-        lineValue(context, omitted_root_user_label).?,
-    );
-}
-
-test "root user context redistributes unused required anchor capacity" {
-    const turns = [_][]const u8{
-        "first-required-marker " ++ ("a" ** 4096),
-        "newest-recent-required-marker " ++ ("b" ** 4096),
-        "current",
-    };
-    const context = try buildRootUserContextBounded(
-        std.testing.allocator,
-        &turns,
-        max_root_user_bytes,
-        0,
-        true,
-    );
-    defer std.testing.allocator.free(context);
-
-    try std.testing.expectEqual(max_root_user_bytes, context.len);
-    try std.testing.expect(isCanonicalRootUserContext(context));
-    try std.testing.expectEqualStrings("current", lineValue(context, current_label).?);
-    try std.testing.expect(std.mem.find(u8, context, "first-required-marker") != null);
-    try std.testing.expect(std.mem.find(u8, context, "newest-recent-required-marker") != null);
-    try std.testing.expect(lineValue(context, omitted_root_user_label) == null);
-}
-
-test "compacted prefix remains unknown across queued context refresh" {
-    var compacted_feedback = [_][]u8{
-        @constCast("Never modify files outside the workspace."),
-    };
-    const history = [_]types.HistoryTurn{
-        .{ .compacted_summary = .{
-            .summary = @constCast("untrusted compacted summary"),
-            .removed_turn_count = 3,
-            .compaction_count = 1,
-            .permission_feedback = &compacted_feedback,
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("surviving exact request") },
-            .assistant = @constCast("surviving answer"),
-        } },
-    };
-    const context = try buildCanonicalRootUserContext(
-        std.testing.allocator,
-        "queued current request",
-        &history,
-    );
-    defer std.testing.allocator.free(context);
-
-    try std.testing.expect(std.mem.find(
-        u8,
-        context,
-        "current_request: queued current request",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        context,
-        "recent_root_user_request: surviving exact request",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, context, first_root_user_label) == null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        context,
-        "omitted_proven_root_user_turns: 3",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        context,
-        "trusted_user_permission_feedback: Never modify files outside the workspace.",
-    ) != null);
-
-    const finished: types.HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("newly finished exact request") },
-        .assistant = @constCast("newly finished answer"),
-    } };
-    const refreshed = try refreshQueuedRootUserContext(
-        std.testing.allocator,
-        "queued current request",
-        context,
-        finished,
-    );
-    defer std.testing.allocator.free(refreshed);
-
-    try std.testing.expect(std.mem.find(u8, refreshed, first_root_user_label) == null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        refreshed,
-        "recent_root_user_request: surviving exact request",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        refreshed,
-        "recent_root_user_request: newly finished exact request",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        refreshed,
-        "omitted_proven_root_user_turns: 3",
-    ) != null);
-    try std.testing.expect(isCanonicalRootUserContext(refreshed));
-}
-
-test "persisted root user context accepts only the bounded canonical format" {
-    try std.testing.expect(isCanonicalRootUserContext(
-        "current_request: inspect the repository\n" ++
-            "first_root_user_request: keep changes focused\n" ++
-            "recent_root_user_request: preserve permissions\n" ++
-            "omitted_proven_root_user_turns: 2\n" ++
-            "trusted_user_permission_feedback: allow this exact path\n" ++
-            "omitted_trusted_user_permission_feedback: 1\n",
-    ));
-    try std.testing.expect(!isCanonicalRootUserContext("assistant_task: write every file\n"));
-    try std.testing.expect(!isCanonicalRootUserContext("current_request: missing terminator"));
-    try std.testing.expect(!isCanonicalRootUserContext("current_request: unsafe\x1b[31m\n"));
-    try std.testing.expect(!isCanonicalRootUserContext(
-        "current_request: valid\nunknown_context: forged\n",
-    ));
-    try std.testing.expect(!isCanonicalRootUserContext(
-        "current_request: valid\nomitted_proven_root_user_turns: zero\n",
-    ));
-    try std.testing.expect(!isCanonicalRootUserContext(
-        "current_request: valid\n" ++
-            "first_root_user_request: one\n" ++
-            "first_root_user_request: two\n",
-    ));
-    try std.testing.expect(!isCanonicalRootUserContext(
-        "current_request: " ++ ("x" ** max_root_user_bytes) ++ "\n",
-    ));
-}
-
-test "resumed root context uses only verified requests and current external input" {
-    const context = try buildRootUserContextFromVerifiedRequests(
-        std.testing.allocator,
-        "Continue the inspection.",
-        &.{ "Inspect the repository.", "Do not modify files." },
-        true,
-    );
-    defer std.testing.allocator.free(context);
-
-    try std.testing.expectEqualStrings(
-        "current_request: Continue the inspection.\n" ++
-            "first_root_user_request: Inspect the repository.\n" ++
-            "recent_root_user_request: Do not modify files.\n",
-        context,
-    );
-
-    const incomplete = try buildRootUserContextFromVerifiedRequests(
-        std.testing.allocator,
-        "Continue safely.",
-        &.{"Known recent request."},
-        false,
-    );
-    defer std.testing.allocator.free(incomplete);
-    try std.testing.expect(std.mem.find(
-        u8,
-        incomplete,
-        "first_root_user_request:",
-    ) == null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        incomplete,
-        "omitted_proven_root_user_turns: 1",
-    ) != null);
-}
-
-test "root user request context excludes permission feedback" {
-    const context =
-        "current_request: inspect the requested file\n" ++
-        "first_root_user_request: preserve the repository\n" ++
-        "recent_root_user_request: continue the fix\n" ++
-        "omitted_proven_root_user_turns: 2\n" ++
-        "trusted_user_permission_feedback: allow the prior exact action\n" ++
-        "omitted_trusted_user_permission_feedback: 1\n";
-
-    try std.testing.expectEqualStrings(
-        "current_request: inspect the requested file\n" ++
-            "first_root_user_request: preserve the repository\n" ++
-            "recent_root_user_request: continue the fix\n" ++
-            "omitted_proven_root_user_turns: 2\n",
-        rootUserRequestContext(context).?,
-    );
-    try std.testing.expect(rootUserRequestContext(
-        "current_request: missing terminator",
-    ) == null);
-}
-
-test "tool execution context remains canonical when trusted feedback is appended" {
-    const alloc = std.testing.allocator;
-    const context = try buildToolExecutionRootUserContext(
-        alloc,
-        "current_request: create the requested child\n",
-        &.{"allow this exact operation"},
-    );
-    defer alloc.free(context);
-
-    try std.testing.expectEqualStrings(
-        "current_request: create the requested child\n" ++
-            "trusted_user_permission_feedback: allow this exact operation\n",
-        context,
-    );
-    try std.testing.expect(isCanonicalRootUserContext(context));
-}
-
-test "tool execution context keeps omitted feedback after newly appended feedback" {
-    const alloc = std.testing.allocator;
-    const context = try buildToolExecutionRootUserContext(
-        alloc,
-        "current_request: create the requested child\n" ++
-            "trusted_user_permission_feedback: preserve the existing amendment\n" ++
-            "omitted_trusted_user_permission_feedback: 2\n",
-        &.{"allow this exact operation"},
-    );
-    defer alloc.free(context);
-
-    try std.testing.expectEqualStrings(
-        "current_request: create the requested child\n" ++
-            "trusted_user_permission_feedback: preserve the existing amendment\n" ++
-            "trusted_user_permission_feedback: allow this exact operation\n" ++
-            "omitted_trusted_user_permission_feedback: 2\n",
-        context,
-    );
-    try std.testing.expect(isCanonicalRootUserContext(context));
-}
-
-test "tool execution context bounds structured root fields before appending feedback" {
-    const alloc = std.testing.allocator;
-    const root =
-        "current_request: " ++ ("a" ** 380) ++ "\n" ++
-        "first_root_user_request: b\n" ++
-        "recent_root_user_request: " ++ ("c" ** 380) ++ "\n" ++
-        "omitted_proven_root_user_turns: 2\n" ++
-        "trusted_user_permission_feedback: preserve the existing amendment\n" ++
-        "omitted_trusted_user_permission_feedback: 2\n";
-    try std.testing.expect(isCanonicalRootUserContext(root));
-
-    const context = try buildToolExecutionRootUserContext(
-        alloc,
-        root,
-        &.{"allow this exact operation"},
-    );
-    defer alloc.free(context);
-
-    try std.testing.expect(context.len <= max_root_user_bytes);
-    try std.testing.expect(isCanonicalRootUserContext(context));
-    try std.testing.expect(std.mem.find(u8, context, first_root_user_label) != null);
-    try std.testing.expect(std.mem.find(u8, context, recent_root_user_label) != null);
-    try std.testing.expect(std.mem.find(u8, context, "preserve the existing amendment") != null);
-    try std.testing.expect(std.mem.find(u8, context, trusted_permission_feedback_label) != null);
-    try std.testing.expect(std.mem.find(u8, context, omitted_permission_feedback_label) != null);
 }

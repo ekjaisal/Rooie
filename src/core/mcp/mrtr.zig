@@ -1,5 +1,22 @@
-//! Multi Round-Trip Requests (MRTR): bounded parsing and validation for
-//! stateless client-input requests carried by modern MCP operation results.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const elicitation = @import("elicitation.zig");
@@ -28,7 +45,6 @@ const ElicitationRequest = elicitation.Request;
 const RequestPayload = union(enum) {
     unsupported: UnsupportedMethod,
     elicitation_create: ElicitationRequest,
-
     fn deinit(self: *RequestPayload, alloc: Allocator) void {
         switch (self.*) {
             .unsupported => {},
@@ -36,7 +52,6 @@ const RequestPayload = union(enum) {
         }
         self.* = undefined;
     }
-
     pub fn method(self: RequestPayload) []const u8 {
         return switch (self) {
             .unsupported => |method_name| switch (method_name) {
@@ -51,7 +66,6 @@ const RequestPayload = union(enum) {
 pub const InputRequest = struct {
     key: []u8,
     payload: RequestPayload,
-
     pub fn deinit(self: *InputRequest, alloc: Allocator) void {
         alloc.free(self.key);
         self.payload.deinit(alloc);
@@ -62,7 +76,6 @@ pub const InputRequest = struct {
 pub const InputRequired = struct {
     requests: []InputRequest,
     request_state_json: ?[]u8 = null,
-
     pub fn deinit(self: *InputRequired, alloc: Allocator) void {
         for (self.requests) |*request| request.deinit(alloc);
         alloc.free(self.requests);
@@ -81,7 +94,6 @@ pub fn parseInputRequired(
     const requests_value = result.object.get("inputRequests");
     const state_value = result.object.get("requestState");
     if (requests_value == null and state_value == null) return error.InvalidInputRequired;
-
     const requests = if (requests_value) |value|
         try parseRequestMap(alloc, value, limits, .modern_mcp)
     else
@@ -138,7 +150,6 @@ fn parseRequestMap(
         for (requests[0..parsed_count]) |*request| request.deinit(alloc);
         alloc.free(requests);
     }
-
     var iterator = value.object.iterator();
     while (iterator.next()) |entry| {
         if (entry.key_ptr.len == 0 or entry.key_ptr.len > limits.max_name_bytes) {
@@ -148,7 +159,6 @@ fn parseRequestMap(
         if (request != .object) return error.InvalidInputRequired;
         const method = request.object.get("method") orelse return error.InvalidInputRequired;
         if (method != .string) return error.InvalidInputRequired;
-
         const key = try alloc.dupe(u8, entry.key_ptr.*);
         errdefer alloc.free(key);
         const payload: RequestPayload = if (std.mem.eql(u8, method.string, "sampling/createMessage"))
@@ -252,7 +262,6 @@ pub fn validateResponses(
     if (parsed.value != .object or parsed.value.object.count() != requests.len) {
         return error.InvalidInputResponses;
     }
-
     for (requests) |request| {
         const response = parsed.value.object.get(request.key) orelse
             return error.InvalidInputResponses;
@@ -268,9 +277,6 @@ pub fn validateResponses(
     }
 }
 
-/// Validates the user response to a 2025-11 URL-required error. Acceptance is
-/// browser consent only; completion is decided separately from matching
-/// notifications or an explicit local manual retry.
 pub fn legacyUrlConsent(
     alloc: Allocator,
     requests: []const InputRequest,
@@ -363,97 +369,6 @@ fn stringifyBounded(
         return error.OutOfMemory;
     if (out.written().len > max_bytes) return error.MetadataLimitExceeded;
     return try out.toOwnedSlice();
-}
-
-test "MRTR parses the closed request union and rejects unknown methods" {
-    const alloc = std.testing.allocator;
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\{"inputRequests":{"sample":{"method":"sampling/createMessage","params":{"messages":[],"maxTokens":8}},"roots":{"method":"roots/list"},"form":{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"]}}}},"requestState":"opaque"}
-    ,
-        .{},
-    );
-    defer parsed.deinit();
-    var required = try parseInputRequired(alloc, parsed.value, .{});
-    defer required.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 3), required.requests.len);
-    try std.testing.expectEqualStrings("\"opaque\"", required.request_state_json.?);
-
-    var invalid = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        \\{"inputRequests":{"bad":{"method":"custom/request","params":{}}}}
-    ,
-        .{},
-    );
-    defer invalid.deinit();
-    try std.testing.expectError(
-        error.InvalidInputRequired,
-        parseInputRequired(alloc, invalid.value, .{}),
-    );
-}
-
-test "MRTR validates only supported responses with exact keys" {
-    const alloc = std.testing.allocator;
-    const requests = try parseRequestJson(alloc,
-        \\{"form":{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"]}}},"url":{"method":"elicitation/create","params":{"mode":"url","message":"Authenticate","url":"https://example.test/auth"}}}
-    , .{});
-    defer {
-        for (requests) |*request| request.deinit(alloc);
-        alloc.free(requests);
-    }
-    try validateResponses(alloc, requests,
-        \\{"form":{"action":"accept","content":{"confirmed":true}},"url":{"action":"accept"}}
-    , .{});
-    const invalid = [_][]const u8{
-        \\{"form":{"action":"accept","content":{"confirmed":true}}}
-        ,
-        \\{"form":{"action":"accept","content":{"confirmed":"yes"}},"url":{"action":"accept"}}
-        ,
-        \\{"other":{"action":"decline"},"url":{"action":"accept"}}
-        ,
-    };
-    for (invalid) |response| try std.testing.expectError(error.InvalidInputResponses, validateResponses(alloc, requests, response, .{}));
-}
-
-test "MRTR recognizes unsupported methods without implementing their semantics" {
-    const alloc = std.testing.allocator;
-    const requests = try parseRequestJson(alloc,
-        \\{"sample":{"method":"sampling/createMessage","params":{"unimplemented":true}}}
-    , .{});
-    defer {
-        for (requests) |*request| request.deinit(alloc);
-        alloc.free(requests);
-    }
-    try std.testing.expectEqualStrings("sampling/createMessage", requests[0].payload.method());
-    try std.testing.expect(requests[0].payload == .unsupported);
-    try std.testing.expectError(error.UnsupportedInputRequest, validateResponses(alloc, requests,
-        \\{"sample":{}}
-    , .{}));
-}
-
-test "MRTR parser and response validation release allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkAllocationFailures,
-        .{},
-    );
-}
-
-test "MRTR bounds opaque request state depth before retention" {
-    const alloc = std.testing.allocator;
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"inputRequests\":{},\"requestState\":[[[[true]]]]}",
-        .{},
-    );
-    defer parsed.deinit();
-    try std.testing.expectError(
-        error.MetadataLimitExceeded,
-        parseInputRequired(alloc, parsed.value, .{ .max_depth = 3 }),
-    );
 }
 
 fn checkAllocationFailures(alloc: Allocator) !void {

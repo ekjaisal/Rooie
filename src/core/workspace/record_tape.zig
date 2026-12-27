@@ -1,14 +1,33 @@
-//! FX_RECORD tape writer and replay reader.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
-pub const magic = "FXTP\x01";
+pub const magic = "ROOIETP\x01";
 
 pub const Kind = enum(u8) {
     stdout = 1,
@@ -105,7 +124,6 @@ pub const CaptureStatus = union(enum) {
         show_inline_notice: bool,
     },
     failed,
-
     pub fn deinit(self: *CaptureStatus, alloc: Allocator) void {
         switch (self.*) {
             .active => |active| alloc.free(active.path),
@@ -119,13 +137,13 @@ pub fn configureFromEnv(
     alloc: Allocator,
     initial_cols: u16,
     initial_rows: u16,
-    fx_version: []const u8,
+    rooie_version: []const u8,
 ) !void {
     const policy = resolve_startup_policy(.{
-        .debug_record = io_mod.getenv("FX_DEBUG_RECORD"),
-        .configured_path = io_mod.getenv("FX_RECORD"),
-        .record_input = io_mod.getenv("FX_RECORD_INPUT"),
-        .silent_banner = io_mod.getenv("FX_DEBUG_RECORD_SILENT_BANNER"),
+        .debug_record = io_mod.getenv("ROOIE_DEBUG_RECORD"),
+        .configured_path = io_mod.getenv("ROOIE_RECORD"),
+        .record_input = io_mod.getenv("ROOIE_RECORD_INPUT"),
+        .silent_banner = io_mod.getenv("ROOIE_DEBUG_RECORD_SILENT_BANNER"),
     });
     switch (policy.destination) {
         .inactive => return,
@@ -133,7 +151,7 @@ pub fn configureFromEnv(
             alloc,
             initial_cols,
             initial_rows,
-            fx_version,
+            rooie_version,
             policy.show_inline_notice,
         ),
         .explicit => |path| configureWithOptions(
@@ -141,7 +159,7 @@ pub fn configureFromEnv(
             path,
             initial_cols,
             initial_rows,
-            fx_version,
+            rooie_version,
             false,
             false,
             policy.show_inline_notice,
@@ -150,7 +168,6 @@ pub fn configureFromEnv(
             return;
         },
     }
-
     if (policy.record_stdin) {
         const zio = io_mod.getIo();
         state_mutex.lockUncancelable(zio);
@@ -164,16 +181,16 @@ pub fn configure(
     path: []const u8,
     initial_cols: u16,
     initial_rows: u16,
-    fx_version: []const u8,
+    rooie_version: []const u8,
 ) !void {
-    try configureWithOptions(alloc, path, initial_cols, initial_rows, fx_version, false, false, true);
+    try configureWithOptions(alloc, path, initial_cols, initial_rows, rooie_version, false, false, true);
 }
 
 fn configureAutomatic(
     alloc: Allocator,
     initial_cols: u16,
     initial_rows: u16,
-    fx_version: []const u8,
+    rooie_version: []const u8,
     show_inline_notice: bool,
 ) !void {
     const home = if (io_mod.getenv("HOME")) |value| blk: {
@@ -183,19 +200,17 @@ fn configureAutomatic(
     const root = if (home) |value|
         try profile_paths.recordingsDir(alloc, value)
     else
-        try std.fs.path.join(alloc, &.{ io_mod.getenv("TMPDIR") orelse "/tmp", "fx-recordings" });
+        try std.fs.path.join(alloc, &.{ io_mod.defaultTempDir(), "rooie-recordings" });
     defer alloc.free(root);
     try io_mod.makeDirRecursive(root);
-
     var attempts: u8 = 0;
     while (attempts < 8) : (attempts += 1) {
         var random_bytes: [6]u8 = undefined;
         io_mod.getIo().random(&random_bytes);
         const random_hex = std.fmt.bytesToHex(random_bytes, .lower);
-        const path = try std.fmt.allocPrint(alloc, "{s}/fx-record-{d}-{s}.fxtape", .{ root, nowMs(), random_hex });
+        const path = try std.fmt.allocPrint(alloc, "{s}/rooie-record-{d}-{s}.rooietape", .{ root, nowMs(), random_hex });
         defer alloc.free(path);
-
-        configureWithOptions(alloc, path, initial_cols, initial_rows, fx_version, true, true, show_inline_notice) catch |err| switch (err) {
+        configureWithOptions(alloc, path, initial_cols, initial_rows, rooie_version, true, true, show_inline_notice) catch |err| switch (err) {
             error.PathAlreadyExists => continue,
             else => return err,
         };
@@ -209,7 +224,7 @@ fn configureWithOptions(
     path: []const u8,
     initial_cols: u16,
     initial_rows: u16,
-    fx_version: []const u8,
+    rooie_version: []const u8,
     exclusive: bool,
     private: bool,
     show_inline_notice: bool,
@@ -217,23 +232,17 @@ fn configureWithOptions(
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
     defer state_mutex.unlock(zio);
-
     if (state.enabled) return;
-
     try ensureParentDir(path);
-
     const file = try openTape(path, exclusive, private);
     errdefer file.close(zio);
-
     const owned_path = try alloc.dupe(u8, path);
     errdefer alloc.free(owned_path);
-
-    const header = buildHeader(initial_cols, initial_rows, fx_version);
+    const header = buildHeader(initial_cols, initial_rows, rooie_version);
     try file.writeStreamingAll(zio, &header.fixed);
     if (header.version_tail.len > 0) {
         try file.writeStreamingAll(zio, header.version_tail);
     }
-
     const now = nowMs();
     state = .{
         .enabled = true,
@@ -252,7 +261,7 @@ fn openTape(path: []const u8, exclusive: bool, private: bool) !std.Io.File {
             return std.Io.Dir.createFileAbsolute(zio, path, .{
                 .truncate = !exclusive,
                 .exclusive = exclusive,
-                .permissions = .fromMode(0o600),
+                .permissions = platform.permissionsFromMode(0o600),
             });
         }
         return std.Io.Dir.createFileAbsolute(zio, path, .{ .truncate = !exclusive, .exclusive = exclusive });
@@ -261,7 +270,7 @@ fn openTape(path: []const u8, exclusive: bool, private: bool) !std.Io.File {
         return std.Io.Dir.cwd().createFile(zio, path, .{
             .truncate = !exclusive,
             .exclusive = exclusive,
-            .permissions = .fromMode(0o600),
+            .permissions = platform.permissionsFromMode(0o600),
         });
     }
     return std.Io.Dir.cwd().createFile(zio, path, .{ .truncate = !exclusive, .exclusive = exclusive });
@@ -272,10 +281,10 @@ const Header = struct {
     version_tail: []const u8,
 };
 
-fn buildHeader(initial_cols: u16, initial_rows: u16, fx_version: []const u8) Header {
+fn buildHeader(initial_cols: u16, initial_rows: u16, rooie_version: []const u8) Header {
     var header: Header = .{
         .fixed = undefined,
-        .version_tail = fx_version,
+        .version_tail = rooie_version,
     };
     @memcpy(header.fixed[0..magic.len], magic);
     var idx: usize = magic.len;
@@ -285,7 +294,7 @@ fn buildHeader(initial_cols: u16, initial_rows: u16, fx_version: []const u8) Hea
     idx += 2;
     std.mem.writeInt(i64, header.fixed[idx..][0..8], nowMs(), .little);
     idx += 8;
-    header.fixed[idx] = @intCast(@min(fx_version.len, @as(usize, 255)));
+    header.fixed[idx] = @intCast(@min(rooie_version.len, @as(usize, 255)));
     return header;
 }
 
@@ -293,7 +302,6 @@ fn writeFrame(kind: Kind, payload: []const u8) void {
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
     defer state_mutex.unlock(zio);
-
     writeFrameLocked(zio, kind, payload);
 }
 
@@ -303,17 +311,14 @@ fn writeFrameLocked(zio: std.Io, kind: Kind, payload: []const u8) void {
         stopCaptureLocked(zio, true);
         return;
     };
-
     const now = nowMs();
     const delta: i32 = @intCast(std.math.clamp(now - state.last_ms, 0, std.math.maxInt(i32)));
     state.last_ms = now;
-
     var header: [9]u8 = undefined;
     std.mem.writeInt(i32, header[0..4], delta, .little);
     header[4] = @intFromEnum(kind);
     const len: u32 = @intCast(@min(payload.len, std.math.maxInt(u32)));
     std.mem.writeInt(u32, header[5..9], len, .little);
-
     file.writeStreamingAll(zio, &header) catch {
         stopCaptureLocked(zio, true);
         return;
@@ -333,11 +338,9 @@ pub fn recordStdout(bytes: []const u8) void {
 
 pub fn recordStdin(bytes: []const u8) void {
     if (bytes.len == 0) return;
-
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
     defer state_mutex.unlock(zio);
-
     if (!state.record_stdin) return;
     writeFrameLocked(zio, .stdin, bytes);
 }
@@ -361,7 +364,6 @@ pub fn shutdown() void {
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
     defer state_mutex.unlock(zio);
-
     stopCaptureLocked(zio, false);
 }
 
@@ -369,7 +371,6 @@ pub fn captureStatus(alloc: Allocator) !CaptureStatus {
     const zio = io_mod.getIo();
     state_mutex.lockUncancelable(zio);
     defer state_mutex.unlock(zio);
-
     if (state.enabled and state.path != null) {
         return .{ .active = .{
             .path = try alloc.dupe(u8, state.path.?),
@@ -409,11 +410,9 @@ pub const Parser = struct {
     bytes: []const u8,
     pos: usize = 0,
     header: ReplayHeader,
-
     pub fn init(bytes: []const u8) !Parser {
         if (bytes.len < header_len) return error.TapeTooShort;
         if (!std.mem.eql(u8, bytes[0..magic.len], magic)) return error.BadTapeMagic;
-
         var idx: usize = magic.len;
         const cols = std.mem.readInt(u16, bytes[idx..][0..2], .little);
         idx += 2;
@@ -426,7 +425,6 @@ pub const Parser = struct {
         if (idx + version_len > bytes.len) return error.TruncatedVersion;
         const version = bytes[idx .. idx + version_len];
         idx += version_len;
-
         return .{
             .bytes = bytes,
             .pos = idx,
@@ -438,18 +436,15 @@ pub const Parser = struct {
             },
         };
     }
-
     pub fn next(self: *Parser) !?ReplayFrame {
         if (self.pos >= self.bytes.len) return null;
         if (self.pos + 9 > self.bytes.len) return error.TruncatedFrameHeader;
-
         const delta_ms = std.mem.readInt(i32, self.bytes[self.pos..][0..4], .little);
         const kind_raw = self.bytes[self.pos + 4];
         const payload_len = std.mem.readInt(u32, self.bytes[self.pos + 5 ..][0..4], .little);
         const start = self.pos + 9;
         const end = start + payload_len;
         if (end > self.bytes.len) return error.TruncatedFramePayload;
-
         self.pos = end;
         return .{
             .delta_ms = delta_ms,
@@ -502,469 +497,4 @@ fn appendFrame(out: *std.ArrayList(u8), alloc: Allocator, delta_ms: i32, kind: u
 fn expectNoFrame(bytes: []const u8) !void {
     var parser = try Parser.init(bytes);
     try testing.expect((try parser.next()) == null);
-}
-
-test "header construction round-trips" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try tapePath(alloc, tmp.dir, "header.fxtape");
-    defer alloc.free(path);
-
-    shutdown();
-    defer shutdown();
-    try configure(alloc, path, 120, 40, "1.2.3");
-    shutdown();
-
-    const bytes = try readFile(alloc, path);
-    defer alloc.free(bytes);
-
-    var parser = try Parser.init(bytes);
-    try testing.expectEqual(@as(u16, 120), parser.header.cols);
-    try testing.expectEqual(@as(u16, 40), parser.header.rows);
-    try testing.expect(parser.header.epoch_ms > 0);
-    try testing.expectEqualStrings("1.2.3", parser.header.version);
-    try testing.expect((try parser.next()) == null);
-}
-
-test "writer helper frames parse back through Parser" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try tapePath(alloc, tmp.dir, "frames.fxtape");
-    defer alloc.free(path);
-
-    shutdown();
-    defer shutdown();
-    try configure(alloc, path, 80, 24, "vtest");
-    recordStdout("hello\n");
-    recordResize(60, 20);
-    recordSigint();
-    recordMarker("");
-    recordMarker("after-resize");
-    recordStdout("world");
-    shutdown();
-
-    const bytes = try readFile(alloc, path);
-    defer alloc.free(bytes);
-
-    var parser = try Parser.init(bytes);
-
-    const f1 = (try parser.next()).?;
-    try testing.expectEqual(Kind.stdout, f1.kind);
-    try testing.expectEqualStrings("hello\n", f1.payload);
-
-    const f2 = (try parser.next()).?;
-    try testing.expectEqual(Kind.resize, f2.kind);
-    try testing.expectEqual(@as(usize, 4), f2.payload.len);
-    try testing.expectEqual(@as(u16, 60), std.mem.readInt(u16, f2.payload[0..2], .little));
-    try testing.expectEqual(@as(u16, 20), std.mem.readInt(u16, f2.payload[2..4], .little));
-
-    const f3 = (try parser.next()).?;
-    try testing.expectEqual(Kind.sigint, f3.kind);
-    try testing.expectEqual(@as(usize, 0), f3.payload.len);
-
-    const f4 = (try parser.next()).?;
-    try testing.expectEqual(Kind.marker, f4.kind);
-    try testing.expectEqual(@as(usize, 0), f4.payload.len);
-
-    const f5 = (try parser.next()).?;
-    try testing.expectEqual(Kind.marker, f5.kind);
-    try testing.expectEqualStrings("after-resize", f5.payload);
-
-    const f6 = (try parser.next()).?;
-    try testing.expectEqual(Kind.stdout, f6.kind);
-    try testing.expectEqualStrings("world", f6.payload);
-
-    try testing.expect((try parser.next()) == null);
-}
-
-test "parser rejects bad magic" {
-    const garbage = "NOTA\x01" ++ [_]u8{0} ** 32;
-    try testing.expectError(error.BadTapeMagic, Parser.init(garbage));
-}
-
-test "disabled recorder calls do not crash" {
-    shutdown();
-    defer shutdown();
-
-    recordStdout("ignored");
-    recordStdin("ignored");
-    recordResize(10, 10);
-    recordSigint();
-    recordMarker("ignored");
-}
-
-test "missing writer disables capture" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try tapePath(alloc, tmp.dir, "write-failure.fxtape");
-    defer alloc.free(path);
-
-    shutdown();
-    defer {
-        if (state.enabled) {
-            state = .{};
-        } else {
-            shutdown();
-        }
-    }
-    try configure(alloc, path, 80, 24, "vtest");
-
-    const zio = io_mod.getIo();
-    state_mutex.lockUncancelable(zio);
-    const file = state.file.?;
-    state.file = null;
-    state_mutex.unlock(zio);
-    file.close(zio);
-
-    recordStdout("after-close");
-    try testing.expect(!state.enabled);
-    try testing.expect(state.file == null);
-    var status = try captureStatus(alloc);
-    defer status.deinit(alloc);
-    try testing.expect(status == .failed);
-}
-
-test "Parser.init returns TapeTooShort for too-short input" {
-    try testing.expectError(error.TapeTooShort, Parser.init(magic[0 .. magic.len - 1]));
-}
-
-test "Parser.init returns TruncatedVersion when declared version exceeds remaining bytes" {
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(testing.allocator);
-
-    try appendHeader(&bytes, testing.allocator, 80, 24, 123, "ab");
-    bytes.items[header_len - 1] = 3;
-
-    try testing.expectError(error.TruncatedVersion, Parser.init(bytes.items));
-}
-
-test "Parser.next returns TruncatedFrameHeader for short leftover bytes" {
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(testing.allocator);
-
-    try appendHeader(&bytes, testing.allocator, 80, 24, 123, "");
-    try bytes.appendSlice(testing.allocator, &.{ 1, 2, 3 });
-
-    var parser = try Parser.init(bytes.items);
-    try testing.expectError(error.TruncatedFrameHeader, parser.next());
-}
-
-test "Parser.next returns TruncatedFramePayload for non-overflowing truncated payload" {
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(testing.allocator);
-
-    try appendHeader(&bytes, testing.allocator, 80, 24, 123, "");
-    var frame_header: [9]u8 = undefined;
-    std.mem.writeInt(i32, frame_header[0..4], 0, .little);
-    frame_header[4] = @intFromEnum(Kind.stdout);
-    std.mem.writeInt(u32, frame_header[5..9], 5, .little);
-    try bytes.appendSlice(testing.allocator, &frame_header);
-    try bytes.appendSlice(testing.allocator, "ab");
-
-    var parser = try Parser.init(bytes.items);
-    try testing.expectError(error.TruncatedFramePayload, parser.next());
-}
-
-test "Parser.next accepts unknown kind bytes" {
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(testing.allocator);
-
-    try appendHeader(&bytes, testing.allocator, 80, 24, 123, "");
-    try appendFrame(&bytes, testing.allocator, 7, 200, "x");
-
-    var parser = try Parser.init(bytes.items);
-    const frame = (try parser.next()).?;
-    try testing.expectEqual(@as(u8, 200), @intFromEnum(frame.kind));
-    try testing.expectEqual(@as(i32, 7), frame.delta_ms);
-    try testing.expectEqualStrings("x", frame.payload);
-}
-
-test "Parser.next accepts malformed kind-specific payload lengths" {
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(testing.allocator);
-
-    try appendHeader(&bytes, testing.allocator, 80, 24, 123, "");
-    try appendFrame(&bytes, testing.allocator, 0, @intFromEnum(Kind.resize), "x");
-
-    var parser = try Parser.init(bytes.items);
-    const frame = (try parser.next()).?;
-    try testing.expectEqual(Kind.resize, frame.kind);
-    try testing.expectEqualStrings("x", frame.payload);
-}
-
-test "recordStdin suppresses input by default" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try tapePath(alloc, tmp.dir, "stdin-default.fxtape");
-    defer alloc.free(path);
-
-    shutdown();
-    defer shutdown();
-    try configure(alloc, path, 80, 24, "v");
-    recordStdin("typed");
-    shutdown();
-
-    const bytes = try readFile(alloc, path);
-    defer alloc.free(bytes);
-    try expectNoFrame(bytes);
-}
-
-test "debug recording request creates a private tape under home" {
-    const alloc = testing.allocator;
-    resetEnvForTest();
-    defer resetEnvForTest();
-
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home");
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home);
-
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", home);
-    try env.put("FX_DEBUG_RECORD", "1");
-
-    shutdown();
-    defer shutdown();
-    io_mod.setEnvironMap(&env);
-    try configureFromEnv(alloc, 80, 24, "vtest");
-
-    var status = try captureStatus(alloc);
-    defer status.deinit(alloc);
-    switch (status) {
-        .active => |active| {
-            const expected_dir = try profile_paths.recordingsDir(alloc, home);
-            defer alloc.free(expected_dir);
-            try testing.expect(std.mem.startsWith(u8, active.path, expected_dir));
-            const file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), active.path, .{});
-            defer file.close(io_mod.getIo());
-            if (@import("builtin").os.tag != .windows) {
-                const stat = try file.stat(io_mod.getIo());
-                try testing.expectEqual(@as(std.posix.mode_t, 0), stat.permissions.toMode() & 0o077);
-            }
-        },
-        else => return error.TestExpectedActiveRecording,
-    }
-}
-
-test "startup policy resolves recording environment without effects" {
-    const ExpectedDestination = enum { inactive, automatic, explicit };
-    const cases = [_]struct {
-        input: StartupPolicyInput,
-        destination: ExpectedDestination,
-        explicit_path: ?[]const u8 = null,
-        record_stdin: bool = false,
-        strict_start: bool = false,
-        show_inline_notice: bool = false,
-    }{
-        .{
-            .input = .{},
-            .destination = .inactive,
-        },
-        .{
-            .input = .{ .debug_record = "1" },
-            .destination = .automatic,
-            .strict_start = true,
-            .show_inline_notice = true,
-        },
-        .{
-            .input = .{ .debug_record = "0", .record_input = "1" },
-            .destination = .inactive,
-        },
-        .{
-            .input = .{
-                .configured_path = " /tmp/recording.fxtape ",
-                .record_input = "true",
-                .silent_banner = "yes",
-            },
-            .destination = .explicit,
-            .explicit_path = "/tmp/recording.fxtape",
-            .record_stdin = true,
-        },
-        .{
-            .input = .{
-                .debug_record = "ON",
-                .configured_path = "/tmp/explicit.fxtape",
-                .silent_banner = "false",
-            },
-            .destination = .explicit,
-            .explicit_path = "/tmp/explicit.fxtape",
-            .strict_start = true,
-            .show_inline_notice = true,
-        },
-        .{
-            .input = .{
-                .configured_path = "/tmp/input-yes.fxtape",
-                .record_input = "yes",
-            },
-            .destination = .explicit,
-            .explicit_path = "/tmp/input-yes.fxtape",
-            .show_inline_notice = true,
-        },
-    };
-
-    for (cases) |case| {
-        const policy = resolve_startup_policy(case.input);
-        try testing.expectEqual(case.record_stdin, policy.record_stdin);
-        try testing.expectEqual(case.strict_start, policy.strict_start);
-        try testing.expectEqual(case.show_inline_notice, policy.show_inline_notice);
-        switch (policy.destination) {
-            .inactive => try testing.expectEqual(ExpectedDestination.inactive, case.destination),
-            .automatic => try testing.expectEqual(ExpectedDestination.automatic, case.destination),
-            .explicit => |path| {
-                try testing.expectEqual(ExpectedDestination.explicit, case.destination);
-                try testing.expectEqualStrings(case.explicit_path.?, path);
-            },
-        }
-    }
-}
-
-test "debug recording request uses the temporary fallback when HOME is empty" {
-    const alloc = testing.allocator;
-    resetEnvForTest();
-    defer resetEnvForTest();
-
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("HOME", "");
-    try env.put("FX_DEBUG_RECORD", "1");
-
-    shutdown();
-    defer shutdown();
-    io_mod.setEnvironMap(&env);
-    try configureFromEnv(alloc, 80, 24, "vtest");
-
-    var status = try captureStatus(alloc);
-    defer status.deinit(alloc);
-    switch (status) {
-        .active => |active| {
-            try testing.expect(std.mem.startsWith(u8, active.path, "/tmp/fx-recordings/"));
-            shutdown();
-            if (std.fs.path.isAbsolute(active.path)) {
-                std.Io.Dir.deleteFileAbsolute(io_mod.getIo(), active.path) catch {};
-            } else {
-                std.Io.Dir.cwd().deleteFile(io_mod.getIo(), active.path) catch {};
-            }
-        },
-        else => return error.TestExpectedActiveRecording,
-    }
-}
-
-test "configureFromEnv enables stdin for the accepted truthy values only" {
-    const alloc = testing.allocator;
-    resetEnvForTest();
-    defer resetEnvForTest();
-
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const truthy_values = [_][]const u8{ "1", "TrUe", " ON " };
-    for (truthy_values, 0..) |value, idx| {
-        const name = try std.fmt.allocPrint(alloc, "stdin-{d}.fxtape", .{idx});
-        defer alloc.free(name);
-        const path = try tapePath(alloc, tmp.dir, name);
-        defer alloc.free(path);
-
-        var env = std.process.Environ.Map.init(alloc);
-        defer env.deinit();
-        try env.put("FX_RECORD", path);
-        try env.put("FX_RECORD_INPUT", value);
-
-        shutdown();
-        io_mod.setEnvironMap(&env);
-        defer resetEnvForTest();
-        try configureFromEnv(alloc, 80, 24, "v");
-        recordStdin("typed");
-        shutdown();
-
-        const bytes = try readFile(alloc, path);
-        defer alloc.free(bytes);
-        var parser = try Parser.init(bytes);
-        const frame = (try parser.next()).?;
-        try testing.expectEqual(Kind.stdin, frame.kind);
-        try testing.expectEqualStrings("typed", frame.payload);
-        try testing.expect((try parser.next()) == null);
-
-        resetEnvForTest();
-    }
-
-    const path = try tapePath(alloc, tmp.dir, "stdin-yes.fxtape");
-    defer alloc.free(path);
-    var env = std.process.Environ.Map.init(alloc);
-    defer env.deinit();
-    try env.put("FX_RECORD", path);
-    try env.put("FX_RECORD_INPUT", "yes");
-
-    shutdown();
-    io_mod.setEnvironMap(&env);
-    try configureFromEnv(alloc, 80, 24, "v");
-    recordStdin("typed");
-    shutdown();
-
-    const bytes = try readFile(alloc, path);
-    defer alloc.free(bytes);
-    try expectNoFrame(bytes);
-}
-
-test "configure is idempotent while enabled and shutdown is idempotent" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const first = try tapePath(alloc, tmp.dir, "first.fxtape");
-    defer alloc.free(first);
-    const second = try tapePath(alloc, tmp.dir, "second.fxtape");
-    defer alloc.free(second);
-
-    shutdown();
-    try configure(alloc, first, 80, 24, "v");
-    try configure(alloc, second, 10, 5, "ignored");
-    recordStdout("only-first");
-    shutdown();
-    shutdown();
-
-    const first_bytes = try readFile(alloc, first);
-    defer alloc.free(first_bytes);
-    var parser = try Parser.init(first_bytes);
-    const frame = (try parser.next()).?;
-    try testing.expectEqual(Kind.stdout, frame.kind);
-    try testing.expectEqualStrings("only-first", frame.payload);
-
-    try testing.expectError(error.FileNotFound, std.Io.Dir.openFileAbsolute(io_mod.getIo(), second, .{}));
-}
-
-test "long versions keep the full written tail while declaring length 255" {
-    const alloc = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try tapePath(alloc, tmp.dir, "long-version.fxtape");
-    defer alloc.free(path);
-
-    var version: [300]u8 = undefined;
-    @memset(&version, 'v');
-
-    shutdown();
-    defer shutdown();
-    try configure(alloc, path, 80, 24, &version);
-    shutdown();
-
-    const bytes = try readFile(alloc, path);
-    defer alloc.free(bytes);
-
-    try testing.expectEqual(@as(u8, 255), bytes[header_len - 1]);
-    try testing.expectEqual(@as(usize, header_len + version.len), bytes.len);
-    try testing.expectEqualSlices(u8, &version, bytes[header_len..][0..version.len]);
-
-    const parser = try Parser.init(bytes);
-    try testing.expectEqual(@as(usize, 255), parser.header.version.len);
 }

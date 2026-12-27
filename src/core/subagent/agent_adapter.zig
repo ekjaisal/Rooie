@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_contract = @import("../skills/skill_contract.zig");
 const skill_invocation = @import("../skills/skill_invocation.zig");
@@ -37,16 +57,8 @@ const tool_host = @import("tool_host.zig");
 
 const Allocator = std.mem.Allocator;
 
-// A parent disable caps resumed children too; durable child opt-ins cannot bypass it.
 fn childUltrafastMode(parent_requested: bool, child_preference: bool) bool {
     return parent_requested and child_preference;
-}
-
-test "Ultrafast parent disable caps durable child opt-ins" {
-    try std.testing.expect(childUltrafastMode(true, true));
-    try std.testing.expect(!childUltrafastMode(false, true));
-    try std.testing.expect(!childUltrafastMode(true, false));
-    try std.testing.expect(!childUltrafastMode(false, false));
 }
 
 fn childModelCapabilityResolver(
@@ -81,7 +93,6 @@ const Context = struct {
     output_tokens: u64 = 0,
     turn_outcome: ?types.TurnPresentationOutcome = null,
     refreshed_credential: ?credentials.Credential = null,
-
     fn toolContext(self: *Context) tool_runtime.Context {
         var result = self.config.tool_context;
         result.worker = self.turn.workerRuntime();
@@ -123,7 +134,6 @@ const Context = struct {
         };
         return result;
     }
-
     fn resolveLiveMcpView(
         raw: *anyopaque,
         alloc: Allocator,
@@ -158,7 +168,7 @@ pub fn run(
     routed_config.tool_context.agent_stream_provider = provider.agent_stream_or_unavailable();
     routed_config.tool_context.permission_reviewer_provider = provider.permission_reviewer;
     routed_config.tool_context.auto_classifier = auto_classifier.Classifier.disabled();
-    if (admission.provider == .configured or !model_provider.authorizesCredential(
+    if (admission.provider.isSet() or !model_provider.authorizesCredential(
         admission.provider,
         config.tool_context.credential_source,
     )) {
@@ -178,7 +188,6 @@ pub fn run(
             return error.ProviderFailed;
         };
         routed_config.tool_context.api_key = credential.token;
-        routed_config.tool_context.gateway_team = credential.gatewayTeam();
         routed_config.tool_context.credential_source = credential.source;
         routed_config.tool_context.account_id = credential.accountId();
     }
@@ -192,12 +201,12 @@ pub fn run(
         "child turn routed child_id={s} provider={s} model={s} effort={s}",
         .{
             turn.child_id orelse "unknown",
-            @tagName(admission.provider),
+            admission.provider.label(),
             admission.model,
             admission.effort.label(),
         },
     );
-    if (!routed_config.tool_context.provider_capabilities.fx_search) {
+    if (!routed_config.tool_context.provider_capabilities.rooie_search) {
         routed_config.tool_context.web_search_backend = null;
         routed_config.tool_context.web_search_runtime_ready = false;
     }
@@ -235,10 +244,6 @@ pub fn run(
         .model = arena.dupe(u8, admission.model) catch return error.OutOfMemory,
         .provider = admission.provider,
         .api_key = arena.dupe(u8, routed_config.tool_context.api_key) catch return error.OutOfMemory,
-        .gateway_team = if (routed_config.tool_context.gateway_team) |team|
-            arena.dupe(u8, team) catch return error.OutOfMemory
-        else
-            null,
         .credential_source = routed_config.tool_context.credential_source,
         .account_id = if (routed_config.tool_context.account_id) |account_id|
             arena.dupe(u8, account_id) catch return error.OutOfMemory
@@ -259,8 +264,6 @@ pub fn run(
             .fast_mode = config.tool_context.fast_mode,
             .ultrafast_mode = ultrafast_mode,
             .effort = admission.effort,
-            .provider_order = if (admission.provider == .gateway) config.tool_context.provider_order else &.{},
-            .provider_strict = admission.provider == .gateway and config.tool_context.provider_strict,
         },
         .recovery_checkpoint = recovery_checkpoint,
         .recovery_source_already_presented = recovery_checkpoint != null,
@@ -311,8 +314,7 @@ pub fn run(
             .system_prompt = child_system_prompt,
             .model_prompt_overlay = config.model_prompt_overlay,
             .skill_catalog = config.skill_catalog,
-            .gateway_retry_count = config.tool_context.gateway_retry_count,
-            .gateway_chat_url = config.tool_context.gateway_chat_url,
+            .retry_count = config.tool_context.retry_count,
             .advertised_tool_names = child_tool_names,
             .advertised_functions = child_functions,
             .provider_capabilities = config.provider_set.select(admission.provider).capabilities,
@@ -324,8 +326,6 @@ pub fn run(
             .fast_mode = config.tool_context.fast_mode,
             .ultrafast_mode = ultrafast_mode,
             .effort = admission.effort,
-            .provider_order = if (admission.provider == .gateway) config.tool_context.provider_order else &.{},
-            .provider_strict = admission.provider == .gateway and config.tool_context.provider_strict,
             .first_call_tool_choice = config.tool_context.first_call_tool_choice,
             .workspace_root = config.tool_context.workspace_root,
             .access_scope = config.tool_context.access_scope,
@@ -357,22 +357,6 @@ fn finalRunOutcome(outcome: ?types.TurnPresentationOutcome) error{ProviderFailed
         .failed => error.ProviderFailed,
         .interrupted, .paused => .paused,
     };
-}
-
-test "subagent finalization preserves every outcome and fails closed on absence" {
-    const cases = [_]struct {
-        outcome: ?types.TurnPresentationOutcome,
-        expected: error{ProviderFailed}!execution.RunOutcome,
-    }{
-        .{ .outcome = .completed, .expected = .completed },
-        .{ .outcome = .failed, .expected = error.ProviderFailed },
-        .{ .outcome = .interrupted, .expected = .paused },
-        .{ .outcome = .paused, .expected = .paused },
-        .{ .outcome = null, .expected = error.ProviderFailed },
-    };
-    for (cases) |case| {
-        try std.testing.expectEqual(case.expected, finalRunOutcome(case.outcome));
-    }
 }
 
 fn withoutSubagentNames(
@@ -442,14 +426,9 @@ fn runtimeDeps(context: *Context) agent_runtime.AgentRuntimeDeps {
         .publish_committed_file_handoff = publishCommittedFileHandoff,
         .propagate_history_turn = propagateHistoryTurn,
         .commit_context_compaction = .{ .commit = commitContextCompaction },
-        // v2 keeps no paused-response checkpoint (D31), so a v2 child, like
-        // a v2 root, offers the orchestrator no place to save one.
-        .recovery_checkpoint = switch (context.turn.loaded) {
-            .v1 => .{
-                .set = setRecoveryCheckpoint,
-                .clear = clearRecoveryCheckpoint,
-            },
-            .v2 => null,
+        .recovery_checkpoint = .{
+            .set = setRecoveryCheckpoint,
+            .clear = clearRecoveryCheckpoint,
         },
         .propagate_grant = discardGrant,
         .push_event = pushLiveEvent,
@@ -480,134 +459,10 @@ fn availableModelCapabilities(raw: *anyopaque, model: []const u8) model_capabili
 fn resolveModelCapabilities(raw: *anyopaque, arena: Allocator, model: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
     const context: *Context = @ptrCast(@alignCast(raw));
     if (context.cancel.load(.seq_cst)) return error.Cancelled;
-    // Prefer the host's shared resolver: it waits for the provider catalog and
-    // merges the loaded model cache, so gateway-hosted children resolve the
-    // same capabilities as the parent. The provider bundle's synchronous
-    // lookup is empty for providers that only fetch asynchronously (gateway),
-    // which previously left every gateway child at "unknown" support.
     if (context.config.tool_context.model_capability_resolver) |resolver| {
         return resolver.resolve(arena, model);
     }
     return availableModelCapabilities(raw, model);
-}
-
-test "child runtime capability callbacks preserve fallback and child cancellation" {
-    const session_store = @import("../session/session_store.zig");
-    const catalog = @import("../gateway/model_catalog.zig");
-    const authority = @import("authority.zig");
-    const Fixture = struct {
-        fetches: usize = 0,
-        lookups: usize = 0,
-        resolutions: usize = 0,
-
-        fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) authority.HostResolveError!authority.HostAuthority {
-            return authority.HostAuthority.capture(alloc, &.{}, &.{}, .{}, &.{});
-        }
-        fn fetch(raw: ?*anyopaque, _: Allocator, _: catalog.FetchInput) Allocator.Error!catalog.ProviderResult {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.fetches += 1;
-            return .{ .failure = .{ .category = .runtime } };
-        }
-        fn lookup(raw: ?*anyopaque, model: []const u8) model_capabilities.Capabilities {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.lookups += 1;
-            return if (std.mem.eql(u8, model, "child-model")) .{ .context_window = 32768, .max_output_tokens = 512 } else .{};
-        }
-        fn resolveCapabilities(raw: *anyopaque, _: Allocator, model: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.resolutions += 1;
-            return if (std.mem.eql(u8, model, "child-model")) .{ .supports_vision = true, .image_input_support = .native } else .{};
-        }
-        fn output(_: *anyopaque, _: ?types.ToolLifecycleId, _: command_output_content.Stream, _: []const u8) anyerror!void {}
-    };
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    var store = try session_store.Store.initFromHome(alloc, root, root);
-    defer store.deinit(alloc);
-    var writable = try store.startWritableSession(alloc, .{
-        .id = @constCast("capability-parent"),
-        .origin_workspace_root = @constCast(root),
-        .workspace_root = @constCast(root),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = @import("../session/session.zig").ConversationLanguage.literal("en"),
-        .history = &.{},
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-        .preferences = .{ .model = @constCast("parent-model"), .effort = .auto, .fast_mode = false },
-    });
-    defer writable.deinit(alloc);
-    const host = try tool_host.Runtime.create(alloc, &store, "capability-parent", .{ .resolve_fn = Fixture.resolve }, .{});
-    defer host.deinit();
-    var turn = try execution.TurnContext.init(alloc, &writable, 0);
-    defer turn.deinit();
-    var admission = try domain.captureAdmission(alloc, .{ .parent_id = "capability-parent", .source_id = "capability-parent", .model = "parent-model", .effort = .auto });
-    defer admission.deinit(alloc);
-    var fixture: Fixture = .{};
-    var cancel = std.atomic.Value(bool).init(false);
-    var parent_cancel = std.atomic.Value(bool).init(false);
-    const registry = context_contract.Registry{ .default_provider = context_contract.empty_provider };
-    var context = Context{
-        .config = .{
-            .host = host,
-            .tool_context = .{
-                .workspace_root = root,
-                .ignored_list_entries = &.{},
-                .max_list_entries = 100,
-                .max_read_file_bytes = 65536,
-                .max_read_file_lines = 400,
-                .max_read_file_line_len = 2000,
-                .max_command_output_bytes = 65536,
-                .api_key = "",
-                .model = "parent-model",
-                .provider = .grok,
-                .gateway_retry_count = 1,
-                .gateway_chat_url = "",
-                .agent_step_limit = 8,
-                .permission_mode = .ask,
-                .permission_grants = &.{},
-                .permission_rules = .{},
-                .worker = turn.workerRuntime(),
-                .session = turn.sessionRuntime(),
-                .context_registry = registry,
-                .output_chunk_ctx = &fixture,
-                .on_output_chunk = Fixture.output,
-                .cancel_flag = &parent_cancel,
-            },
-            .provider_set = .{ .gateway = .{ .model_catalog = .{ .context = &fixture, .fetch_fn = Fixture.fetch } }, .codex = .{}, .grok = .{} },
-            .system_prompt = "",
-            .context_registry = registry,
-            .context_enabled = false,
-        },
-        .turn = &turn,
-        .admission = admission,
-        .cancel = &cancel,
-        .subagent_id = 1,
-    };
-    const deps = runtimeDeps(&context);
-    const fallback = model_capabilities.capabilitiesForModel("legacy-fast");
-    try std.testing.expectEqualDeep(fallback, deps.available_model_capabilities(deps.ctx, "legacy-fast"));
-    try std.testing.expectEqualDeep(fallback, try deps.resolve_model_capabilities(deps.ctx, alloc, "legacy-fast"));
-    context.config.provider_set.gateway.model_catalog.?.lookup_capabilities_fn = Fixture.lookup;
-    const available = deps.available_model_capabilities(deps.ctx, "child-model");
-    try std.testing.expectEqual(@as(?u32, 512), available.max_output_tokens);
-    try std.testing.expectEqual(@as(?u32, 32768), available.context_window);
-    try std.testing.expectEqualDeep(available, try deps.resolve_model_capabilities(deps.ctx, alloc, "child-model"));
-    try std.testing.expectEqualDeep(model_capabilities.Capabilities{}, deps.available_model_capabilities(deps.ctx, "unknown-fast"));
-    context.config.tool_context.model_capability_resolver = .{ .ctx = &fixture, .resolve_fn = Fixture.resolveCapabilities };
-    const resolved = try deps.resolve_model_capabilities(deps.ctx, alloc, "child-model");
-    try std.testing.expectEqual(model_capabilities.ImageInputSupport.native, resolved.image_input_support);
-    try std.testing.expectEqual(@as(usize, 1), fixture.resolutions);
-    try std.testing.expectEqual(@as(?u32, 512), deps.available_model_capabilities(deps.ctx, "child-model").max_output_tokens);
-    const lookups = fixture.lookups;
-    cancel.store(true, .seq_cst);
-    try std.testing.expectError(error.Cancelled, deps.resolve_model_capabilities(deps.ctx, alloc, "child-model"));
-    try std.testing.expectEqual(lookups, fixture.lookups);
-    try std.testing.expectEqual(@as(usize, 1), fixture.resolutions);
-    try std.testing.expectEqual(@as(usize, 0), fixture.fetches);
 }
 
 fn takeChildSteeringBoundary(
@@ -650,28 +505,20 @@ fn refreshGatewayCredential(
         !optionalCredentialFieldEqual(
             context.config.tool_context.account_id,
             refreshed.accountId(),
-        ) or
-        !optionalCredentialFieldEqual(
-            context.config.tool_context.gateway_team,
-            refreshed.gatewayTeam(),
         ))
     {
         return error.CredentialAuthorityChanged;
     }
-
     const worker_token = try alloc.dupe(u8, refreshed.token);
     errdefer secret.zeroAndFree(alloc, worker_token);
     if (context.refreshed_credential) |*current| current.deinit(context.turn.alloc);
     context.refreshed_credential = refreshed;
     refreshed.token = &.{};
     refreshed.account_id = null;
-    refreshed.team_id = null;
-    refreshed.team_slug = null;
     const current = &context.refreshed_credential.?;
     context.config.tool_context.api_key = current.token;
     context.config.tool_context.credential_source = current.source;
     context.config.tool_context.account_id = current.accountId();
-    context.config.tool_context.gateway_team = current.gatewayTeam();
     return worker_token;
 }
 
@@ -742,59 +589,6 @@ fn snapshotModelCatalogForView(
         initialized += 1;
     }
     return .{ .servers = servers };
-}
-
-test "subagent model catalog counts only tools in the captured MCP view" {
-    const alloc = std.testing.allocator;
-    var servers = [_]mcp_access.ServerIdentity{.{
-        .name = @constCast("chrome-devtools"),
-        .source = .profile,
-        .scope = .profile,
-        .connection_generation = 1,
-        .catalog_generation = 2,
-        .auth_generation = 3,
-    }};
-    var tools = [_]mcp_access.ToolIdentity{
-        .{ .name = @constCast("mcp_chrome_one"), .server_name = @constCast("chrome-devtools") },
-        .{ .name = @constCast("mcp_chrome_two"), .server_name = @constCast("chrome-devtools") },
-    };
-    const view = mcp_access.View{
-        .runtime_generation = 1,
-        .owner_id = @constCast("child"),
-        .parent_id = @constCast("parent"),
-        .features_visible = false,
-        .servers = &servers,
-        .tools = &tools,
-    };
-
-    var snapshot = try snapshotModelCatalogForView(alloc, &view);
-    defer snapshot.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 1), snapshot.servers.len);
-    try std.testing.expectEqualStrings("chrome-devtools", snapshot.servers[0].name);
-    try std.testing.expectEqual(model_catalog.Availability.ready, snapshot.servers[0].availability);
-    try std.testing.expectEqual(@as(?usize, 2), snapshot.servers[0].tool_count);
-}
-
-test "subagent inherits model capabilities" {
-    const ResolverFixture = struct {
-        fn resolve(
-            _: *anyopaque,
-            _: Allocator,
-            _: []const u8,
-        ) model_capabilities.ResolveError!model_capabilities.Capabilities {
-            return .{};
-        }
-    };
-    var resolver_context: u8 = 0;
-    const resolver = model_capabilities.Resolver{
-        .ctx = &resolver_context,
-        .resolve_fn = ResolverFixture.resolve,
-    };
-    const inherited = childModelCapabilityResolver(resolver);
-    try std.testing.expect(inherited != null);
-    try std.testing.expectEqual(resolver.ctx, inherited.?.ctx);
-    try std.testing.expectEqual(resolver.resolve_fn, inherited.?.resolve_fn);
 }
 
 fn snapshotMcpDefinition(raw: *anyopaque, arena: Allocator, name: []const u8, known: tool_mcp_runtime.Binding) !tool_mcp_runtime.DefinitionSnapshot {

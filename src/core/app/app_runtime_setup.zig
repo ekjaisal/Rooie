@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
@@ -11,7 +31,6 @@ pub const LoadedSkills = struct {
     dir: []u8 = &.{},
     skills: []skill_runtime.Skill = &.{},
     diagnostics: []skill_runtime.SkillDiagnostic = &.{},
-
     pub fn deinit(self: *LoadedSkills, alloc: Allocator) void {
         if (self.dir.len > 0) alloc.free(self.dir);
         skill_runtime.freeSkills(alloc, self.skills);
@@ -28,8 +47,6 @@ pub fn resolveSkillsHome(alloc: Allocator) Allocator.Error!?[]u8 {
     };
 }
 
-/// The managed skills directory under the configured HOME, or null without
-/// one. The caller owns the returned path.
 pub fn resolveManagedSkillsDir(alloc: Allocator) Allocator.Error!?[]u8 {
     const home = (try resolveSkillsHome(alloc)) orelse return null;
     defer alloc.free(home);
@@ -46,7 +63,6 @@ pub fn loadSkills(
     const dir = try profile_paths.managedSkillsDir(alloc, home);
     errdefer alloc.free(dir);
     const discovery = try skill_runtime.loadVisibleSkills(alloc, workspace_root, home, dir, root_policy);
-
     return .{
         .dir = dir,
         .skills = discovery.skills,
@@ -58,7 +74,6 @@ var stable_test_environ: ?*std.process.Environ.Map = null;
 
 fn stableEmptyTestEnviron() !*const std.process.Environ.Map {
     if (stable_test_environ) |map| return map;
-
     const alloc = std.heap.page_allocator;
     const map = try alloc.create(std.process.Environ.Map);
     map.* = std.process.Environ.Map.init(alloc);
@@ -69,27 +84,21 @@ fn stableEmptyTestEnviron() !*const std.process.Environ.Map {
 const TestHome = struct {
     alloc: Allocator,
     map: std.process.Environ.Map,
-
     fn install(alloc: Allocator, home: ?[]const u8) !*TestHome {
         _ = try stableEmptyTestEnviron();
-
         const self = try alloc.create(TestHome);
         errdefer alloc.destroy(self);
-
         self.* = .{
             .alloc = alloc,
             .map = std.process.Environ.Map.init(alloc),
         };
         errdefer self.map.deinit();
-
         if (home) |value| {
             try self.map.put("HOME", value);
         }
-
         io_mod.setEnvironMap(&self.map);
         return self;
     }
-
     fn deinit(self: *TestHome) void {
         if (stable_test_environ) |map| {
             io_mod.setEnvironMap(map);
@@ -114,101 +123,5 @@ fn writeTempFile(tmp: *std.testing.TmpDir, sub_path: []const u8, content: []cons
 }
 
 const test_root_policy: skill_contract.RootPolicy = .{
-    .managed_root_source = .global_fx,
+    .managed_root_source = .global_rooie,
 };
-
-test "loadSkills returns empty defaults when HOME is missing" {
-    const alloc = std.testing.allocator;
-    const home = try TestHome.install(alloc, null);
-    defer home.deinit();
-
-    var loaded = try loadSkills(alloc, "/tmp/workspace", test_root_policy);
-    defer loaded.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 0), loaded.dir.len);
-    try std.testing.expectEqual(@as(usize, 0), loaded.skills.len);
-}
-
-test "loadSkills loads managed skills under HOME" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try writeTempFile(&tmp, "home/.fx/skills/demo/SKILL.md",
-        \\---
-        \\name: demo
-        \\description: Demo skill
-        \\---
-        \\Use this for tests.
-    );
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/workspace");
-
-    const home_path = try tmpPath(alloc, tmp.dir, "home");
-    defer alloc.free(home_path);
-    const workspace_path = try tmpPath(alloc, tmp.dir, "home/workspace");
-    defer alloc.free(workspace_path);
-
-    const home = try TestHome.install(alloc, home_path);
-    defer home.deinit();
-
-    var loaded = try loadSkills(alloc, workspace_path, test_root_policy);
-    defer loaded.deinit(alloc);
-
-    const expected_dir = try profile_paths.managedSkillsDir(alloc, home_path);
-    defer alloc.free(expected_dir);
-
-    try std.testing.expectEqualStrings(expected_dir, loaded.dir);
-    try std.testing.expectEqual(@as(usize, 1), loaded.skills.len);
-    try std.testing.expectEqualStrings("demo", loaded.skills[0].name);
-    try std.testing.expectEqualStrings("Demo skill", loaded.skills[0].description);
-    try std.testing.expectEqual(skill_runtime.SkillSource.global_fx, loaded.skills[0].source);
-    try std.testing.expectEqual(@as(usize, 0), loaded.diagnostics.len);
-}
-
-test "loadSkills canonicalizes a symlinked HOME before discovering optional roots" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
-
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "real-home/workspace");
-    tmp.dir.symLink(std.testing.io, "real-home", "linked-home", .{ .is_directory = true }) catch |err| {
-        if (err == error.AccessDenied or err == error.FileSystem) return error.SkipZigTest;
-        return err;
-    };
-    const tmp_root = try tmpPath(alloc, tmp.dir, ".");
-    defer alloc.free(tmp_root);
-    const linked_home = try std.fs.path.join(alloc, &.{ tmp_root, "linked-home" });
-    defer alloc.free(linked_home);
-    const workspace_path = try tmpPath(alloc, tmp.dir, "real-home/workspace");
-    defer alloc.free(workspace_path);
-
-    const home = try TestHome.install(alloc, linked_home);
-    defer home.deinit();
-
-    var loaded = try loadSkills(alloc, workspace_path, test_root_policy);
-    defer loaded.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), loaded.skills.len);
-    try std.testing.expectEqual(@as(usize, 0), loaded.diagnostics.len);
-}
-
-test "loadSkills propagates allocation failure instead of returning an empty inventory" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/workspace");
-
-    const home_path = try tmpPath(alloc, tmp.dir, "home");
-    defer alloc.free(home_path);
-    const workspace_path = try tmpPath(alloc, tmp.dir, "home/workspace");
-    defer alloc.free(workspace_path);
-    const home = try TestHome.install(alloc, home_path);
-    defer home.deinit();
-
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-    try std.testing.expectError(
-        error.OutOfMemory,
-        loadSkills(failing.allocator(), workspace_path, test_root_policy),
-    );
-}

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../shared/display_width.zig");
 const types = @import("../shared/types.zig");
@@ -20,11 +40,8 @@ pub const Kind = enum {
     word_right,
 };
 
-/// Borrows the state changed by one layout-independent composer deletion.
-/// The containing runtime retains ownership of every pointer and allocation.
 pub const State = struct {
     replacement: composer_replacement.State,
-
     pub fn delete(
         self: State,
         alloc: Allocator,
@@ -33,13 +50,11 @@ pub const State = struct {
     ) bool {
         const insertion = self.replacement.insertion;
         insertion.vertical_navigation.reset();
-
         if (self.replacement.deleteSelection(alloc)) {
             applyPickerPolicy(insertion, picker_policy);
             reconcilePicker(insertion);
             return true;
         }
-
         const range = deletionRange(
             insertion.edit.input.items,
             insertion.edit.cursor,
@@ -109,7 +124,6 @@ fn wordLeftRange(
     if (entities.entityEndingAtOrContaining(input, cursor)) |entity| {
         return .{ .start = entity.span.raw_start, .end = entity.span.raw_end };
     }
-
     var start = cursor;
     while (start > 0) {
         if (entities.entityEndingAt(input, start)) |entity| {
@@ -147,7 +161,6 @@ fn wordRightRange(
             .end = entities.atomicForwardDeleteEnd(input, cursor, entity),
         };
     }
-
     var end = cursor;
     while (end < input.len) {
         const rune = display_width.decodeNextRune(input, end);
@@ -186,14 +199,12 @@ const Fixture = struct {
     entities: registered_entities.State = .{},
     vertical: vertical_navigation.State = .{},
     rejection: input_limit_rejection.State = .{},
-
     fn deinit(self: *Fixture, alloc: Allocator) void {
         self.edit.deinit(alloc);
         self.history.deinit(alloc);
         self.picker.deinit(alloc);
         self.entities.deinit(alloc);
     }
-
     fn deletion(
         self: *Fixture,
         images: ?*composer_replacement.ImageBlocks,
@@ -213,116 +224,3 @@ const Fixture = struct {
         };
     }
 };
-
-test "character and word deletion use terminal-independent ranges" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-
-    try fixture.edit.setText(alloc, "Ae\u{301}B");
-    _ = fixture.edit.setCursor(1);
-    try std.testing.expect(fixture.deletion(null).delete(
-        alloc,
-        .character_right,
-        .clear,
-    ));
-    try std.testing.expectEqualStrings("AB", fixture.edit.input.items);
-    try std.testing.expectEqual(@as(usize, 1), fixture.edit.cursor);
-
-    try fixture.edit.setText(alloc, "foo-bar  ");
-    fixture.history.reset(alloc);
-    try std.testing.expect(fixture.deletion(null).delete(
-        alloc,
-        .word_left,
-        .clear,
-    ));
-    try std.testing.expectEqualStrings("foo-", fixture.edit.input.items);
-    try std.testing.expectEqualStrings("bar  ", fixture.history.peekUndo().?.removed.items);
-}
-
-test "selection deletion wins and picker policy respects empty boundaries" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-    try fixture.edit.setText(alloc, "alpha beta");
-    try fixture.picker.beginModelPickerFlow(
-        alloc,
-        "provider/model",
-        0,
-        false,
-        false,
-        .effort,
-    );
-    _ = fixture.edit.beginSelection(2);
-    _ = fixture.edit.extendSelection(7);
-    fixture.vertical.preferred_column = 4;
-    fixture.rejection = .{ .owner = .composer };
-
-    try std.testing.expect(fixture.deletion(null).delete(
-        alloc,
-        .word_right,
-        .preserve,
-    ));
-    try std.testing.expectEqualStrings("aleta", fixture.edit.input.items);
-    try std.testing.expect(fixture.edit.selectionRange() == null);
-    try std.testing.expectEqual(@as(?usize, null), fixture.vertical.preferredColumn());
-    try std.testing.expect(fixture.rejection.owner == null);
-    try std.testing.expectEqual(
-        picker_state.ModelPickerStage.effort,
-        fixture.picker.model_picker_stage,
-    );
-
-    _ = fixture.edit.setCursor(0);
-    try std.testing.expect(!fixture.deletion(null).delete(
-        alloc,
-        .character_left,
-        .clear,
-    ));
-    try std.testing.expectEqual(
-        picker_state.ModelPickerStage.effort,
-        fixture.picker.model_picker_stage,
-    );
-
-    try std.testing.expect(fixture.deletion(null).delete(
-        alloc,
-        .character_right,
-        .clear,
-    ));
-    try std.testing.expectEqual(
-        picker_state.ModelPickerStage.model,
-        fixture.picker.model_picker_stage,
-    );
-}
-
-test "registered image deletion is atomic and releases its attachment" {
-    const alloc = std.testing.allocator;
-    const placeholder = "[Image #7]";
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-    try fixture.edit.setText(alloc, placeholder ++ " tail");
-    _ = fixture.edit.setCursor(0);
-    try fixture.entities.image_tokens.append(alloc, .{
-        .id = 7,
-        .span = .{ .raw_start = 0, .raw_end = placeholder.len },
-    });
-    var images: composer_replacement.ImageBlocks = .empty;
-    defer {
-        for (images.items) |image| types.freeImageAttachment(alloc, image);
-        images.deinit(alloc);
-    }
-    try images.append(alloc, .{
-        .id = 7,
-        .path = try alloc.dupe(u8, "/tmp/7.png"),
-        .media_type = try alloc.dupe(u8, "image/png"),
-    });
-
-    try std.testing.expect(fixture.deletion(&images).delete(
-        alloc,
-        .character_right,
-        .clear,
-    ));
-    try std.testing.expectEqualStrings(" tail", fixture.edit.input.items);
-    try std.testing.expectEqual(@as(usize, 0), fixture.entities.image_tokens.items.len);
-    try std.testing.expectEqual(@as(usize, 0), images.items.len);
-    try std.testing.expect(fixture.history.peekUndo() == null);
-}

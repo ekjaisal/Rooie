@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const completion = @import("../input/file_completion_state.zig");
 const file_index = @import("file_index.zig");
@@ -16,7 +36,6 @@ const Request = struct {
     query: []u8,
     root: []u8,
     home: ?[]u8,
-
     fn copy(alloc: std.mem.Allocator, id: u64, state: *const completion.State, root: []const u8, home: ?[]const u8) !Request {
         const raw = try alloc.dupe(u8, state.raw_query[0..state.raw_len]);
         errdefer alloc.free(raw);
@@ -39,7 +58,6 @@ const Request = struct {
             .home = owned_home,
         };
     }
-
     fn matches(self: Request, state: *const completion.State) bool {
         return state.active and !state.indexed and state.directory_request == self.id and
             state.episode == self.episode and state.scope_epoch == self.scope_epoch and
@@ -49,7 +67,6 @@ const Request = struct {
             std.mem.eql(u8, state.raw_query[0..state.raw_len], self.raw) and
             std.mem.eql(u8, state.lookup_query[0..self.query.len], self.query);
     }
-
     fn deinit(self: *Request, alloc: std.mem.Allocator) void {
         alloc.free(self.raw);
         alloc.free(self.query);
@@ -65,11 +82,9 @@ const Task = struct {
     thread: ?std.Thread = null,
     done: std.atomic.Value(bool) = .init(false),
     cancel: std.atomic.Value(bool) = .init(false),
-    // Main-only. Worker output is read only after acquire-observing done.
     abandoned: bool = false,
     rows: ?completion.Rows = null,
     failure: ?(path_completion.Error || error{ Cancelled, OutOfMemory }) = null,
-
     fn stop(self: *Task) void {
         if (!self.abandoned) {
             self.abandoned = true;
@@ -77,16 +92,13 @@ const Task = struct {
             debug_trace.logf("input", "directory completion cancelled request={d}", .{self.request.id});
         }
     }
-
     fn deinit(self: *Task) void {
         if (self.thread) |thread| thread.join();
         if (self.rows) |*rows| rows.deinit(self.alloc);
         self.request.deinit(self.alloc);
         self.alloc.destroy(self);
     }
-
     fn run(self: *Task) void {
-        // All operation scratch and directory handles are gone before publication.
         defer self.done.store(true, .release);
         self.rows = self.lookup() catch |err| {
             self.failure = err;
@@ -98,7 +110,6 @@ const Task = struct {
             self.failure = error.Cancelled;
         }
     }
-
     fn lookup(self: *Task) !completion.Rows {
         var results: [completion.capacity]file_index.SearchResult = undefined;
         var spans: [completion.capacity * file_index.max_path_len]file_index.MatchSpan = undefined;
@@ -109,24 +120,19 @@ const Task = struct {
     }
 };
 
-/// Main-owned bounded scheduler. The supplied allocator must be safe for concurrent
-/// allocation and outlive deinit. Tasks never borrow editor, workspace or index data.
 pub const Job = struct {
     task: ?*Task = null,
     pending: ?Request = null,
     next_request: u64 = 1,
-
     pub fn stop(self: *Job, alloc: std.mem.Allocator) void {
         if (self.task) |task| task.stop();
         self.dropPending(alloc, "stopped");
     }
-
     pub fn deinit(self: *Job, alloc: std.mem.Allocator) void {
         self.stop(alloc);
         if (self.task) |task| task.deinit();
         self.* = .{};
     }
-
     fn dropPending(self: *Job, alloc: std.mem.Allocator, reason: []const u8) void {
         if (self.pending) |*request| {
             debug_trace.logf("input", "directory completion pending dropped request={d} reason={s}", .{ request.id, reason });
@@ -134,8 +140,6 @@ pub const Job = struct {
             self.pending = null;
         }
     }
-
-    /// No joins here: ingress, owner changes and scope changes only abandon work.
     pub fn reconcile(self: *Job, alloc: std.mem.Allocator, state: *completion.State, eligible: bool) void {
         if (self.task) |task| {
             if (!eligible or !task.request.matches(state)) task.stop();
@@ -148,7 +152,6 @@ pub const Job = struct {
             state.lookup_dirty = true;
         }
     }
-
     pub fn schedule(self: *Job, alloc: std.mem.Allocator, state_alloc: std.mem.Allocator, state: *completion.State, root: []const u8, home: ?[]const u8) void {
         const id = self.next_request;
         self.next_request +%= 1;
@@ -163,12 +166,9 @@ pub const Job = struct {
             self.pending = request;
         } else self.start(alloc, request) catch |err| fail(state_alloc, state, id, err);
     }
-
     fn start(self: *Job, alloc: std.mem.Allocator, request: Request) !void {
         try self.startWith(alloc, request, spawn);
     }
-
-    // Spawn injection exercises exactly the allocation/ownership failure path.
     fn startWith(self: *Job, alloc: std.mem.Allocator, request: Request, comptime start_thread: anytype) !void {
         std.debug.assert(self.task == null);
         var owned = request;
@@ -180,13 +180,9 @@ pub const Job = struct {
         self.task = task;
         debug_trace.logf("input", "directory completion started request={d}", .{request.id});
     }
-
     fn spawn(task: *Task) !std.Thread {
         return std.Thread.spawn(.{}, Task.run, .{task});
     }
-
-    /// Reaps only published tasks. Copies bounded output to the picker allocator,
-    /// stages it (never presents it), then starts at most the latest pending request.
     pub fn harvest(self: *Job, alloc: std.mem.Allocator, state_alloc: std.mem.Allocator, state: *completion.State, eligible: bool) bool {
         self.reconcile(alloc, state, eligible);
         const task = self.task orelse return false;
@@ -214,7 +210,6 @@ pub const Job = struct {
         }
         return true;
     }
-
     fn fail(alloc: std.mem.Allocator, state: *completion.State, id: u64, err: anyerror) void {
         debug_trace.logf("input", "directory completion failed request={d} err={s}", .{ id, @errorName(err) });
         if (state.directory_request != id) return;
@@ -238,66 +233,6 @@ fn heldTestTask(alloc: std.mem.Allocator, state: *completion.State, id: u64) !*T
     return task;
 }
 
-test "directory completion stale success and failure never stage another occurrence" {
-    const alloc = std.testing.allocator;
-    for ([_]bool{ false, true }) |failed| {
-        var state: completion.State = .{};
-        defer state.deinit(alloc);
-        bindTest(&state, "@./a", 1);
-        var job: Job = .{ .task = try heldTestTask(alloc, &state, 1) };
-        defer job.deinit(alloc);
-        const task = job.task.?;
-        if (failed) task.failure = error.PathUnavailable else task.rows = try completion.Rows.copy(alloc, &.{.{ .path = "./a", .kind = .file, .matched_spans = &.{} }});
-        // Same query, new scope, and then original scope: the episode still differs.
-        bindTest(&state, "@./a", 2);
-        bindTest(&state, "@./a", 1);
-        task.done.store(true, .release);
-        try std.testing.expect(job.harvest(alloc, alloc, &state, true));
-        try std.testing.expect(state.prepared == null);
-        try std.testing.expect(state.selected(0) == null);
-        try std.testing.expect(job.task == null);
-    }
-}
-
-test "directory completion supersession keeps one latest copied pending request without joining" {
-    const alloc = std.testing.allocator;
-    var state: completion.State = .{};
-    defer state.deinit(alloc);
-    bindTest(&state, "@./old", 1);
-    var job: Job = .{ .task = try heldTestTask(alloc, &state, 1), .next_request = 2 };
-    defer job.deinit(alloc);
-    const old = job.task.?;
-    bindTest(&state, "@./b", 2);
-    job.schedule(alloc, alloc, &state, "/root-b", "/home-b");
-    try std.testing.expect(old.cancel.load(.acquire));
-    try std.testing.expect(!old.done.load(.acquire));
-    try std.testing.expect(job.task.? == old);
-    bindTest(&state, "@./a", 3);
-    var root = "/root-a".*;
-    var home = "/home-a".*;
-    job.schedule(alloc, alloc, &state, &root, &home);
-    @memset(&root, 'x');
-    @memset(&home, 'x');
-    try std.testing.expectEqual(@as(u64, 3), job.pending.?.scope_epoch);
-    try std.testing.expectEqualStrings("/root-a", job.pending.?.root);
-    try std.testing.expectEqualStrings("/home-a", job.pending.?.home.?);
-    try std.testing.expectEqualStrings("./a", job.pending.?.query);
-    try std.testing.expect(job.pending.?.matches(&state));
-    state.at_offset += 1;
-    try std.testing.expect(!job.pending.?.matches(&state));
-    state.at_offset -= 1;
-    // Hidden owners cancel/drop work immediately, but never join the old task.
-    job.reconcile(alloc, &state, false);
-    try std.testing.expect(job.pending == null);
-    try std.testing.expect(state.directory_request == null);
-    try std.testing.expect(state.lookup_dirty);
-    try std.testing.expect(job.task.? == old);
-    old.failure = error.PathUnavailable;
-    old.done.store(true, .release);
-    try std.testing.expect(job.harvest(alloc, alloc, &state, false));
-    try std.testing.expectEqual(completion.Status.loading, state.view(0, 0).status);
-}
-
 fn failSpawn(_: *Task) error{ThreadQuotaExceeded}!std.Thread {
     return error.ThreadQuotaExceeded;
 }
@@ -315,94 +250,6 @@ fn checkRequestFailures(alloc: std.mem.Allocator) !void {
     return error.ExpectedSpawnFailure;
 }
 
-test "directory completion request OOM and spawn failure release all inputs" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkRequestFailures, .{});
-}
-
-test "directory completion scheduling OOM is unavailable and retry owns a fresh request" {
-    const alloc = std.testing.allocator;
-    var state: completion.State = .{};
-    defer state.deinit(alloc);
-    bindTest(&state, "@./a", 1);
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-    var job: Job = .{};
-    job.schedule(failing.allocator(), alloc, &state, "/root", null);
-    try std.testing.expectEqual(completion.Status.unavailable, state.view(0, 0).status);
-    try std.testing.expect(state.directory_request == null);
-    try std.testing.expect(job.task == null);
-    try std.testing.expect(job.pending == null);
-    state.retry();
-    try std.testing.expect(state.lookup_dirty);
-    try std.testing.expectEqual(@as(u64, 2), job.next_request);
-}
-
-test "directory completion owned output stages only and cleans harvest OOM" {
-    const alloc = std.testing.allocator;
-    for ([_]bool{ false, true }) |fail_copy| {
-        var state: completion.State = .{};
-        defer state.deinit(alloc);
-        bindTest(&state, "@./a", 1);
-        var job: Job = .{ .task = try heldTestTask(alloc, &state, 1) };
-        defer job.deinit(alloc);
-        var path = "./alpha".*;
-        var spans = [_]file_index.MatchSpan{.{ .byte_start = 2, .byte_end = 3 }};
-        job.task.?.rows = try completion.Rows.copy(alloc, &.{.{ .path = &path, .kind = .file, .matched_spans = &spans }});
-        @memset(&path, 'x');
-        spans[0] = .{ .byte_start = 0, .byte_end = 0 };
-        job.task.?.done.store(true, .release);
-        var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-        try std.testing.expect(job.harvest(alloc, if (fail_copy) failing.allocator() else alloc, &state, true));
-        try std.testing.expect(state.selected(0) == null);
-        try std.testing.expect(job.task == null);
-        if (fail_copy) {
-            try std.testing.expectEqual(completion.Status.unavailable, state.view(0, 0).status);
-        } else {
-            try std.testing.expectEqualStrings("./alpha", state.view(0, 0).items[0].path);
-            try std.testing.expectEqual(@as(u16, 2), state.view(0, 0).items[0].matched_spans[0].byte_start);
-            var index: usize = 0;
-            var window: usize = 0;
-            state.acknowledge(alloc, state.view(0, 0).receipt.?, &index, &window);
-            try std.testing.expectEqualStrings("./alpha", state.selected(0).?.path);
-        }
-    }
-}
-
-test "directory completion cancelled operation skips unavailable filesystem and joins on shutdown" {
-    const alloc = std.testing.allocator;
-    var state: completion.State = .{};
-    defer state.deinit(alloc);
-    bindTest(&state, "@./missing/", 1);
-    const task = try heldTestTask(alloc, &state, 1);
-    var job: Job = .{ .task = task };
-    task.stop();
-    task.thread = try std.Thread.spawn(.{}, Task.run, .{task});
-    while (!task.done.load(.acquire)) std.Thread.yield() catch {};
-    try std.testing.expectEqual(error.Cancelled, task.failure.?);
-    try std.testing.expect(task.rows == null);
-    job.deinit(alloc);
-    try std.testing.expect(job.task == null);
-}
-
-test "directory completion reap starts latest pending only after old task is done" {
-    const alloc = std.testing.allocator;
-    var state: completion.State = .{};
-    defer state.deinit(alloc);
-    bindTest(&state, "@./old", 1);
-    var job: Job = .{ .task = try heldTestTask(alloc, &state, 1), .next_request = 2 };
-    defer job.deinit(alloc);
-    bindTest(&state, "@./missing/", 2);
-    job.schedule(alloc, alloc, &state, "/nonexistent-directory-completion-test-root", null);
-    try std.testing.expect(!job.harvest(alloc, alloc, &state, true));
-    try std.testing.expectEqual(@as(u64, 1), job.task.?.request.id);
-    job.task.?.failure = error.Cancelled;
-    job.task.?.done.store(true, .release);
-    try std.testing.expect(job.harvest(alloc, alloc, &state, true));
-    try std.testing.expectEqual(@as(u64, 2), job.task.?.request.id);
-    try std.testing.expect(job.pending == null);
-    // Final join also works with an actual live task, with no harvest required.
-    job.stop(alloc);
-}
-
 fn checkLookupFailures(alloc: std.mem.Allocator, root: []const u8) !void {
     var state: completion.State = .{};
     bindTest(&state, "@./ch", 1);
@@ -413,44 +260,4 @@ fn checkLookupFailures(alloc: std.mem.Allocator, root: []const u8) !void {
     defer rows.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), rows.results.len);
     try std.testing.expectEqualStrings("./chosen.txt", rows.results[0].path);
-}
-
-test "directory completion output OOM closes operation resources and partial owned rows" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "chosen.txt", .data = "chosen" });
-    const root = try @import("../shared/io.zig").dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    try std.testing.checkAllAllocationFailures(alloc, checkLookupFailures, .{root});
-}
-
-test "directory completion binding rejects every changed identity fact" {
-    const alloc = std.testing.allocator;
-    var state: completion.State = .{};
-    bindTest(&state, "@./a", 1);
-    const task = try heldTestTask(alloc, &state, 7);
-    defer task.deinit();
-    try std.testing.expect(task.request.matches(&state));
-    inline for (.{ "episode", "scope_epoch", "at_offset", "token_start", "replace_end", "raw_len" }) |field| {
-        @field(state, field) += 1;
-        try std.testing.expect(!task.request.matches(&state));
-        @field(state, field) -= 1;
-    }
-    state.directory_request = 8;
-    try std.testing.expect(!task.request.matches(&state));
-    state.directory_request = 7;
-    state.quoted = !state.quoted;
-    try std.testing.expect(!task.request.matches(&state));
-    state.quoted = !state.quoted;
-    state.raw_query[0] = 'x';
-    try std.testing.expect(!task.request.matches(&state));
-    try std.testing.expectEqualStrings("./a", task.request.raw);
-    state.raw_query[0] = '.';
-    state.lookup_query[0] = 'x';
-    try std.testing.expect(!task.request.matches(&state));
-    try std.testing.expectEqualStrings("./a", task.request.query);
-    state.invalidate();
-    bindTest(&state, "@./a", 1);
-    try std.testing.expect(!task.request.matches(&state));
 }

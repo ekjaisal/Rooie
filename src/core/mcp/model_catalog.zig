@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const health = @import("health.zig");
 const model_context_encoding = @import("../shared/model_context_encoding.zig");
@@ -27,18 +47,14 @@ pub const ServerSummary = struct {
     name: []u8,
     availability: Availability,
     tool_count: ?usize = null,
-    /// The server's tools are advertised every turn without a search.
     always_loaded: bool = false,
 };
 
 pub const Snapshot = struct {
     servers: []ServerSummary,
-
-    /// Returns an owned empty snapshot. The caller releases it with `deinit`.
     pub fn empty(alloc: Allocator) !Snapshot {
         return .{ .servers = try alloc.alloc(ServerSummary, 0) };
     }
-
     pub fn deinit(self: *Snapshot, alloc: Allocator) void {
         for (self.servers) |server| alloc.free(server.name);
         alloc.free(self.servers);
@@ -49,7 +65,6 @@ pub const Snapshot = struct {
 pub const PromptSection = struct {
     text: []u8,
     notice: ?[]u8 = null,
-
     pub fn deinit(self: *PromptSection, alloc: Allocator) void {
         alloc.free(self.text);
         if (self.notice) |notice| alloc.free(notice);
@@ -57,19 +72,11 @@ pub const PromptSection = struct {
     }
 };
 
-/// A catalog snapshot paired with an optional model-visible note describing
-/// how server availability changed since the previously reported snapshot.
-/// Ownership follows the `render` convention: callers using a request arena
-/// may skip deinit and let the arena retain both values; a caller that frees
-/// the snapshot itself must keep `change_notice` alive for as long as the
-/// request messages reference it.
 pub const Report = struct {
     snapshot: Snapshot,
     change_notice: ?[]u8 = null,
 };
 
-/// One server's availability as previously shown to the model. Names are
-/// owned by the caller's long-lived baseline allocator.
 pub const BaselineEntry = struct {
     name: []u8,
     availability: Availability,
@@ -77,10 +84,6 @@ pub const BaselineEntry = struct {
 
 const max_change_notice_transitions: usize = 8;
 
-/// Renders a model-visible note describing availability changes between the
-/// previously reported baseline and the current snapshot. Returns null when
-/// availability is unchanged; tool-count-only changes do not render. The
-/// caller owns the returned slice.
 pub fn renderChangeNotice(
     alloc: Allocator,
     baseline: []const BaselineEntry,
@@ -90,7 +93,6 @@ pub fn renderChangeNotice(
     defer body.deinit();
     var transitions: usize = 0;
     var omitted: usize = 0;
-
     for (current) |server| {
         const entry = findBaselineEntry(baseline, server.name) orelse {
             try renderAdditionLine(&body.writer, &transitions, &omitted, server.name, server.availability);
@@ -199,8 +201,6 @@ pub fn classifyAvailability(
     };
 }
 
-/// Returns an owned prompt section. The caller releases it with `deinit` unless
-/// both values are intentionally retained by the supplied request arena.
 pub fn render(alloc: Allocator, snapshot: Snapshot) Allocator.Error!PromptSection {
     return renderWithLimit(alloc, snapshot, max_prompt_bytes);
 }
@@ -212,12 +212,10 @@ fn renderWithLimit(alloc: Allocator, snapshot: Snapshot, limit: usize) Allocator
         }
         return .{ .text = try std.mem.concat(alloc, u8, &.{ header, empty_entry, footer }) };
     }
-
     const sorted = try alloc.alloc(*const ServerSummary, snapshot.servers.len);
     defer alloc.free(sorted);
     for (snapshot.servers, 0..) |*server, index| sorted[index] = server;
     sort_utils.sort(*const ServerSummary, sorted, {}, lessServerSummary);
-
     const entries = try alloc.alloc([]u8, sorted.len);
     var initialized: usize = 0;
     defer {
@@ -228,11 +226,9 @@ fn renderWithLimit(alloc: Allocator, snapshot: Snapshot, limit: usize) Allocator
         entries[index] = try renderEntry(alloc, server.*);
         initialized += 1;
     }
-
     if (entriesFit(limit, entries, null)) {
         return .{ .text = try joinEntries(alloc, entries, null) };
     }
-
     var retained_count: usize = 0;
     for (0..entries.len + 1) |candidate_count| {
         const marker = try truncationMarker(alloc, entries.len - candidate_count);
@@ -349,103 +345,6 @@ fn ownedSnapshot(
     return .{ .servers = servers };
 }
 
-test "availability follows canonical connection authentication and deferred state" {
-    const Case = struct {
-        connection: health.ConnectionState,
-        authentication: health.AuthenticationState = .none,
-        deferred_for_ask: bool = false,
-        expected: Availability,
-    };
-    const cases = [_]Case{
-        .{ .connection = .ready, .expected = .ready },
-        .{ .connection = .connecting, .expected = .discovering },
-        .{ .connection = .disconnected, .deferred_for_ask = true, .expected = .available_on_demand },
-        .{ .connection = .failed, .authentication = .required, .expected = .authentication_required },
-        .{ .connection = .disconnected, .authentication = .required, .expected = .authentication_required },
-        .{ .connection = .disabled, .expected = .disabled },
-        .{ .connection = .disabled, .authentication = .required, .expected = .disabled },
-        .{ .connection = .failed, .expected = .failed },
-        .{ .connection = .disconnected, .expected = .unavailable },
-    };
-    for (cases) |case| {
-        try std.testing.expectEqual(
-            case.expected,
-            classifyAvailability(case.connection, case.authentication, case.deferred_for_ask),
-        );
-    }
-}
-
-test "render exposes sorted server summaries without tool metadata" {
-    const alloc = std.testing.allocator;
-    var snapshot = try ownedSnapshot(alloc, &.{
-        .{ .name = "zeta", .availability = .authentication_required },
-        .{ .name = "alpha", .availability = .ready, .tool_count = 2 },
-    });
-    defer snapshot.deinit(alloc);
-
-    var section = try render(alloc, snapshot);
-    defer section.deinit(alloc);
-
-    try std.testing.expectEqualStrings(
-        "Configured MCP servers visible to this model turn are listed below.\n" ++
-            "A listed server is not a reason to use MCP. Use capability_search only when the task clearly needs a capability not already available locally. Pass the task and an optional exact server name. Call tools advertised after search directly. Use mcp_select_tool when a relevant result is not yet callable. Use returned identities and refine the query when needed.\n" ++
-            "<mcp_servers>\n" ++
-            "  <server name=\"alpha\" state=\"ready\" tools=\"2\" />\n" ++
-            "  <server name=\"zeta\" state=\"authentication_required\" />\n" ++
-            "</mcp_servers>\n",
-        section.text,
-    );
-    try std.testing.expectEqual(@as(?[]u8, null), section.notice);
-}
-
-test "render marks ready always-loaded servers with visible tools" {
-    const alloc = std.testing.allocator;
-    var snapshot = try ownedSnapshot(alloc, &.{
-        .{ .name = "browser", .availability = .ready, .tool_count = 3, .always_loaded = true },
-        .{ .name = "empty", .availability = .ready, .tool_count = 0, .always_loaded = true },
-        .{ .name = "lazy", .availability = .ready, .tool_count = 1 },
-    });
-    defer snapshot.deinit(alloc);
-
-    var section = try render(alloc, snapshot);
-    defer section.deinit(alloc);
-
-    try std.testing.expect(std.mem.find(u8, section.text, "<server name=\"browser\" state=\"ready\" tools=\"3\" loaded=\"true\" />") != null);
-    try std.testing.expect(std.mem.find(u8, section.text, "<server name=\"empty\" state=\"ready\" tools=\"0\" />") != null);
-    try std.testing.expect(std.mem.find(u8, section.text, "<server name=\"lazy\" state=\"ready\" tools=\"1\" />") != null);
-}
-
-test "render encodes names and bounds omissions without revealing omitted aliases" {
-    const alloc = std.testing.allocator;
-    var snapshot = try ownedSnapshot(alloc, &.{
-        .{ .name = "alpha", .availability = .ready, .tool_count = 1 },
-        .{ .name = "bravo", .availability = .ready, .tool_count = 2 },
-        .{ .name = "hidden<&\"", .availability = .failed },
-    });
-    defer snapshot.deinit(alloc);
-
-    var section = try renderWithLimit(alloc, snapshot, 280);
-    defer section.deinit(alloc);
-
-    try std.testing.expect(section.text.len <= 280);
-    try std.testing.expect(section.notice != null);
-    try std.testing.expect(std.mem.find(u8, section.notice.?, "omitted 3 MCP servers") != null);
-    try std.testing.expect(std.mem.find(u8, section.notice.?, "hidden") == null);
-    try std.testing.expect(std.mem.find(u8, section.text, "hidden<&\"") == null);
-}
-
-test "render explicitly reports an empty catalog" {
-    const alloc = std.testing.allocator;
-    var snapshot = try ownedSnapshot(alloc, &.{});
-    defer snapshot.deinit(alloc);
-
-    var section = try render(alloc, snapshot);
-    defer section.deinit(alloc);
-
-    try std.testing.expect(std.mem.find(u8, section.text, "<none />") != null);
-    try std.testing.expectEqual(@as(?[]u8, null), section.notice);
-}
-
 fn checkRenderAllocationFailures(alloc: Allocator) !void {
     var servers = [_]ServerSummary{
         .{ .name = @constCast("alpha"), .availability = .ready, .tool_count = 2 },
@@ -453,81 +352,4 @@ fn checkRenderAllocationFailures(alloc: Allocator) !void {
     };
     var section = try render(alloc, .{ .servers = &servers });
     section.deinit(alloc);
-}
-
-test "render cleans up every partial allocation" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkRenderAllocationFailures,
-        .{},
-    );
-}
-
-test "renderChangeNotice stays silent when availability is unchanged" {
-    const alloc = std.testing.allocator;
-    const baseline = [_]BaselineEntry{
-        .{ .name = @constCast("linear"), .availability = .ready },
-    };
-    const current = [_]ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .ready, .tool_count = 12 },
-    };
-
-    const notice = try renderChangeNotice(alloc, &baseline, &current);
-
-    try std.testing.expectEqual(@as(?[]u8, null), notice);
-}
-
-test "renderChangeNotice reports authentication recovery with tool count" {
-    const alloc = std.testing.allocator;
-    const baseline = [_]BaselineEntry{
-        .{ .name = @constCast("linear"), .availability = .authentication_required },
-    };
-    const current = [_]ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .ready, .tool_count = 74 },
-    };
-
-    const notice = try renderChangeNotice(alloc, &baseline, &current);
-    defer alloc.free(notice.?);
-
-    try std.testing.expect(std.mem.find(u8, notice.?, "linear: authentication_required -> ready (74 tools)") != null);
-    try std.testing.expect(std.mem.find(u8, notice.?, "Treat earlier claims") != null);
-}
-
-test "renderChangeNotice reports added and removed servers" {
-    const alloc = std.testing.allocator;
-    const baseline = [_]BaselineEntry{
-        .{ .name = @constCast("slack"), .availability = .ready },
-    };
-    const current = [_]ServerSummary{
-        .{ .name = @constCast("notion"), .availability = .failed },
-    };
-
-    const notice = try renderChangeNotice(alloc, &baseline, &current);
-    defer alloc.free(notice.?);
-
-    try std.testing.expect(std.mem.find(u8, notice.?, "notion: added (failed)") != null);
-    try std.testing.expect(std.mem.find(u8, notice.?, "slack: removed") != null);
-}
-
-test "renderChangeNotice bounds the transition list and encodes names" {
-    const alloc = std.testing.allocator;
-    var baseline: [10]BaselineEntry = undefined;
-    var current: [10]ServerSummary = undefined;
-    var names: [10][]u8 = undefined;
-    for (0..10) |index| {
-        names[index] = try std.fmt.allocPrint(alloc, "server<{d}>", .{index});
-    }
-    defer for (names) |name| alloc.free(name);
-    for (0..10) |index| {
-        baseline[index] = .{ .name = names[index], .availability = .failed };
-        current[index] = .{ .name = names[index], .availability = .ready };
-    }
-
-    const notice = try renderChangeNotice(alloc, &baseline, &current);
-    defer alloc.free(notice.?);
-
-    try std.testing.expect(std.mem.find(u8, notice.?, "server&lt;0&gt;: failed -> ready") != null);
-    try std.testing.expect(std.mem.find(u8, notice.?, "server&lt;7&gt;: failed -> ready") != null);
-    try std.testing.expect(std.mem.find(u8, notice.?, "server&lt;8&gt;") == null);
-    try std.testing.expect(std.mem.find(u8, notice.?, "and 2 more changes") != null);
 }

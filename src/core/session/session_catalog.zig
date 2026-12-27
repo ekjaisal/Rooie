@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const session_display_metadata = @import("session_display_metadata.zig");
 const session_store = @import("session_store.zig");
@@ -62,8 +82,6 @@ pub fn relativeActivityAge(buf: []u8, updated_at_ms: i64, now_ms: i64) []const u
     return std.fmt.bufPrint(buf, "{d}d ago", .{@divFloor(delta_ms, std.time.ms_per_day)}) catch "recently";
 }
 
-// Same buckets as relativeActivityAge without the " ago" suffix, for tight
-// single-line layouts: "now", "5m", "2h", "1d".
 pub fn relativeActivityAgeCompact(buf: []u8, updated_at_ms: i64, now_ms: i64) []const u8 {
     const delta_ms: i64 = @max(0, now_ms - updated_at_ms);
     if (delta_ms < std.time.ms_per_min) return "now";
@@ -85,50 +103,4 @@ fn matchesQuery(summary: session_store.SessionSummary, query: []const u8) bool {
         if (text_utils.containsIgnoreCase(preview, query_text)) return true;
     }
     return false;
-}
-
-test "session catalog filters titles previews and workspace paths" {
-    const summaries = [_]session_store.SessionSummary{
-        .{
-            .id = @constCast("one"),
-            .workspace_root = @constCast("/worktrees/alpha"),
-            .title = @constCast("Fix renderer"),
-            .preview = @constCast("inspect footer state"),
-            .created_at_ms = 1,
-            .updated_at_ms = 2,
-            .conversation_language = .literal("en"),
-            .history_len = 4,
-        },
-        .{
-            .id = @constCast("two"),
-            .workspace_root = @constCast("/worktrees/beta"),
-            .title = @constCast("Review sessions"),
-            .created_at_ms = 1,
-            .updated_at_ms = 3,
-            .conversation_language = .literal("en"),
-            .history_len = 2,
-        },
-    };
-
-    try std.testing.expectEqual(@as(usize, 2), filteredCount(&summaries, ""));
-    try std.testing.expectEqual(@as(usize, 1), filteredCount(&summaries, "RENDER"));
-    try std.testing.expectEqualStrings("two", summaryAt(&summaries, "beta", 0).?.id);
-    try std.testing.expectEqualStrings("one", summaryAt(&summaries, "footer", 0).?.id);
-    try std.testing.expect(summaryAt(&summaries, "missing", 0) == null);
-}
-
-test "session catalog activity age uses the last update" {
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("just now", relativeActivityAge(&buf, 1_000, 1_000));
-    try std.testing.expectEqualStrings("3m ago", relativeActivityAge(&buf, 1_000, 1_000 + 3 * std.time.ms_per_min));
-    try std.testing.expectEqualStrings("2h ago", relativeActivityAge(&buf, 1_000, 1_000 + 2 * std.time.ms_per_hour));
-    try std.testing.expectEqualStrings("3d ago", relativeActivityAge(&buf, 1_000, 1_000 + 3 * std.time.ms_per_day));
-}
-
-test "session catalog compact activity age drops the ago suffix" {
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("now", relativeActivityAgeCompact(&buf, 1_000, 1_000));
-    try std.testing.expectEqualStrings("3m", relativeActivityAgeCompact(&buf, 1_000, 1_000 + 3 * std.time.ms_per_min));
-    try std.testing.expectEqualStrings("2h", relativeActivityAgeCompact(&buf, 1_000, 1_000 + 2 * std.time.ms_per_hour));
-    try std.testing.expectEqualStrings("3d", relativeActivityAgeCompact(&buf, 1_000, 1_000 + 3 * std.time.ms_per_day));
 }

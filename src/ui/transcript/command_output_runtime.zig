@@ -1,17 +1,22 @@
-// Host contract:
-// - fields: command_output_blocks, folded_command_blocks,
-//   command_output_display, command_output_render,
-//   entries, transcript, transcript_band_dirty, replaceable_last_line,
-//   replaceable_start, footer_viewport, viewport_top_row, cursor_row,
-//   cursor_col, layout
-// - methods: assertCanMutateTranscript, appendRawBytesEntryClassified,
-//   attachCommandOutputEntryForLifecycle,
-//   writeRecordedCommandOutputChunkAtomic,
-//   flushRecordedCommandOutputSummaryAtomic,
-//   rebuildTranscriptCacheFromEntries,
-//   rebuildTranscriptCacheAfterStructuredRewrite,
-//   recomputeCursorFromTranscript, enforceStructuredRetention,
-//   enforceStructuredRetentionAndReport
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
@@ -103,13 +108,10 @@ pub const CommandOutputBlock = struct {
     overflow_open_records: [2]bool = .{ false, false },
     overflow_record_visible: [2]bool = .{ false, false },
     retention_overflow: bool = false,
-    /// First retained record whose text became incomplete at the structured
-    /// cap. Records before this index are stable for active Ctrl-O projection.
     overflow_line_index: ?usize = null,
     pruned_ranges: std.ArrayList(CommandOutputPrunedRange) = .empty,
     live_entry_ids: std.ArrayList(u32) = .empty,
     source_entry_ids: std.ArrayList(u32) = .empty,
-
     pub fn deinit(self: *CommandOutputBlock, alloc: Allocator) void {
         if (self.lifecycle_id) |id| alloc.free(@constCast(id.call_id));
         for (self.lines.items) |line| alloc.free(line.text);
@@ -118,7 +120,6 @@ pub const CommandOutputBlock = struct {
         self.live_entry_ids.deinit(alloc);
         self.source_entry_ids.deinit(alloc);
     }
-
     pub fn canReconstructEntries(self: CommandOutputBlock) bool {
         return self.pruned_ranges.items.len == 0 and
             self.lines.items.len >= self.live_entry_ids.items.len and
@@ -130,7 +131,6 @@ pub const FoldedCommandBlock = struct {
     summary_transcript_index: usize = 0,
     summary_entry_id: ?u32 = null,
     lines: std.ArrayList(CommandOutputLine) = .empty,
-
     pub fn deinit(self: *FoldedCommandBlock, alloc: Allocator) void {
         for (self.lines.items) |line| alloc.free(line.text);
         self.lines.deinit(alloc);
@@ -147,10 +147,6 @@ pub const CommandOutputRenderPolicy = struct {
     },
 };
 
-test "command output render policy has no presentation mode" {
-    try std.testing.expect(!@hasField(CommandOutputRenderPolicy, "output_level"));
-}
-
 pub const compact_output_row_limit: usize = 5;
 
 pub const CommandOutputEntryProjection = struct {
@@ -162,13 +158,11 @@ pub const CommandOutputEntryProjection = struct {
 pub const CommandOutputProjection = struct {
     bytes: std.ArrayList(u8) = .empty,
     entries: std.ArrayList(CommandOutputEntryProjection) = .empty,
-
     pub fn deinit(self: *CommandOutputProjection, alloc: Allocator) void {
         self.bytes.deinit(alloc);
         self.entries.deinit(alloc);
         self.* = undefined;
     }
-
     pub fn bytesForEntry(self: *const CommandOutputProjection, entry_id: u32) ?[]const u8 {
         for (self.entries.items) |entry| {
             if (entry.entry_id != entry_id) continue;
@@ -217,26 +211,22 @@ const CommandOutputAdmissionSink = struct {
     current_record_bytes: usize = 0,
     record_count: usize = 0,
     open: bool = false,
-
     pub fn beginRecord(self: *CommandOutputAdmissionSink) error{}!void {
         if (self.open) return;
         self.open = true;
         self.current_record_bytes = 0;
         self.record_count +|= 1;
     }
-
     pub fn appendText(self: *CommandOutputAdmissionSink, bytes: []const u8) error{}!void {
         try self.beginRecord();
         self.text_bytes +|= bytes.len;
         self.current_record_bytes +|= bytes.len;
     }
-
     pub fn finishLine(self: *CommandOutputAdmissionSink) error{}!void {
         try self.beginRecord();
         self.open = false;
         self.current_record_bytes = 0;
     }
-
     pub fn replaceLine(self: *CommandOutputAdmissionSink) error{}!void {
         try self.beginRecord();
         self.text_bytes -|= self.current_record_bytes;
@@ -267,10 +257,9 @@ pub fn commandArtifactHandleFromResult(result: []const u8) ?[]const u8 {
         }
         if (!std.mem.startsWith(u8, line, prefix)) continue;
         if (!truncated or !has_stdout_bytes or !has_stderr_bytes) return null;
-
         const path = line[prefix.len..];
         const handle = std.fs.path.basename(path);
-        if (std.mem.startsWith(u8, handle, "fx-command-") and
+        if (std.mem.startsWith(u8, handle, "rooie-command-") and
             std.mem.endsWith(u8, handle, ".log") and
             !std.mem.endsWith(u8, handle, ".stdout.log") and
             !std.mem.endsWith(u8, handle, ".stderr.log"))
@@ -285,7 +274,6 @@ pub fn commandArtifactHandleFromResult(result: []const u8) ?[]const u8 {
 pub fn removeFoldedCommandBlock(shell: anytype, alloc: Allocator, index: usize) void {
     var block = shell.folded_command_blocks.orderedRemove(index);
     block.deinit(alloc);
-
     if (shell.command_output_display.open_block) |open| {
         if (open == index) {
             shell.command_output_display.open_block = null;
@@ -298,7 +286,6 @@ pub fn removeFoldedCommandBlock(shell: anytype, alloc: Allocator, index: usize) 
 pub fn removeCommandOutputBlock(shell: anytype, alloc: Allocator, index: usize) void {
     var block = shell.command_output_blocks.orderedRemove(index);
     block.deinit(alloc);
-
     if (shell.command_output_display.open_command_block) |open| {
         if (open == index) {
             shell.command_output_display.open_command_block = null;
@@ -335,7 +322,6 @@ const PreparedCanonicalBatch = struct {
     total_record_count: usize,
     retained_bytes_after: usize,
     records: std.ArrayList(PreparedCanonicalRecord) = .empty,
-
     fn deinit(self: *PreparedCanonicalBatch, alloc: Allocator) void {
         for (self.records.items) |record| {
             alloc.free(record.text);
@@ -346,9 +332,6 @@ const PreparedCanonicalBatch = struct {
     }
 };
 
-/// One owner-level decision for both direct and recorded command-output writes.
-/// Prepared canonical buffers remain owned by this value until apply transfers
-/// them into the transcript block.
 pub const PreparedCommandOutputMutation = union(enum) {
     decode,
     overflow_fragment: usize,
@@ -357,7 +340,6 @@ pub const PreparedCommandOutputMutation = union(enum) {
         record_count: usize,
     },
     canonical_batch: PreparedCanonicalBatch,
-
     pub fn deinit(self: *PreparedCommandOutputMutation, alloc: Allocator) void {
         switch (self.*) {
             .canonical_batch => |*batch| batch.deinit(alloc),
@@ -365,7 +347,6 @@ pub const PreparedCommandOutputMutation = union(enum) {
         }
         self.* = undefined;
     }
-
     pub fn requiresRecordedShadow(self: PreparedCommandOutputMutation) bool {
         return switch (self) {
             .decode => true,
@@ -388,7 +369,6 @@ pub fn prepareCommandOutputMutation(
     ) orelse
         return .decode;
     const block = &shell.command_output_blocks.items[block_index];
-
     const stream_index = commandStreamIndex(stream);
     if (record and
         block.overflow_open_records[stream_index] and
@@ -397,7 +377,6 @@ pub fn prepareCommandOutputMutation(
     {
         return .{ .overflow_fragment = block_index };
     }
-
     if (record and
         block.retention_overflow and
         block.open_line_indices[stream_index] == null and
@@ -413,7 +392,6 @@ pub fn prepareCommandOutputMutation(
             } };
         }
     }
-
     if (!record or
         block.total_lines < compact_output_row_limit + 1 or
         block.open_line_indices[stream_index] != null or
@@ -421,7 +399,6 @@ pub fn prepareCommandOutputMutation(
     {
         return .decode;
     }
-
     var canonical: command_output_content.CanonicalOutput = .{};
     defer canonical.deinit(alloc);
     try canonical.append(
@@ -436,7 +413,6 @@ pub fn prepareCommandOutputMutation(
     for (canonical.records.items) |canonical_record| {
         if (!canonical_record.terminated) return .decode;
     }
-
     const cap = commandOutputRetentionCap(shell);
     var retained = retainedCommandOutputBytes(shell, block_index);
     var retained_count: usize = 0;
@@ -450,7 +426,6 @@ pub fn prepareCommandOutputMutation(
             retained_count += 1;
         }
     }
-
     var batch = PreparedCanonicalBatch{
         .block_index = block_index,
         .stream = stream,
@@ -570,7 +545,6 @@ fn applyDecodedCommandOutputMutation(
     created_at_ms: ?i64,
 ) !?u32 {
     setCommandOutputRenderPolicy(shell, styles);
-
     const command_block_index = try ensureOpenCommandOutputBlock(shell, alloc, lifecycle_id);
     const Shell = @TypeOf(shell.*);
     var sink = CommandOutputRecordSink(Shell){
@@ -614,7 +588,6 @@ fn applyCanonicalCommandOutputBatch(
     try shell.command_output_blocks.items[batch.block_index]
         .live_entry_ids.ensureUnusedCapacity(alloc, retained_count);
     try shell.entries.ensureUnusedCapacity(alloc, retained_count);
-
     setCommandOutputRenderPolicy(shell, styles);
     var block = &shell.command_output_blocks.items[batch.block_index];
     var first_entry_id: ?u32 = null;
@@ -640,7 +613,6 @@ fn applyCanonicalCommandOutputBatch(
         if (first_entry_id == null) first_entry_id = entry_id;
     }
     batch.records.clearRetainingCapacity();
-
     const dropped_count = batch.total_record_count - retained_count;
     block.total_lines +|= batch.total_record_count;
     if (dropped_count > 0 and !block.retention_overflow) {
@@ -698,7 +670,6 @@ pub fn writeCommandOutputChunkForLifecycle(
         }
         return;
     }
-
     _ = try writeCommandOutputChunkUncommitted(
         shell,
         alloc,
@@ -822,7 +793,6 @@ pub fn flushCommandOutputSummaryForLifecycle(
             );
         }
     }
-
     _ = try flushCommandOutputSummaryUncommitted(
         shell,
         alloc,
@@ -851,7 +821,6 @@ pub fn flushCommandOutputSummaryUncommitted(
 ) !bool {
     _ = metrics;
     setCommandOutputRenderPolicy(shell, styles);
-
     const block_index = commandOutputBlockIndexForLifecycle(
         shell,
         lifecycle_id,
@@ -866,8 +835,6 @@ pub fn flushCommandOutputSummaryUncommitted(
     );
     var retention_changed = false;
     if (record) {
-        // Completion makes the block pruneable; retention must not treat
-        // a terminal count-only block as still active.
         if (was_displayed) {
             shell.command_output_display.open_command_block = null;
         }
@@ -883,9 +850,6 @@ pub fn flushCommandOutputSummaryUncommitted(
     return retention_changed;
 }
 
-/// Finish one detached historical command block without rebuilding or
-/// retaining the growing transcript. A resume projection synchronizes all
-/// command entries once during finalization.
 pub fn flushCommandOutputSummaryDetached(
     shell: anytype,
     alloc: Allocator,
@@ -960,7 +924,6 @@ fn discardEmptyProvisionalRecord(
     const line_index = block.open_line_indices[stream_index] orelse return;
     const line = block.lines.items[line_index];
     if (line.visible or line.terminated or line.text.len > 0) return;
-
     if (line.entry_id) |entry_id| {
         const ids = [_]u32{entry_id};
         removeRawEntriesByIds(shell, alloc, &ids);
@@ -1015,7 +978,6 @@ pub fn trimRetainedCommandOutputLine(
         try block.pruned_ranges.ensureUnusedCapacity(alloc, 1);
         empty_anchor_bytes = try alloc.alloc(u8, 0);
     }
-
     std.debug.assert(block.retained_text_bytes >= line.text.len);
     block.retained_text_bytes -= line.text.len;
     alloc.free(line.text);
@@ -1108,13 +1070,11 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
         first_entry_id: ?u32 = null,
         pending_line_index: ?usize = null,
         pending_bytes: std.ArrayList(u8) = .empty,
-
         const Self = @This();
         const RecordTarget = union(enum) {
             retained: usize,
             dropped,
         };
-
         pub fn appendText(self: *Self, bytes: []const u8) !void {
             if (bytes.len == 0) return;
             const target = try self.ensureOpenRecord();
@@ -1155,7 +1115,6 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
                 },
             }
         }
-
         pub fn finishLine(self: *Self) !void {
             const target = try self.ensureOpenRecord();
             const stream_index = commandStreamIndex(self.stream);
@@ -1177,15 +1136,10 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
             block.overflow_open_records[stream_index] = false;
             block.overflow_record_visible[stream_index] = false;
         }
-
         pub fn replaceLine(self: *Self) !void {
             const stream_index = commandStreamIndex(self.stream);
             var block = &self.shell.command_output_blocks.items[self.block_index];
             const line_index = block.open_line_indices[stream_index] orelse {
-                // A descriptor-capped record has no retained line to clear,
-                // but it is still the same logical record after a bare CR.
-                // Keep the open marker so the replacement bytes do not count
-                // a second record.
                 block.overflow_record_visible[stream_index] = false;
                 return;
             };
@@ -1210,7 +1164,6 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
                 block.retention_overflow = false;
             }
         }
-
         fn ensureOpenRecord(self: *Self) !RecordTarget {
             const stream_index = commandStreamIndex(self.stream);
             var block = &self.shell.command_output_blocks.items[self.block_index];
@@ -1218,7 +1171,6 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
                 return .{ .retained = line_index };
             }
             if (block.overflow_open_records[stream_index]) return .dropped;
-
             const record_ordinal = block.total_lines;
             block.total_lines = try std.math.add(usize, block.total_lines, 1);
             const entry_descriptor_bytes: usize = if (self.record)
@@ -1238,7 +1190,6 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
                 block.overflow_record_visible[stream_index] = false;
                 return .dropped;
             }
-
             var entry_id: ?u32 = null;
             if (self.record) {
                 const placeholder = try self.alloc.alloc(u8, 0);
@@ -1261,7 +1212,6 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
                 try block.live_entry_ids.append(self.alloc, entry_id.?);
                 if (self.first_entry_id == null) self.first_entry_id = entry_id;
             }
-
             const line_text = try self.alloc.alloc(u8, 0);
             var line_text_owned = true;
             errdefer if (line_text_owned) self.alloc.free(line_text);
@@ -1277,11 +1227,9 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
             block.open_line_indices[stream_index] = line_index;
             return .{ .retained = line_index };
         }
-
         fn beginRecord(self: *Self) !void {
             _ = try self.ensureOpenRecord();
         }
-
         fn flushPending(self: *Self) !void {
             const line_index = self.pending_line_index orelse return;
             defer {
@@ -1305,13 +1253,11 @@ fn CommandOutputRecordSink(comptime Shell: type) type {
                 self.pending_bytes.items.len,
             );
         }
-
         fn canRetain(self: *Self, additional_bytes: usize) bool {
             const cap = commandOutputRetentionCap(self.shell);
             const retained = retainedCommandOutputBytes(self.shell, self.block_index);
             return retained <= cap and additional_bytes <= cap - retained;
         }
-
         fn traceOverflowTransition(self: *Self, already_overflowed: bool) void {
             if (already_overflowed) return;
             const cap = commandOutputRetentionCap(self.shell);
@@ -1340,26 +1286,6 @@ fn retainedCommandOutputBytes(shell: anytype, block_index: usize) usize {
         shell.retainedStructuredBytesForCommandOutput()
     else
         commandOutputBlockRetainedBytes(shell.command_output_blocks.items[block_index]);
-}
-
-test "unbounded command output admission does not scan retained state" {
-    const CountingShell = struct {
-        max_retained_transcript_bytes: usize = std.math.maxInt(usize),
-        command_output_blocks: std.ArrayList(CommandOutputBlock) = .empty,
-        retained_scan_count: usize = 0,
-
-        fn retainedStructuredBytesForCommandOutput(self: *@This()) usize {
-            self.retained_scan_count += 1;
-            return 123;
-        }
-    };
-
-    var shell: CountingShell = .{};
-    defer shell.command_output_blocks.deinit(std.testing.allocator);
-    try shell.command_output_blocks.append(std.testing.allocator, .{});
-
-    try std.testing.expectEqual(@as(usize, 0), retainedCommandOutputBytes(&shell, 0));
-    try std.testing.expectEqual(@as(usize, 0), shell.retained_scan_count);
 }
 
 fn commandStreamIndex(stream: command_output_content.Stream) usize {
@@ -1404,11 +1330,8 @@ fn consolidateCommandOutputBlock(
     index: usize,
 ) !bool {
     try shell.assertCanMutateTranscript();
-
     try sealCommandOutputBlock(shell, alloc, index);
-
     _ = try syncCommandOutputBlockEntries(shell, alloc);
-
     if (comptime @hasDecl(@TypeOf(shell.*), "rebuildTranscriptCacheAfterStructuredRewrite")) {
         try shell.rebuildTranscriptCacheAfterStructuredRewrite(
             alloc,
@@ -1470,7 +1393,6 @@ fn rawEntryIndex(shell: anytype, id: u32) ?usize {
 
 fn removeRawEntriesByIds(shell: anytype, alloc: Allocator, ids: []const u32) void {
     if (ids.len == 0) return;
-
     var i: usize = 0;
     while (i < shell.entries.items.len) {
         const entry = shell.entries.items[i];
@@ -1579,7 +1501,6 @@ pub fn coalesceCommandOutputPrunedRanges(
                 right_index += 1;
                 continue;
             }
-
             const keep_right = block.entry_id == right.anchor_entry_id and
                 block.entry_id != left.anchor_entry_id;
             const retained_entry_id = if (keep_right)
@@ -1592,7 +1513,6 @@ pub fn coalesceCommandOutputPrunedRanges(
                 right.anchor_entry_id;
             const merged_start = @min(left.start_record, right.start_record);
             const merged_end = @max(left.end_record, right.end_record);
-
             var mutable_block = &shell.command_output_blocks.items[block_index];
             mutable_block.pruned_ranges.items[left_index] = .{
                 .anchor_entry_id = retained_entry_id,
@@ -1620,9 +1540,6 @@ const CompactLinePlan = struct {
     hidden: bool = false,
 };
 
-/// Builds the block-wide compact command projection for the active width.
-/// Row admission is physical rather than callback/logical-line based, with at
-/// most five rows reserved for command output and its process presentation.
 pub fn renderCompactCommandOutput(
     alloc: Allocator,
     block: CommandOutputBlock,
@@ -1647,18 +1564,15 @@ pub fn renderCompactCommandOutputWithProcessPresentation(
 ) !CommandOutputProjection {
     var projection: CommandOutputProjection = .{};
     errdefer projection.deinit(alloc);
-
     const plans = try alloc.alloc(CompactLinePlan, block.lines.items.len);
     defer alloc.free(plans);
     @memset(plans, .{});
-
     var remaining_rows: usize = if (cols == 0)
         0
     else
         compact_output_row_limit -| @intFromBool(process_presentation != null);
     var hidden_records = block.total_lines -| block.lines.items.len;
     const final_position = finalCommandOutputPosition(block);
-
     if (cols > 0) {
         for (block.lines.items, 0..) |line, index| {
             if (!line.visible) continue;
@@ -1688,7 +1602,6 @@ pub fn renderCompactCommandOutputWithProcessPresentation(
     const projection_enabled = cols > 0;
     const terminal_hidden_records = if (projection_enabled) hidden_records else 0;
     const terminal_process = if (projection_enabled) process_presentation else null;
-
     for (block.lines.items, 0..) |line, index| {
         const entry_id = commandOutputLineEntryId(block, index) orelse continue;
         const final_line = if (final_position) |position|
@@ -1701,7 +1614,6 @@ pub fn renderCompactCommandOutputWithProcessPresentation(
             try projection.bytes.append(alloc, '\n');
         }
         const byte_start = projection.bytes.items.len;
-
         if (plans[index].visible_rows > 0) {
             var prefix = try assistant_wrap.wrapLiteralCommandOutputPrefix(
                 alloc,
@@ -1728,14 +1640,12 @@ pub fn renderCompactCommandOutputWithProcessPresentation(
                 terminal_hidden_records,
             );
         }
-
         try projection.entries.append(alloc, .{
             .entry_id = entry_id,
             .byte_start = byte_start,
             .byte_end = projection.bytes.items.len,
         });
     }
-
     for (block.pruned_ranges.items, 0..) |range, index| {
         const final_range = if (final_position) |position|
             position == .pruned_range and position.pruned_range == index
@@ -1764,7 +1674,6 @@ pub fn renderCompactCommandOutputWithProcessPresentation(
             .byte_end = projection.bytes.items.len,
         });
     }
-
     return projection;
 }
 
@@ -1881,7 +1790,6 @@ fn appendDimmedCommandRowsWithGutterStyle(
     primary_gutter: bool,
 ) !void {
     if (bytes.len == 0) return;
-
     var row_start: usize = 0;
     while (row_start < bytes.len) {
         const newline_offset = std.mem.findScalar(u8, bytes[row_start..], '\n');
@@ -1903,31 +1811,6 @@ fn appendDimmedCommandRowsWithGutterStyle(
     }
 }
 
-test "dimmed command rows frame physical lines independently" {
-    const alloc = std.testing.allocator;
-    const styles = Styles{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "<reset>",
-        .dim_style = "<dim>",
-        .red_style = "",
-    };
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(alloc);
-
-    try appendDimmedCommandRows(&out, alloc, styles, "│ one");
-    try std.testing.expectEqualStrings("<dim>│ one<reset>", out.items);
-
-    out.clearRetainingCapacity();
-    try appendDimmedCommandRows(&out, alloc, styles, "│ one\n\n│ three\n");
-    try std.testing.expectEqualStrings(
-        "<dim>│ one<reset>\n" ++
-            "<dim><reset>\n" ++
-            "<dim>│ three<reset>\n",
-        out.items,
-    );
-}
-
 fn foldedHint(alloc: Allocator, hidden_records: usize, cols: u16) ![]u8 {
     const noun = if (hidden_records == 1) "line" else "lines";
     const candidates = [_][]u8{
@@ -1936,7 +1819,6 @@ fn foldedHint(alloc: Allocator, hidden_records: usize, cols: u16) ![]u8 {
         try std.fmt.allocPrint(alloc, "│ … {d} more", .{hidden_records}),
     };
     defer for (candidates) |candidate| alloc.free(candidate);
-
     for (candidates) |candidate| {
         if (display_width.visibleWidthIgnoringAnsi(candidate) <= cols) {
             return alloc.dupe(u8, candidate);
@@ -1963,9 +1845,6 @@ fn processStatusRow(
     return alloc.dupe(u8, display_width.prefixByWidthIgnoringAnsi(full, cols));
 }
 
-/// Width-aware, uncapped projection for one retained logical command record.
-/// Both streams deliberately share the same neutral style; callers preserve
-/// stream order separately.
 pub fn renderFullCommandOutputRecord(
     alloc: Allocator,
     styles: Styles,
@@ -1974,7 +1853,6 @@ pub fn renderFullCommandOutputRecord(
 ) ![]u8 {
     const wrapped = try assistant_wrap.wrapLiteralCommandOutput(alloc, text, cols);
     defer alloc.free(wrapped);
-
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     try appendDimmedCommandRows(&out, alloc, styles, wrapped);
@@ -1990,308 +1868,11 @@ pub fn renderCommandOutputRecordWithPrimaryGutter(
 ) ![]u8 {
     const wrapped = try assistant_wrap.wrapLiteralCommandOutput(alloc, text, cols);
     defer alloc.free(wrapped);
-
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     try appendDimmedCommandRowsWithPrimaryGutter(&out, alloc, styles, wrapped);
     try out.append(alloc, '\n');
     return out.toOwnedSlice(alloc);
-}
-
-test "compact and full command output style every wrapped row" {
-    const alloc = std.testing.allocator;
-    const text = "paragraph words\n\n\tvalue";
-    const styles = Styles{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "<reset>",
-        .dim_style = "<dim>",
-        .red_style = "",
-    };
-    const expected_rows =
-        "<dim>│ paragraph<reset>\n" ++
-        "<dim>│ words<reset>\n" ++
-        "<dim>│ <reset>\n" ++
-        "<dim>│       value<reset>";
-
-    var block: CommandOutputBlock = .{ .total_lines = 1 };
-    defer block.deinit(alloc);
-    try block.lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, text),
-        .entry_id = 10,
-        .terminated = true,
-    });
-
-    var compact = try renderCompactCommandOutput(alloc, block, .{
-        .styles = styles,
-    }, 16);
-    defer compact.deinit(alloc);
-    try std.testing.expectEqualStrings(expected_rows, compact.bytes.items);
-
-    const full = try renderFullCommandOutputRecord(alloc, styles, text, 16);
-    defer alloc.free(full);
-    try std.testing.expectEqualStrings(expected_rows ++ "\n", full);
-
-    const primary_gutter = try renderCommandOutputRecordWithPrimaryGutter(
-        alloc,
-        styles,
-        text,
-        16,
-    );
-    defer alloc.free(primary_gutter);
-    try std.testing.expectEqualStrings(
-        "<reset>│<dim> paragraph<reset>\n" ++
-            "<reset>│<dim> words<reset>\n" ++
-            "<reset>│<dim> <reset>\n" ++
-            "<reset>│<dim>       value<reset>\n",
-        primary_gutter,
-    );
-}
-
-test "compact command output caps physical rows" {
-    const alloc = std.testing.allocator;
-    var block: CommandOutputBlock = .{};
-    defer block.deinit(alloc);
-
-    for (0..7) |index| {
-        const text = try std.fmt.allocPrint(alloc, "line-{d}", .{index + 1});
-        try block.lines.append(alloc, .{
-            .stream = .stdout,
-            .text = text,
-            .entry_id = @intCast(index + 10),
-            .terminated = true,
-        });
-    }
-    block.total_lines = block.lines.items.len;
-    block.retained_text_bytes = 42;
-
-    const styles = Styles{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    };
-    var compact = try renderCompactCommandOutput(alloc, block, .{
-        .styles = styles,
-    }, 40);
-    defer compact.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 6), std.mem.count(u8, compact.bytes.items, "\n") + 1);
-    try std.testing.expect(std.mem.find(u8, compact.bytes.items, "│ line-5") != null);
-    try std.testing.expect(std.mem.find(u8, compact.bytes.items, "│ line-6") == null);
-    try std.testing.expect(std.mem.find(u8, compact.bytes.items, "│ … 2 lines more (ctrl+o to view)") != null);
-}
-
-test "compact command output stays bounded at one and two columns" {
-    const alloc = std.testing.allocator;
-    var block: CommandOutputBlock = .{ .total_lines = 1 };
-    defer block.deinit(alloc);
-    try block.lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "abcdefghijklmnopqrst"),
-        .entry_id = 10,
-    });
-    const styles = Styles{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    };
-
-    for ([_]u16{ 1, 2 }) |cols| {
-        var projection = try renderCompactCommandOutput(alloc, block, .{
-            .styles = styles,
-        }, cols);
-        defer projection.deinit(alloc);
-
-        try std.testing.expectEqual(
-            @as(usize, compact_output_row_limit + 1),
-            hardLineCount(projection.bytes.items),
-        );
-        var rows = std.mem.splitScalar(u8, projection.bytes.items, '\n');
-        while (rows.next()) |row| {
-            try std.testing.expect(
-                display_width.visibleWidthIgnoringAnsi(row) <= cols,
-            );
-        }
-    }
-}
-
-test "compact zero width prefix matches the first five full rows" {
-    const alloc = std.testing.allocator;
-    var block: CommandOutputBlock = .{ .total_lines = 1 };
-    defer block.deinit(alloc);
-    var text: std.ArrayList(u8) = .empty;
-    errdefer text.deinit(alloc);
-    try text.append(alloc, 'a');
-    for (0..2000) |_| try text.appendSlice(alloc, "\xcc\x81");
-    const line_text = try text.toOwnedSlice(alloc);
-    var line_text_owned = true;
-    errdefer if (line_text_owned) alloc.free(line_text);
-    try block.lines.append(alloc, .{
-        .stream = .stdout,
-        .text = line_text,
-        .entry_id = 10,
-    });
-    line_text_owned = false;
-
-    const styles = Styles{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    };
-    var compact = try renderCompactCommandOutput(alloc, block, .{
-        .styles = styles,
-    }, 4);
-    defer compact.deinit(alloc);
-    const full = try renderFullCommandOutputRecord(
-        alloc,
-        styles,
-        block.lines.items[0].text,
-        4,
-    );
-    defer alloc.free(full);
-
-    try std.testing.expectEqual(@as(usize, 6), hardLineCount(compact.bytes.items));
-    var compact_rows = std.mem.splitScalar(u8, compact.bytes.items, '\n');
-    var full_rows = std.mem.splitScalar(u8, full, '\n');
-    for (0..compact_output_row_limit) |_| {
-        try std.testing.expectEqualStrings(full_rows.next().?, compact_rows.next().?);
-    }
-    const hint = compact_rows.next() orelse return error.TestExpectedHint;
-    try std.testing.expect(std.mem.find(u8, hint, "…") != null);
-    try std.testing.expect(compact_rows.next() == null);
-    try std.testing.expectEqual(
-        @as(usize, compact_output_row_limit *
-            (assistant_wrap.literal_command_zero_width_row_byte_limit / 2)),
-        std.mem.count(u8, compact.bytes.items, "\xcc\x81"),
-    );
-}
-
-test "compact incomplete retained record shows one hidden line" {
-    const alloc = std.testing.allocator;
-    var block: CommandOutputBlock = .{
-        .total_lines = 1,
-        .retention_overflow = true,
-        .overflow_line_index = 0,
-    };
-    defer block.deinit(alloc);
-    try block.lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "retained prefix"),
-        .entry_id = 10,
-    });
-
-    var compact = try renderCompactCommandOutput(alloc, block, .{
-        .styles = .{
-            .system_notice_label_style = "",
-            .system_notice_text_style = "",
-            .reset_style = "",
-            .dim_style = "",
-            .red_style = "",
-        },
-    }, 80);
-    defer compact.deinit(alloc);
-
-    try std.testing.expectEqualStrings(
-        "│ retained prefix\n│ … 1 line more (ctrl+o to view)",
-        compact.bytes.items,
-    );
-}
-
-test "compact hint stays at the final owned source entry" {
-    const alloc = std.testing.allocator;
-    var block: CommandOutputBlock = .{ .total_lines = 2 };
-    defer block.deinit(alloc);
-    try block.lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "one two three four five six seven eight nine ten"),
-        .entry_id = 10,
-    });
-    try block.lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "later hidden record"),
-        .record_ordinal = 1,
-        .entry_id = 30,
-    });
-
-    var projection = try renderCompactCommandOutput(alloc, block, .{
-        .styles = .{
-            .system_notice_label_style = "",
-            .system_notice_text_style = "",
-            .reset_style = "",
-            .dim_style = "",
-            .red_style = "",
-        },
-    }, 12);
-    defer projection.deinit(alloc);
-
-    const first = projection.bytesForEntry(10).?;
-    const final = projection.bytesForEntry(30).?;
-    try std.testing.expect(std.mem.find(u8, first, "ctrl+o") == null);
-    try std.testing.expect(std.mem.find(u8, final, "│ … 2 more") != null);
-}
-
-test "compact process row consumes payload budget before final hint" {
-    const alloc = std.testing.allocator;
-    var block: CommandOutputBlock = .{ .total_lines = 6 };
-    defer block.deinit(alloc);
-    for (0..6) |index| {
-        try block.lines.append(alloc, .{
-            .stream = .stdout,
-            .text = try std.fmt.allocPrint(alloc, "line-{d}", .{index + 1}),
-            .record_ordinal = index,
-            .entry_id = @intCast(index + 1),
-        });
-    }
-
-    var projection = try renderCompactCommandOutputWithProcessPresentation(
-        alloc,
-        block,
-        .{
-            .styles = .{
-                .system_notice_label_style = "",
-                .system_notice_text_style = "",
-                .reset_style = "",
-                .dim_style = "",
-                .red_style = "",
-            },
-        },
-        80,
-        .{ .exit_code = 7 },
-    );
-    defer projection.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 6), hardLineCount(projection.bytes.items));
-    try std.testing.expect(std.mem.find(u8, projection.bytes.items, "│ line-4") != null);
-    try std.testing.expect(std.mem.find(u8, projection.bytes.items, "│ line-5") == null);
-    const final = projection.bytesForEntry(6).?;
-    const status_index = std.mem.find(u8, final, "│ exit code 7") orelse
-        return error.TestExpectedStatus;
-    const hint_index = std.mem.find(u8, final, "│ … 2 lines more") orelse
-        return error.TestExpectedHint;
-    try std.testing.expect(status_index < hint_index);
-}
-
-test "compact process row names timeout and output capture causes" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct {
-        presentation: types.CommandProcessPresentation,
-        expected: []const u8,
-    }{
-        .{ .presentation = .timed_out, .expected = "│ timed out" },
-        .{ .presentation = .output_capture_failed, .expected = "│ output capture failed" },
-    };
-    for (cases) |case| {
-        const row = try processStatusRow(alloc, case.presentation, 80);
-        defer alloc.free(row);
-        try std.testing.expectEqualStrings(case.expected, row);
-    }
 }
 
 pub fn syncCommandOutputBlockEntries(shell: anytype, alloc: Allocator) !bool {

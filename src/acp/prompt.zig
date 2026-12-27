@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_contract = @import("../core/skills/skill_contract.zig");
 const std_builtin = @import("builtin");
@@ -6,16 +26,7 @@ const auth_runtime = @import("../core/auth/auth_runtime.zig");
 const credentials = @import("../core/auth/credentials.zig");
 const model_provider = @import("../core/config/model_provider.zig");
 const host = @import("../core/hosts/host.zig");
-const host_target = @import("../core/hosts/target.zig");
 const session_title_generation = @import("../core/session/session_title_generation.zig");
-const js_host_tools = if (host_target.is_wasm)
-    @import("../core/hosts/js_host_tools.zig")
-else
-    struct {};
-const js_host_steering = if (host_target.is_wasm)
-    @import("../core/hosts/js_host_steering.zig")
-else
-    struct {};
 const io_mod = @import("../core/shared/io.zig");
 const host_attachments = @import("../core/hosts/host_attachments.zig");
 const image_attachments = @import("../core/images/image_attachments.zig");
@@ -42,7 +53,6 @@ const permission_request = @import("../core/permissions/permission_request.zig")
 const session_codec = @import("../core/session/session_codec.zig");
 const session_log = @import("../core/session/session_log.zig");
 const session_store = @import("../core/session/session_store.zig");
-const session_adapter = @import("../core/session/session_adapter.zig");
 const session_child_store = @import("../core/session/session_child_store.zig");
 const session_runtime = @import("../core/session/session.zig");
 const session_usage = @import("../core/session/session_usage.zig");
@@ -75,10 +85,7 @@ const tool_result_errors = @import("../core/tooling/tool_result_errors.zig");
 const tool_runtime = @import("../core/tooling/tool_runtime.zig");
 const command_output_content = @import("../core/tooling/command_output_content.zig");
 const builtin_tools = @import("../builtins/tools.zig");
-const test_builtin_gateway = if (std_builtin.is_test)
-    @import("../builtins/gateway.zig")
-else
-    struct {};
+const oauth_http = @import("../core/auth/oauth_http.zig");
 const types = @import("../core/shared/types.zig");
 const history_range = @import("../core/shared/history_range.zig");
 const worker_runtime = @import("../core/agent/worker_runtime.zig");
@@ -148,9 +155,6 @@ const ProviderTerminalPublication = enum {
     published,
 };
 
-/// Pure final admission for every ACP model request. A persisted or
-/// reconfigured session cannot issue an ultrafast request unless the current
-/// Gateway catalog still verifies the selected model capability.
 fn ultrafastPromptAllowed(
     state: *const server.ServerState,
     session: *const server.ActiveSessionState,
@@ -174,14 +178,8 @@ fn ultrafastCapabilityAllowed(
     catalog_ready: bool,
     supports_ultrafast: bool,
 ) bool {
-    return provider == .gateway and catalog_ready and supports_ultrafast;
-}
-
-test "ultrafastPromptAllowed requires a verified Gateway capability" {
-    try std.testing.expect(ultrafastCapabilityAllowed(.gateway, true, true));
-    try std.testing.expect(!ultrafastCapabilityAllowed(.codex, true, true));
-    try std.testing.expect(!ultrafastCapabilityAllowed(.gateway, false, true));
-    try std.testing.expect(!ultrafastCapabilityAllowed(.gateway, true, false));
+    _ = provider;
+    return catalog_ready and supports_ultrafast;
 }
 
 const AgentMessageKind = enum {
@@ -193,42 +191,32 @@ const AcpContext = struct {
     alloc: Allocator,
     state: *server.ServerState,
     session_id: []const u8,
-    /// Tool-call IDs already announced with a pending update. Keys are owned
-    /// copies of provider call ids so the ID stays stable from permission
-    /// review through execution.
     published_tool_calls: std.StringHashMapUnmanaged(ProviderTerminalPublication) = .empty,
     message_id: acp_types.MessageIdBuffer = undefined,
     message_kind: ?AgentMessageKind = null,
     stop_reason: acp_types.StopReason = .end_turn,
     auto_classifier: permission_auto_classifier.Classifier =
         permission_auto_classifier.Classifier.disabled(),
-    /// Mode and permission policy captured at prompt dispatch so mid-turn
-    /// session/set_mode changes never mutate a running turn.
     captured_mode: ?[]const u8 = null,
     captured_permission_mode: ?PermissionMode = null,
     current_prompt_input: ?*ParsedPromptInput = null,
-
     fn deinitPublishedToolCalls(self: *AcpContext) void {
         var keys = self.published_tool_calls.keyIterator();
         while (keys.next()) |key| self.alloc.free(key.*);
         self.published_tool_calls.deinit(self.alloc);
     }
-
     fn sendUpdate(self: *AcpContext, update_json: []const u8) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try acp_types.writeSessionUpdate(&out.writer, self.session_id, update_json);
         try self.state.writer.writeNotification(self.alloc, "session/update", out.writer.buffered());
     }
-
     fn assistantMessageId(self: *AcpContext) []const u8 {
         return self.messageId(.assistant);
     }
-
     fn operationalMessageId(self: *AcpContext) []const u8 {
         return self.messageId(.operational);
     }
-
     fn messageId(self: *AcpContext, kind: AgentMessageKind) []const u8 {
         if (self.message_kind != kind) {
             _ = acp_types.generateMessageId(&self.message_id);
@@ -236,7 +224,6 @@ const AcpContext = struct {
         }
         return &self.message_id;
     }
-
     fn sendAgentText(self: *AcpContext, message_id: []const u8, text: []const u8) !void {
         const plain = try stripAnsiAlloc(self.alloc, text);
         defer if (plain.ptr != text.ptr) self.alloc.free(plain);
@@ -245,7 +232,6 @@ const AcpContext = struct {
         try acp_types.writeAgentMessageChunk(&out.writer, message_id, plain);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn sendModelRecoveryStatus(
         self: *AcpContext,
         status: types.RouteRecoveryStatus,
@@ -259,29 +245,22 @@ const AcpContext = struct {
         );
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn clearModelRecoveryStatus(self: *AcpContext) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try acp_types.writeModelRecoveryInfoUpdate(&out.writer, null, false);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn mcpToolIdentity(self: *AcpContext, arena: Allocator, name: []const u8) ?mcp_runtime.McpRuntime.ToolIdentity {
-        if (comptime host_target.is_wasm) return null;
         const mcp = activeMcp(self) orelse return null;
         return mcp.toolIdentity(arena, name) catch |err| {
             debug_trace.logf("acp", "tool call MCP identity unavailable tool={s} err={s}", .{ name, @errorName(err) });
             return null;
         };
     }
-
-    /// Keeps the identity shown for `name` so session/load can replay it
-    /// before its server reconnects. A failure costs only replay detail.
     fn rememberToolIdentity(self: *AcpContext, name: []const u8, identity: mcp_runtime.McpRuntime.ToolIdentity) void {
         const session = if (self.state.active_session) |*active| active else return;
-        // A v2 session keeps the record as a setting (D46).
-        const target: tool_call_identities.Target = if (session.v2) |v2| .{ .v2 = v2 } else blk: {
+        const target: tool_call_identities.Target = blk: {
             const writable = if (session.writable) |*value| value else break :blk .none;
             const capability = writable.childCapability() catch |err| {
                 debug_trace.logf("acp", "tool identity kept in memory only tool={s} err={s}", .{ name, @errorName(err) });
@@ -293,7 +272,6 @@ const AcpContext = struct {
             debug_trace.logf("acp", "tool identity not recorded for replay tool={s} err={s}", .{ name, @errorName(err) });
         };
     }
-
     fn sendToolCallPending(self: *AcpContext, arena: Allocator, call: ToolCall) ![]const u8 {
         if (self.published_tool_calls.getKey(call.id)) |published| return published;
         const registry = self.toolRegistry();
@@ -319,7 +297,6 @@ const AcpContext = struct {
         };
         defer if (parsed_arguments) |*parsed| parsed.deinit();
         const raw_input = if (parsed_arguments) |*parsed| parsed.value else null;
-
         try self.published_tool_calls.ensureUnusedCapacity(self.alloc, 1);
         const owned_id = try self.alloc.dupe(u8, call.id);
         errdefer self.alloc.free(owned_id);
@@ -333,7 +310,6 @@ const AcpContext = struct {
         );
         return owned_id;
     }
-
     fn sendProviderTerminal(
         self: *AcpContext,
         tool_call_id: []const u8,
@@ -343,7 +319,6 @@ const AcpContext = struct {
         const publication = self.published_tool_calls.getPtr(tool_call_id) orelse return;
         if (publication.* != .pending) return;
         const status = providerTerminalStatus(outcome.kind) orelse return;
-
         const detail = if (self.state.cfg.minimal_kernel) result else null;
         switch (status) {
             .completed => try self.sendToolCallCompletedWithCommandResult(tool_call_id, detail orelse "Web search completed", null),
@@ -354,7 +329,6 @@ const AcpContext = struct {
             return error.ToolCallPublicationStateLost;
         updated.* = .published;
     }
-
     fn sendToolCallProgressText(self: *AcpContext, tool_call_id: []const u8, text: ?[]const u8) !void {
         const plain = if (text) |value| try stripAnsiAlloc(self.alloc, value) else null;
         defer if (plain) |value| if (text) |original| {
@@ -365,50 +339,42 @@ const AcpContext = struct {
         try acp_types.writeToolCallUpdate(&out.writer, tool_call_id, .in_progress, plain);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn sendWebSearchProgress(self: *AcpContext, tool_call_id: []const u8, progress: types.WebSearchProgress) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try writeWebSearchProgressUpdate(self.alloc, &out.writer, tool_call_id, progress);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn sendWebFetchProgress(self: *AcpContext, tool_call_id: []const u8, progress: types.WebFetchProgress) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try writeWebFetchProgressUpdate(self.alloc, &out.writer, tool_call_id, progress);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn sendToolCallCompletedWithCommandResult(self: *AcpContext, tool_call_id: []const u8, result_text: ?[]const u8, command_result_json: ?[]const u8) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try acp_types.writeToolCallUpdateWithCommandResult(&out.writer, tool_call_id, .completed, result_text, command_result_json);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn sendToolCallError(self: *AcpContext, tool_call_id: []const u8, err_text: []const u8) !void {
         try self.sendToolCallErrorWithCommandResult(tool_call_id, err_text, null);
     }
-
     fn sendToolCallErrorWithCommandResult(self: *AcpContext, tool_call_id: []const u8, err_text: []const u8, command_result_json: ?[]const u8) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try acp_types.writeToolCallUpdateWithCommandResult(&out.writer, tool_call_id, .failed, err_text, command_result_json);
         try self.sendUpdate(out.writer.buffered());
     }
-
     fn toolContext(self: *AcpContext) tool_runtime.Context {
         const session = if (self.state.active_session) |*active| active else unreachable;
         const provider_capabilities = self.state.cfg.provider_set.select(session.provider).capabilities;
-        if (provider_capabilities.fx_search) {
+        if (provider_capabilities.rooie_search) {
             self.state.web_search_runtime.configure(.{
                 .api_key = session.api_key,
                 .credential_source = session.credential_source,
-                .gateway_team = self.state.gateway_team,
                 .worker_model = session.model,
-                .gateway_retry_count = self.state.cfg.gateway_retry_count,
-                .gateway_chat_url = self.state.cfg.gateway_chat_url,
+                .retry_count = self.state.cfg.retry_count,
                 .usage = &session.session_rt.usage,
                 .usage_allocator = self.state.alloc,
             });
@@ -430,13 +396,10 @@ const AcpContext = struct {
             .account_id = session.account_id,
             .provider = session.provider,
             .provider_capabilities = provider_capabilities,
-            .oauth_transport = self.state.cfg.gateway_provider.oauth_transport,
+            .oauth_transport = self.state.cfg.oauth_transport,
             .secret_store = self.state.cfg.secret_store,
-            .gateway_team = self.state.gateway_team,
             .model = session.model,
-            .gateway_retry_count = self.state.cfg.gateway_retry_count,
-            .gateway_chat_url = self.state.cfg.gateway_chat_url,
-            .gateway_models_path = self.state.cfg.gateway_models_path,
+            .retry_count = self.state.cfg.retry_count,
             .agent_step_limit = session.agent_step_limit,
             .fast_mode = session.fast_mode,
             .ultrafast_mode = session.ultrafast_mode,
@@ -476,7 +439,7 @@ const AcpContext = struct {
             .web_fetch_artifact_store = session.session_rt.webFetchArtifactStore(),
             .web_fetch_artifact_error = session.session_rt.webFetchArtifactError(),
             .web_search_runtime_ready = false,
-            .web_search_backend = if (provider_capabilities.fx_search) self.state.web_search_runtime.dispatchBackend() else null,
+            .web_search_backend = if (provider_capabilities.rooie_search) self.state.web_search_runtime.dispatchBackend() else null,
             .model_capability_resolver = .{
                 .ctx = @ptrCast(self),
                 .resolve_fn = resolveModelCapabilities,
@@ -493,26 +456,22 @@ const AcpContext = struct {
                 .session_id = session.session_id,
             },
         };
-        if (comptime !host_target.is_wasm) {
-            if (session.mcp != null) {
-                tc.mcp_ctx = @ptrCast(self);
-                tc.mcp_has_tool = mcpHasTool;
-                tc.mcp_validate_tool = mcpValidateTool;
-                tc.mcp_call_tool = mcpCallTool;
-                tc.mcp_search_tools = mcpSearchTools;
-                tc.mcp_tool_schema = mcpToolSchemaJson;
-                tc.mcp_snapshot_tool = mcpSnapshotTool;
-                tc.mcp_call_feature = mcpCallFeature;
-            }
+        if (session.mcp != null) {
+            tc.mcp_ctx = @ptrCast(self);
+            tc.mcp_has_tool = mcpHasTool;
+            tc.mcp_validate_tool = mcpValidateTool;
+            tc.mcp_call_tool = mcpCallTool;
+            tc.mcp_search_tools = mcpSearchTools;
+            tc.mcp_tool_schema = mcpToolSchemaJson;
+            tc.mcp_snapshot_tool = mcpSnapshotTool;
+            tc.mcp_call_feature = mcpCallFeature;
         }
         return tc;
     }
-
     fn modelVisibleProjectContext(self: *const AcpContext) []const u8 {
         if (!self.state.context_enabled) return "";
         return self.state.context_snapshot.modelVisibleBytes();
     }
-
     fn toolRegistry(self: *const AcpContext) tool_dispatch.Registry {
         return activeToolSet(self.state).registry;
     }
@@ -524,7 +483,6 @@ fn activeToolSet(state: *const server.ServerState) tool_set_contract.ToolSet {
 
 fn hostToolProvider(state: *server.ServerState) ?tool_dispatch.HostToolProvider {
     if (state.host_tools.tools.len == 0) return null;
-    if (comptime host_target.is_wasm) return js_host_tools.provider();
     return .{
         .context = @ptrCast(state),
         .call_fn = callHostTool,
@@ -552,7 +510,6 @@ fn callHostTool(
             abandoned.deinit(state.alloc);
         }
     };
-
     var params: std.Io.Writer.Allocating = .init(alloc);
     defer params.deinit();
     params.writer.writeAll("{\"sessionId\":") catch return error.OutOfMemory;
@@ -569,10 +526,9 @@ fn callHostTool(
     state.writer.writeRequest(
         alloc,
         .{ .integer = @intCast(outbound_id) },
-        "libfx/tool_call",
+        "librooie/tool_call",
         params.written(),
     ) catch return .{ .failure = try alloc.dupe(u8, "Host tool request failed") };
-
     var response = server.awaitOutboundResponse(state, outbound_id, .host_tool) orelse
         return .{ .failure = try alloc.dupe(u8, "Host tool request failed") };
     awaiting = false;
@@ -617,19 +573,16 @@ fn callHostTool(
 const AcpElicitationResponderContext = struct {
     const AcceptedLegacyUrl = struct {
         acp_id: []u8,
-
         fn deinit(self: *AcceptedLegacyUrl, alloc: Allocator) void {
             alloc.free(self.acp_id);
             self.* = undefined;
         }
     };
-
     acp: *AcpContext,
     tool_call_id: []const u8,
     operation_cancel_flag: ?*const std.atomic.Value(bool),
     accepted_url_ids: std.ArrayListUnmanaged([]u8) = .empty,
     accepted_legacy_urls: std.ArrayListUnmanaged(AcceptedLegacyUrl) = .empty,
-
     fn deinit(self: *AcpElicitationResponderContext) void {
         for (self.accepted_url_ids.items) |id| self.acp.state.alloc.free(id);
         self.accepted_url_ids.deinit(self.acp.state.alloc);
@@ -640,7 +593,6 @@ const AcpElicitationResponderContext = struct {
         self.accepted_legacy_urls.deinit(self.acp.state.alloc);
         self.* = undefined;
     }
-
     fn responder(self: *AcpElicitationResponderContext) ?tool_mcp_runtime.InputResponder {
         const capabilities = self.acp.state.client_elicitation;
         if (!capabilities.any()) return null;
@@ -658,8 +610,6 @@ const Osc8Link = struct {
     end: usize,
 };
 
-/// Parses an OSC-8 hyperlink sequence (`ESC ]8;params;uri ST`) starting at
-/// `index`. An empty uri marks the end of a hyperlink span.
 fn parseOsc8Link(text: []const u8, index: usize) ?Osc8Link {
     if (!std.mem.startsWith(u8, text[index..], "\x1b]8;")) return null;
     const end = display_width.ansiSequenceEnd(text, index);
@@ -676,10 +626,6 @@ fn parseOsc8Link(text: []const u8, index: usize) ?Osc8Link {
     return .{ .uri = body[separator + 1 ..], .end = end };
 }
 
-/// Removes ANSI escape sequences so ACP clients receive Markdown-compatible
-/// text. OSC-8 hyperlinks become Markdown links so their targets survive the
-/// conversion. Returns the original slice when no escape byte is present;
-/// callers free the result only when it differs from the input.
 fn stripAnsiAlloc(alloc: Allocator, text: []const u8) ![]const u8 {
     if (std.mem.findScalar(u8, text, 0x1b) == null) return text;
     var out: std.ArrayList(u8) = .empty;
@@ -707,8 +653,6 @@ fn stripAnsiAlloc(alloc: Allocator, text: []const u8) ![]const u8 {
             index += 1;
         }
     }
-    // A link left open by a chunk boundary still closes with its target so
-    // the emitted Markdown stays balanced.
     if (open_link_uri) |uri| try appendMarkdownLinkClose(alloc, &out, uri);
     return try out.toOwnedSlice(alloc);
 }
@@ -719,8 +663,6 @@ fn appendMarkdownLinkClose(alloc: Allocator, out: *std.ArrayList(u8), uri: []con
     try out.append(alloc, ')');
 }
 
-/// Runs a prompt turn under the mode and permission policy captured at
-/// dispatch. Mid-turn session/set_mode changes only affect later prompts.
 pub fn handlePrompt(
     state: *server.ServerState,
     alloc: Allocator,
@@ -739,28 +681,21 @@ pub fn handlePrompt(
     if (!try server.selectCredentialForProvider(state, session.provider)) {
         return .{ .rpc_error = .{
             .code = ErrorCode.invalid_request,
-            .message = if (session.provider == .codex)
-                credentials.missing_chatgpt_credential_message
-            else if (session.provider == .grok)
-                credentials.missing_grok_credential_message
-            else
-                credentials.missing_credential_message,
+            .message = credentials.missing_credential_message,
         } };
     }
     if (!ultrafastPromptAllowed(state, session)) {
         return .{ .rpc_error = .{
             .code = ErrorCode.invalid_request,
-            .message = "Ultrafast mode requires a verified compatible Gateway model",
+            .message = "Ultrafast mode requires a verified compatible model",
         } };
     }
-
     const params = msg.params_raw orelse return .{
         .rpc_error = .{
             .code = ErrorCode.invalid_params,
             .message = "Missing params",
         },
     };
-
     var prior_image_catalog = try session.session_rt.snapshotImageCatalog(alloc, &.{});
     defer types.freeImageAttachmentSlice(alloc, prior_image_catalog);
     if (session.writable) |writable| {
@@ -779,32 +714,24 @@ pub fn handlePrompt(
     ) catch |err| return promptInputFailure(err);
     defer prompt_input.deinit(alloc);
     if (prompt_input.pending_images.len > 0) {
-        if (session.store == null and session.wasm_state == null and session.v2 == null) {
-            // libfx kernel session: images stay in memory and ride the kernel
-            // checkpoint, so no filesystem snapshot backend is needed.
+        if (session.store == null) {
             prompt_input.captureImagesInline(alloc) catch |err|
                 return promptInputFailure(err);
         } else {
-            if (comptime host_target.is_wasm) return promptInputFailure(error.UnsupportedPromptImage);
             var temporary_snapshot_dir: ?[]u8 = null;
             defer if (temporary_snapshot_dir) |path| alloc.free(path);
-            // A v2 session captures into a temporary folder, then keeps the
-            // bytes inside the turn (D44).
             const snapshot_dir = try session_store.imageSnapshotStorageDir(
                 alloc,
-                if (session.v2 != null) null else if (session.store) |store| store.sessions_dir else null,
-                if (session.v2 == null and session.store != null) session.session_id else null,
+                if (session.store) |store| store.sessions_dir else null,
+                if (session.store != null) session.session_id else null,
                 &temporary_snapshot_dir,
             );
             defer alloc.free(snapshot_dir);
             prompt_input.captureImages(alloc, snapshot_dir) catch |err|
                 return promptInputFailure(err);
-            if (session.v2 != null) image_attachments.inlineCapturedSnapshots(alloc, prompt_input.images) catch |err|
-                return promptInputFailure(err);
         }
     }
     const prompt_text = prompt_input.text;
-
     if (prompt_input.continue_recovery and prompt_text.len != 0) {
         return .{
             .rpc_error = .{
@@ -821,7 +748,6 @@ pub fn handlePrompt(
             },
         };
     }
-
     try refreshProjectContext(
         state,
         alloc,
@@ -829,10 +755,8 @@ pub fn handlePrompt(
         prompt_input.omissions,
         prompt_input.omission_summary,
     );
-
     session.pending_prompt_id = msg.id;
     defer session.pending_prompt_id = null;
-
     var ctx = AcpContext{
         .alloc = alloc,
         .state = state,
@@ -842,7 +766,6 @@ pub fn handlePrompt(
         .current_prompt_input = &prompt_input,
     };
     defer ctx.deinitPublishedToolCalls();
-
     var recovery_checkpoint: ?session_codec.RecoveryCheckpoint = null;
     defer if (recovery_checkpoint) |*checkpoint| checkpoint.deinit(alloc);
     if (prompt_input.continue_recovery) {
@@ -866,22 +789,18 @@ pub fn handlePrompt(
             try persistAcpHistoryTurn(alloc, session, checkpoint.interruptedTurn(), null);
         }
     }
-
-    if (comptime !host_target.is_wasm) connectHostChannelServers(session);
-
+    connectHostChannelServers(session);
     var tool_projection = try state.cfg.mode_registry.buildModelToolProjection(alloc, activeToolSet(state), captured_mode, .{
         .permission_mode = captured_permission_mode,
         .permission_rules = session.permission_rules,
         .subagent_available = state.subagent_host != null,
     });
     defer tool_projection.deinit(alloc);
-
     const owned_prompt = try alloc.dupe(
         u8,
         if (recovery_checkpoint) |checkpoint| checkpoint.user.text else prompt_text,
     );
     defer alloc.free(owned_prompt);
-
     var skill_catalog = state.skills.acquireCatalog();
     defer skill_catalog.deinit();
     const host_instructions = try client_instructions.compose(
@@ -891,7 +810,6 @@ pub fn handlePrompt(
     );
     defer alloc.free(host_instructions);
     for (state.context_snapshot.notices) |notice| try pushContextNotice(@ptrCast(&ctx), notice);
-
     session.session_rt.setConversationLanguageFromUserMessage(owned_prompt);
     const context_history = try session.session_rt.snapshotHistory(alloc);
     defer types.freeHistoryTurnSlice(alloc, context_history);
@@ -903,14 +821,12 @@ pub fn handlePrompt(
         session.session_rt.agent.history.items,
     );
     defer alloc.free(root_user_intent_context);
-
     const current_images = if (recovery_checkpoint) |checkpoint| checkpoint.user.images else prompt_input.images;
     const authorized_image_catalog = if (recovery_checkpoint != null)
         prior_image_catalog
     else
         try session.session_rt.snapshotImageCatalog(alloc, current_images);
     defer if (recovery_checkpoint == null) types.freeImageAttachmentSlice(alloc, authorized_image_catalog);
-
     const job: worker_runtime.QueuedPrompt = .{
         .turn_id = if (recovery_checkpoint) |checkpoint| checkpoint.turn_id else 0,
         .prompt = @constCast(owned_prompt),
@@ -921,7 +837,6 @@ pub fn handlePrompt(
         .credential_source = session.credential_source,
         .account_id = if (session.account_id) |account_id| @constCast(account_id) else null,
         .provider = session.provider,
-        .gateway_team = state.gateway_team,
         .permission_mode = captured_permission_mode,
         .history = context_history,
         .unversioned_history_count = session.session_rt.unversionedHistoryEnd(),
@@ -931,9 +846,8 @@ pub fn handlePrompt(
         .recovery_checkpoint = recovery_checkpoint,
         .recovery_source_already_presented = recovery_checkpoint != null,
     };
-
     session.session_rt.usage.configureCheckpointSink(
-        if (session.writable != null or session.v2 != null)
+        if (session.writable != null)
             .{
                 .context = @ptrCast(&ctx),
                 .allocator = alloc,
@@ -942,22 +856,20 @@ pub fn handlePrompt(
         else
             null,
     );
-    if (comptime @import("builtin").os.tag != .wasi) {
-        if (state.cfg.provider_set.select(session.provider).deferred_usage != null) {
-            if (session.credential_source == .host_managed) {
-                session.session_rt.usage.replaceHostManagedReconciliationAuthority(
-                    alloc,
-                    session.provider,
-                );
-            } else if (session.credential_source) |source| {
-                session.session_rt.usage.replaceProviderReconciliationCredential(
-                    alloc,
-                    session.provider,
-                    source,
-                    session.account_id,
-                    session.api_key,
-                );
-            }
+    if (state.cfg.provider_set.select(session.provider).deferred_usage != null) {
+        if (session.credential_source == .host_managed) {
+            session.session_rt.usage.replaceHostManagedReconciliationAuthority(
+                alloc,
+                session.provider,
+            );
+        } else if (session.credential_source) |source| {
+            session.session_rt.usage.replaceProviderReconciliationCredential(
+                alloc,
+                session.provider,
+                source,
+                session.account_id,
+                session.api_key,
+            );
         }
     }
     defer session.session_rt.usage.configureCheckpointSink(null);
@@ -1000,43 +912,33 @@ pub fn handlePrompt(
     completeAcpTitleTask(state, session, alloc);
     try sessions.sendActiveSessionInfoUpdate(state, alloc);
     try sessions.sendActiveSessionUsageUpdate(state, alloc);
-
     if (session.cancel_flag.load(.seq_cst)) {
         ctx.stop_reason = .cancelled;
     }
-
     return .{ .stop_reason = ctx.stop_reason };
 }
 
-/// Starts background title generation for a fresh persisted ACP session. The
-/// task runs concurrently with the first prompt turn and is applied by
-/// `completeAcpTitleTask` before the session info update goes out. The locally
-/// derived title remains when generation is skipped or unavailable.
 fn maybeStartAcpTitleTask(
     state: *server.ServerState,
     session: *server.ActiveSessionState,
     prompt_text: []const u8,
     recovery: bool,
 ) void {
-    // Unit tests share the real provider bundles; never spawn network side
-    // calls from a test process. Wiring is covered by e2e mock servers.
     if (comptime @import("builtin").is_test) return;
-    if (comptime host_target.is_wasm) return;
     if (!state.session_titles or recovery) return;
     if (session.title_task != null) return;
     if (session.session_rt.agent.history.items.len != 0) return;
-    const session_id = if (session.writable) |*value| value.active_id else if (session.v2) |v2| v2.id() else return;
+    const session_id = if (session.writable) |*value| value.active_id else return;
     const bundle = state.cfg.provider_set.select(session.provider);
-    const title_model = bundle.title_model orelse return;
+    const title_model = bundle.title_model orelse session.model;
     const agent_stream = bundle.agent_stream orelse return;
     const excerpt = session_title_generation.promptExcerpt(prompt_text) orelse return;
-    if (session.credential_source != .host_managed and session.api_key.len == 0) return;
+    if (session.credential_source == null) return;
     const task = session_title_generation.Task.create(.{
         .session_id = session_id,
         .model = title_model,
         .prompt_excerpt = excerpt,
         .api_key = if (session.api_key.len > 0) session.api_key else null,
-        .gateway_team = state.gateway_team,
         .account_id = session.account_id,
         .credential_source = session.credential_source,
         .stream_provider = agent_stream,
@@ -1049,8 +951,6 @@ fn maybeStartAcpTitleTask(
     session.title_task = task;
 }
 
-/// Joins the bounded title task and installs the generated title unless the
-/// session already carries a user-set title. No-op without a pending task.
 fn completeAcpTitleTask(state: *server.ServerState, session: *server.ActiveSessionState, alloc: Allocator) void {
     _ = state;
     const task = session.title_task orelse return;
@@ -1061,18 +961,6 @@ fn completeAcpTitleTask(state: *server.ServerState, session: *server.ActiveSessi
     defer std.heap.c_allocator.free(title);
     session.session_write_mutex.lockUncancelable(io_mod.getIo());
     defer session.session_write_mutex.unlock(io_mod.getIo());
-    if (session.v2) |v2| {
-        if (!std.mem.eql(u8, v2.id(), task.session_id)) {
-            debug_trace.logf("session", "event=title_generation_apply result=dropped reason=session_changed session={s}", .{task.session_id});
-            return;
-        }
-        const installed = v2.installGeneratedTitle(session.session_rt.agent.history.items, title) catch |err| {
-            debug_trace.logf("session", "event=title_generation_apply result=failed session={s} err={s}", .{ task.session_id, @errorName(err) });
-            return;
-        };
-        if (installed) debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
-        return;
-    }
     const writable = if (session.writable) |*value| value else return;
     if (!std.mem.eql(u8, writable.active_id, task.session_id)) {
         debug_trace.logf("session", "event=title_generation_apply result=dropped reason=session_changed session={s}", .{task.session_id});
@@ -1152,7 +1040,6 @@ fn refreshProjectContext(
 ) context_contract.ProviderError!void {
     state.context_snapshot.deinit(alloc);
     if (!state.context_enabled) return;
-
     state.context_snapshot = state.cfg.context_registry.gatherDefaultSnapshot(alloc, .{
         .workspace_root = state.workspace_root,
         .access_scope = state.workspace_access.scope(state.workspace_root),
@@ -1166,10 +1053,6 @@ fn refreshProjectContext(
     };
 }
 
-/// Connects MCP servers the client serves over this ACP connection. This runs
-/// on the prompt worker because each discovery request waits for a reply that
-/// only the connection reader can deliver. A server that fails to connect is
-/// reported in the model's server catalog.
 fn connectHostChannelServers(session: *server.ActiveSessionState) void {
     const mcp = session.mcp orelse return;
     if (!mcp.hasPendingHostChannelServers()) return;
@@ -1178,15 +1061,11 @@ fn connectHostChannelServers(session: *server.ActiveSessionState) void {
     };
 }
 
-/// Host tools plus every tool of the session's always-loaded MCP servers, so
-/// client-provided tools stay callable on each turn without a search. The
-/// result is allocated in `arena`, which must outlive the turn.
 fn initialDynamicTools(
     ctx: *AcpContext,
     arena: Allocator,
 ) ![]const agent_stream_provider.DynamicFunctionTool {
     const host_tools = ctx.state.host_tools.dynamic_tools;
-    if (comptime host_target.is_wasm) return host_tools;
     const session = if (ctx.state.active_session) |*active| active else return host_tools;
     const mcp = session.mcp orelse return host_tools;
     const loaded = try mcp.snapshotAlwaysLoadedTools(
@@ -1227,8 +1106,7 @@ fn buildAgentConfig(
         .host_instructions = sections.host_instructions,
         .model_prompt_overlay = state.cfg.prompt_policy.modelPromptOverlay(session.model),
         .skill_catalog = sections.skill_catalog,
-        .gateway_retry_count = state.cfg.gateway_retry_count,
-        .gateway_chat_url = state.cfg.gateway_chat_url,
+        .retry_count = state.cfg.retry_count,
         .advertised_tool_names = sections.advertised_tool_names,
         .advertised_functions = sections.advertised_functions,
         .initial_dynamic_tools = sections.initial_dynamic_tools orelse state.host_tools.dynamic_tools,
@@ -1266,35 +1144,11 @@ fn buildAgentConfig(
     };
 }
 
-test "libfx inline prompt source references survive capture without a filesystem" {
-    const alloc = std.testing.allocator;
-    var parsed = try parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\"}]}");
-    defer parsed.deinit(alloc);
-    try parsed.captureImagesInline(alloc);
-    try std.testing.expectEqual(@as(usize, 1), parsed.images.len);
-    try std.testing.expectEqualStrings("host:original", parsed.images[0].source_ref.?);
-    try std.testing.expect(parsed.images[0].inline_data == null);
-    try std.testing.expect(parsed.images[0].snapshot_path == null);
-    try std.testing.expectEqualStrings("[Image #1]", parsed.text);
-
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"bad\\nref\"}]}"));
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"text/plain\",\"sourceRef\":\"host:original\"}]}"));
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\",\"data\":\"Zh==\"}]}"));
-
-    var attachments = TestAttachmentStore{ .id = 3, .bytes = "unused" };
-    var with_store = try parsePromptInputWithFirstImageId(alloc, "{\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\"}]}", 1, attachments.store());
-    defer with_store.deinit(alloc);
-    try with_store.captureImagesInline(alloc);
-    try std.testing.expectEqualStrings("host:original", with_store.images[0].source_ref.?);
-    try std.testing.expectEqual(@as(usize, 0), attachments.taken);
-}
-
 const PendingPromptImage = struct {
     id: usize,
     bytes: []u8,
     media_type: []u8,
     source_ref: ?[]u8 = null,
-
     fn deinit(self: *PendingPromptImage, alloc: Allocator) void {
         alloc.free(self.bytes);
         alloc.free(self.media_type);
@@ -1312,7 +1166,6 @@ const ParsedPromptInput = struct {
     pending_images: []PendingPromptImage = &.{},
     images: []types.ImageAttachment = &.{},
     retain_image_snapshots: bool = false,
-
     fn captureImages(self: *ParsedPromptInput, alloc: Allocator, snapshot_dir: []const u8) !void {
         if (self.pending_images.len == 0) return;
         const images = try alloc.alloc(types.ImageAttachment, self.pending_images.len);
@@ -1336,10 +1189,6 @@ const ParsedPromptInput = struct {
         }
         self.images = images;
     }
-
-    /// libfx kernel sessions have no filesystem snapshot backend on either
-    /// host (native or wasm), so their prompt images keep validated bytes on
-    /// the attachment itself and serialize through the kernel checkpoint.
     fn captureImagesInline(self: *ParsedPromptInput, alloc: Allocator) !void {
         if (self.pending_images.len == 0) return;
         const images = try alloc.alloc(types.ImageAttachment, self.pending_images.len);
@@ -1373,11 +1222,9 @@ const ParsedPromptInput = struct {
         }
         self.images = images;
     }
-
     fn retainImageSnapshots(self: *ParsedPromptInput) void {
         self.retain_image_snapshots = true;
     }
-
     fn deinit(self: *ParsedPromptInput, alloc: Allocator) void {
         alloc.free(self.text);
         for (self.targets) |target| alloc.free(@constCast(target.path));
@@ -1401,8 +1248,6 @@ fn parsePromptInput(alloc: Allocator, params_json: []const u8) !ParsedPromptInpu
     return parsePromptInputWithFirstImageId(alloc, params_json, 1, null);
 }
 
-/// Decodes a standard ACP image block's canonical base64 `data`. Caller owns
-/// the returned bytes.
 fn decodePromptImageData(alloc: Allocator, data_value: std.json.Value) ![]u8 {
     if (data_value != .string) return error.InvalidPromptImage;
     const decoded_len = std.base64.standard.Decoder.calcSizeForSlice(data_value.string) catch
@@ -1416,16 +1261,11 @@ fn decodePromptImageData(alloc: Allocator, data_value: std.json.Value) ![]u8 {
     }
     const decoded = try alloc.alloc(u8, decoded_len);
     errdefer alloc.free(decoded);
-    // The standard decoder rejects non-zero padding bits, so canonical
-    // validation needs no second encoded buffer.
     std.base64.standard.Decoder.decode(decoded, data_value.string) catch
         return error.InvalidPromptImage;
     return decoded;
 }
 
-/// Takes the raw image bytes a libfx host attached beside the prompt frame.
-/// Hosts without an attachment store cannot reference one. Caller owns the
-/// returned bytes.
 fn takePromptImageAttachment(
     alloc: Allocator,
     attachments: ?host_attachments.Store,
@@ -1455,15 +1295,11 @@ fn parsePromptInputWithFirstImageId(
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, params_json, .{}) catch
         return .{ .text = try alloc.dupe(u8, "") };
     defer parsed.deinit();
-
     if (parsed.value != .object) return .{ .text = try alloc.dupe(u8, "") };
-
-    const continue_recovery = acp_types.fxMetaBool(parsed.value.object, "continueRecovery") orelse false;
-
+    const continue_recovery = acp_types.rooieMetaBool(parsed.value.object, "continueRecovery") orelse false;
     const prompt_arr = parsed.value.object.get("prompt") orelse
         return .{ .text = try alloc.dupe(u8, ""), .continue_recovery = continue_recovery };
     if (prompt_arr != .array) return .{ .text = try alloc.dupe(u8, ""), .continue_recovery = continue_recovery };
-
     var text_buf: std.ArrayList(u8) = .empty;
     defer text_buf.deinit(alloc);
     var targets: std.ArrayList(context_contract.ApplicableTarget) = .empty;
@@ -1482,12 +1318,10 @@ fn parsePromptInputWithFirstImageId(
         for (omissions.items) |omission| alloc.free(@constCast(omission.source));
         omissions.deinit(alloc);
     }
-
     for (prompt_arr.array.items) |block| {
         if (block != .object) continue;
         const block_type = block.object.get("type") orelse continue;
         if (block_type != .string) continue;
-
         if (std.mem.eql(u8, block_type.string, "text")) {
             if (block.object.get("text")) |text_val| {
                 if (text_val == .string) {
@@ -1504,7 +1338,7 @@ fn parsePromptInputWithFirstImageId(
                 if (value != .string or !image_data.validSourceRef(value.string)) return error.InvalidPromptImage;
                 break :ref value.string;
             } else null;
-            const decoded = if (acp_types.fxMetaField(block.object, "attachment")) |attachment| bytes: {
+            const decoded = if (acp_types.rooieMetaField(block.object, "attachment")) |attachment| bytes: {
                 if (block.object.get("data") != null) return error.InvalidPromptImage;
                 break :bytes try takePromptImageAttachment(alloc, attachments, attachment);
             } else if (block.object.get("data")) |data_value|
@@ -1514,7 +1348,6 @@ fn parsePromptInputWithFirstImageId(
                 break :bytes try alloc.alloc(u8, 0);
             };
             errdefer alloc.free(decoded);
-
             const image_id = std.math.add(usize, first_image_id, pending_images.items.len) catch
                 return error.ImageIdOverflow;
             if (text_buf.items.len > 0) try text_buf.append(alloc, '\n');
@@ -1522,7 +1355,6 @@ fn parsePromptInputWithFirstImageId(
             defer placeholder.deinit();
             try image_attachments.writeImagePlaceholder(&placeholder.writer, image_id);
             try text_buf.appendSlice(alloc, placeholder.writer.buffered());
-
             const media_type = try alloc.dupe(u8, media_type_value.string);
             errdefer alloc.free(media_type);
             const source_ref = if (source_ref_value) |value| try alloc.dupe(u8, value) else null;
@@ -1581,7 +1413,6 @@ fn parsePromptInputWithFirstImageId(
             }
         }
     }
-
     var result = ParsedPromptInput{
         .text = try alloc.dupe(u8, text_buf.items),
         .continue_recovery = continue_recovery,
@@ -1606,13 +1437,11 @@ fn localFileTargetPath(alloc: Allocator, uri_text: []const u8) Allocator.Error!?
     {
         return null;
     }
-
     const encoded_path = switch (uri.path) {
         .raw, .percent_encoded => |path| path,
     };
     const decoded_storage = try alloc.dupe(u8, encoded_path);
     defer alloc.free(decoded_storage);
-
     var read_index: usize = 0;
     var write_index: usize = 0;
     while (read_index < decoded_storage.len) {
@@ -1636,12 +1465,10 @@ fn localFileTargetPath(alloc: Allocator, uri_text: []const u8) Allocator.Error!?
     }
     const decoded_path = decoded_storage[0..write_index];
     if (!std.fs.path.isAbsolute(decoded_path)) return null;
-
     var components = std.mem.splitScalar(u8, decoded_path, '/');
     while (components.next()) |component| {
         if (std.mem.eql(u8, component, "..")) return null;
     }
-
     return io_mod.realpathAlloc(alloc, decoded_path) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => null,
@@ -1653,7 +1480,7 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
     return .{
         .ctx = @ptrCast(ctx),
         .agent_stream_provider = server.streamProviderFor(ctx.state, ctx.state.active_session.?.provider),
-        .flush_assistant_stream_per_content_chunk = host_target.is_wasm,
+        .flush_assistant_stream_per_content_chunk = false,
         .render_assistant_text = false,
         .tool_registry = ctx.toolRegistry(),
         .context_registry = ctx.state.cfg.context_registry,
@@ -1679,7 +1506,6 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
         .publish_committed_file_handoff = publishCommittedFileHandoff,
         .publish_deferred_tool_completion = publishDeferredToolCompletion,
         .propagate_history_turn = propagateHistoryTurn,
-        .append_turn_piece = if (session.v2 != null) appendTurnPiece else null,
         .commit_context_compaction = .{ .commit = commitContextCompaction },
         .recovery_checkpoint = if (session.writable != null)
             .{
@@ -1711,11 +1537,6 @@ fn agentRuntimeDeps(ctx: *AcpContext) agent_runtime.AgentRuntimeDeps {
     };
 }
 
-/// Drains steering at a turn boundary. ACP clients steer by sending
-/// `session/prompt` with `_meta.fx.steer` during a turn; each delivered message
-/// is replayed as a user message where it joined the turn. A cancelled ACP
-/// turn stops instead of continuing with queued steering, and the steering
-/// prompt responses report what was dropped.
 fn takeSteeringBoundary(
     raw_ctx: *anyopaque,
     arena: Allocator,
@@ -1724,21 +1545,10 @@ fn takeSteeringBoundary(
 ) !worker_runtime.SteeringBoundaryResult {
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
     const close_if_empty = kind == .finalizing;
-    if (comptime host_target.is_wasm) {
-        const messages = try js_host_steering.takeAll(arena);
-        if (messages.len > 0) return .{ .continue_turn = messages };
-        if (close_if_empty) js_host_steering.close();
-        return if (kind == .cancelled) .interrupt else .none;
-    }
     const kernel = ctx.state.cfg.minimal_kernel;
     if (kind == .cancelled and !kernel) return .interrupt;
-    // ACP keeps accepting steering until the turn has fully returned: a
-    // pending subagent can continue a turn past its final boundary, and a
-    // steering prompt that arrives after input closes joins the worker from
-    // the connection reader, which must never wait on work that needs it.
     const drained = try server.takeSteering(ctx.state, arena, close_if_empty and kernel);
     if (drained.texts.len == 0) return if (kind == .cancelled) .interrupt else .none;
-    // libfx replays steering when it is queued; ACP replays it on delivery.
     if (!kernel) {
         for (drained.texts, drained.request_ids) |text, request_id| {
             try publishSteeringReplay(ctx, text, request_id);
@@ -1796,7 +1606,6 @@ fn persistUsageCheckpoint(
     }
     active.session_write_mutex.lockUncancelable(io_mod.getIo());
     defer active.session_write_mutex.unlock(io_mod.getIo());
-    if (active.v2) |v2| return v2.persistUsage(snapshot);
     const writable = if (active.writable) |*value|
         value
     else
@@ -1841,10 +1650,9 @@ fn resolveModelCapabilities(
             .access = credentials.catalogAccessForCredentialAndAccount(
                 session.credential_source,
                 session.api_key,
-                ctx.state.gateway_team,
                 session.account_id,
             ),
-            .endpoint = ctx.state.cfg.gateway_models_path,
+            .endpoint = ctx.state.cfg.models_path,
             .cancel_flag = &session.cancel_flag,
         },
         model,
@@ -1852,9 +1660,6 @@ fn resolveModelCapabilities(
     );
 }
 
-/// Subagent model overrides resolve against the same catalog the capability
-/// path uses. The resolve loads the catalog on first use; only cancellation
-/// or an unavailable catalog falls back to raw passthrough.
 fn resolveModelOverride(
     raw_ctx: ?*anyopaque,
     alloc: Allocator,
@@ -1871,10 +1676,9 @@ fn resolveModelOverride(
             .access = credentials.catalogAccessForCredentialAndAccount(
                 session.credential_source,
                 session.api_key,
-                ctx.state.gateway_team,
                 session.account_id,
             ),
-            .endpoint = ctx.state.cfg.gateway_models_path,
+            .endpoint = ctx.state.cfg.models_path,
             .cancel_flag = &session.cancel_flag,
         },
         raw_model,
@@ -2030,14 +1834,12 @@ fn requestToolPermissionOutcomeWithRequest(raw_ctx: *anyopaque, arena: Allocator
 const TestReviewTurn = struct {
     tool_calls: [1]ToolCall,
     root_messages: [1][]const u8,
-
     fn init(root_text: []const u8, call: ToolCall) TestReviewTurn {
         return .{
             .tool_calls = .{call},
             .root_messages = .{root_text},
         };
     }
-
     fn context(self: *const TestReviewTurn) permission_auto_classifier.ReviewTurnContext {
         return .{
             .model = "openai/gpt-5",
@@ -2060,18 +1862,15 @@ fn requestAcpPermission(
     var validated_arguments: std.Io.Writer.Allocating = .init(alloc);
     defer validated_arguments.deinit();
     try writeValidatedToolArguments(alloc, &validated_arguments.writer, call.arguments_json);
-
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
     const request_id = server.beginPermissionRequest(ctx.state) orelse return error.PermissionRequestAlreadyPending;
     errdefer {
         server.cancelPermissionRequest(ctx.state, request_id);
         _ = server.awaitPermissionDecision(ctx.state, request_id);
     }
-
     var pending_arena = std.heap.ArenaAllocator.init(alloc);
     defer pending_arena.deinit();
     const tool_call_id = try ctx.sendToolCallPending(pending_arena.allocator(), call);
-
     var params: std.Io.Writer.Allocating = .init(alloc);
     defer params.deinit();
     try params.writer.writeAll("{\"sessionId\":");
@@ -2093,7 +1892,6 @@ fn requestAcpPermission(
     try params.writer.writeByte(',');
     try writePermissionOption(&params.writer, "reject_once", "Reject", "reject_once");
     try params.writer.writeAll("]}");
-
     try ctx.state.writer.writeRequest(
         alloc,
         .{ .integer = @intCast(request_id) },
@@ -2172,7 +1970,6 @@ fn describeToolActionDenied(raw_ctx: *anyopaque, arena: Allocator, call: ToolCal
 }
 
 fn lifecycleDynamicMcpToolAvailable(ctx: *AcpContext, name: []const u8, advertised_dynamic_tool_names: []const []const u8) bool {
-    if (comptime host_target.is_wasm) return false;
     return dynamicMcpToolAvailable(ctx.toolRegistry(), name, advertised_dynamic_tool_names, @ptrCast(ctx), mcpHasTool, .unrestricted);
 }
 
@@ -2197,10 +1994,8 @@ fn executeToolCall(
     request: agent_runtime.ToolExecutionRequest,
 ) !ToolExecutionResult {
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-
     const acp_id = ctx.sendToolCallPending(request.call_allocator, request.call) catch "call_unknown";
     ctx.sendToolCallProgressText(acp_id, null) catch {};
-
     var tool_ctx = ctx.toolContext();
     var elicitation_responder = AcpElicitationResponderContext{
         .acp = ctx,
@@ -2221,10 +2016,7 @@ fn executeToolCall(
     tool_ctx.session_grants = request.session_grants;
     tool_ctx.advertised_dynamic_tool_names = request.advertised_dynamic_tool_names;
     tool_ctx.max_tool_result_bytes = request.max_tool_result_bytes;
-    const result = (if (comptime host_target.is_wasm)
-        tool_runtime.executeHostToolCallAuthorized(tool_ctx, request)
-    else
-        tool_runtime.executeToolCallAuthorized(tool_ctx, request)) catch |err| {
+    const result = tool_runtime.executeToolCallAuthorized(tool_ctx, request) catch |err| {
         const err_text = try formatToolExecutionError(
             raw_ctx,
             request.result_allocator,
@@ -2234,7 +2026,6 @@ fn executeToolCall(
         sendAuthorizedToolCallError(ctx, request, acp_id, err, err_text);
         return err;
     };
-
     return completeAuthorizedToolCallTransport(ctx, request, acp_id, result);
 }
 
@@ -2268,8 +2059,6 @@ fn completeToolCallTransport(
     const output_text = blk: {
         const preview = toolUpdateContentText(result);
         if (!std.mem.eql(u8, call.name, "shell")) break :blk preview;
-        // The preview is clipped, so a snapshot fallback notice is shown on
-        // its own line beside the command it affected.
         var buffer: [512]u8 = undefined;
         const notice = tool_call_presentation.shellResultNotice(result.model_output, &buffer) orelse
             break :blk preview;
@@ -2417,23 +2206,8 @@ fn propagateHistoryTurn(raw_ctx: *anyopaque, turn: HistoryTurn) !void {
     }
 }
 
-/// `AgentRuntimeDeps.append_turn_piece` on v2: the pieces finished so far,
-/// and the tool calls about to run, reach the log before the next request.
-/// A failed write only defers them to the turn's commit.
-fn appendTurnPiece(raw_ctx: *anyopaque, progress: agent_runtime.TurnProgress) !void {
-    const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
-    const session = if (ctx.state.active_session) |*value| value else return;
-    session.session_write_mutex.lockUncancelable(io_mod.getIo());
-    defer session.session_write_mutex.unlock(io_mod.getIo());
-    const v2 = session.v2 orelse return;
-    v2.appendProgress(progress.user, progress.execution, .{ .calls = progress.running_calls, .assistant = progress.running_assistant }) catch |err| {
-        debug_trace.logf("session", "event=sessions_v2_stream_failed session={s} err={s} deferred=commit", .{ v2.id(), @errorName(err) });
-    };
-}
-
 fn sessionChildCapability(session: *server.ActiveSessionState) ?*session_child_store.SessionChildCapability {
     if (session.writable) |*writable| return writable.childCapability() catch null;
-    if (session.v2) |v2| return v2.childCapability() catch null;
     return null;
 }
 
@@ -2448,25 +2222,6 @@ fn persistAcpHistoryTurn(
     var prepared = try session.session_rt.prepareHistoryEntry(alloc, turn);
     var prepared_owned = true;
     defer if (prepared_owned) types.freeHistoryTurn(alloc, prepared);
-    if (comptime host_target.is_wasm) {
-        session.session_rt.commitPreparedHistoryEntry(alloc, prepared);
-        prepared_owned = false;
-        if (current_prompt_input) |prompt_input| prompt_input.retainImageSnapshots();
-        if (session.wasm_state != null) try sessions.commitWasmSessionLocked(alloc, session);
-        return;
-    }
-    if (session.v2) |v2| {
-        try v2.prepareTurn(&prepared);
-        v2.commitTurn(prepared, session.session_rt.languageSnapshot()) catch |err| {
-            // A failed write may still have reached the log: keep its images.
-            if (session_adapter.writeMayHaveLanded(err)) if (current_prompt_input) |input| input.retainImageSnapshots();
-            return err;
-        };
-        session.session_rt.commitPreparedHistoryEntry(alloc, prepared);
-        prepared_owned = false;
-        if (current_prompt_input) |prompt_input| prompt_input.retainImageSnapshots();
-        return;
-    }
     const writable = if (session.writable) |*value| value else {
         session.session_rt.commitPreparedHistoryEntry(alloc, prepared);
         prepared_owned = false;
@@ -2507,17 +2262,6 @@ fn commitContextCompaction(
     const prepared = try session_runtime.prepareCompactedHistory(ctx.alloc, session.session_rt.agent.history.items, summary, retained_from orelse .{ .turns = history_range.rawHistoryTurnCount(session.session_rt.agent.history.items) });
     var prepared_owned = true;
     defer if (prepared_owned) types.freeHistoryTurnSlice(ctx.alloc, prepared);
-    if (session.v2) |v2| {
-        v2.commitCompaction(summary, active_prefix != null, retained_from) catch |err| {
-            if (session_adapter.writeMayHaveLanded(err) and active_prefix != null) {
-                if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
-            }
-            return err;
-        };
-        if (active_prefix != null) {
-            if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
-        }
-    }
     if (session.writable) |*writable| {
         _ = writable.commitContextCompaction(ctx.alloc, summary, active_prefix, retained_from, io_mod.milliTimestamp()) catch |err| {
             if (err == error.SessionPersistenceUncertain and active_prefix != null) {
@@ -2527,41 +2271,6 @@ fn commitContextCompaction(
         };
         if (active_prefix != null) {
             if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
-        }
-    }
-    if (comptime host_target.is_wasm) {
-        if (session.wasm_state) |*base| {
-            var next = try base.dupe(ctx.alloc);
-            var next_owned = true;
-            defer if (next_owned) next.deinit(ctx.alloc);
-            const history = try session_runtime.snapshotOwnedContextHistory(ctx.alloc, prepared, 0, 0);
-            types.freeHistoryTurnSlice(ctx.alloc, next.history);
-            next.history = history;
-            const permission_state = try session.session_rt.snapshotPermissionState(ctx.alloc);
-            next.permission_state.deinit(ctx.alloc);
-            next.permission_state = permission_state;
-            next.context_history_start = 0;
-            next.conversation_language = session.session_rt.languageSnapshot();
-            next.updated_at_ms = io_mod.milliTimestamp();
-            const model = try ctx.alloc.dupe(u8, session.model);
-            ctx.alloc.free(next.preferences.model);
-            next.preferences.model = model;
-            next.preferences.provider = session.provider;
-            next.preferences.effort = session.effort;
-            next.preferences.fast_mode = session.fast_mode;
-            next.preferences.ultrafast_mode = session.ultrafast_mode;
-            const usage = try session.session_rt.usage.snapshot(ctx.alloc);
-            if (next.usage) |*old| old.deinit(ctx.alloc);
-            next.usage = usage;
-            const revision = try @import("../core/session/js_host_session_store.zig").commit(ctx.alloc, next, session.wasm_revision);
-            if (session.wasm_revision) |old| ctx.alloc.free(old);
-            base.deinit(ctx.alloc);
-            session.wasm_state = next;
-            session.wasm_revision = revision;
-            next_owned = false;
-            if (active_prefix != null) {
-                if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
-            }
         }
     }
     session.session_rt.commitCompactedHistory(ctx.alloc, prepared);
@@ -2586,9 +2295,6 @@ fn setRecoveryCheckpoint(
         .{ .recovery_checkpoint_set = .{ .checkpoint = checkpoint } },
         now_ms,
     );
-    // The durable checkpoint references the prompt's captured image bytes, so
-    // the prompt's deinit must not delete them. A failed turn never reaches
-    // the success-path retain, making this the only retain on that path.
     if (ctx.current_prompt_input) |input| input.retainImageSnapshots();
 }
 
@@ -2606,7 +2312,6 @@ fn clearRecoveryCheckpoint(raw_ctx: *anyopaque) !void {
     );
 }
 
-/// Stores grants on the active ACP session without persisting them.
 fn retainAcpGrant(raw_ctx: *anyopaque, tool_name: []const u8, target_path: []const u8) !void {
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
     ctx.state.subagent_authority_mutex.lockUncancelable(io_mod.getIo());
@@ -2740,7 +2445,6 @@ fn onMcpProgress(raw_ctx: *anyopaque, lifecycle_id: types.ToolLifecycleId, text:
 const AcpInputResponse = struct {
     key: []const u8,
     json: []u8,
-
     fn deinit(self: *AcpInputResponse, alloc: Allocator) void {
         alloc.free(self.json);
         self.* = undefined;
@@ -2765,14 +2469,12 @@ fn respondToAcpMcpInput(
         alloc.free(requests);
     }
     if (requests.len == 0) return error.McpInputRequired;
-
     const responses = try alloc.alloc(AcpInputResponse, requests.len);
     var response_count: usize = 0;
     errdefer {
         for (responses[0..response_count]) |*response| response.deinit(alloc);
         alloc.free(responses);
     }
-
     var cancelled = false;
     for (requests) |request| {
         const response_json = if (cancelled)
@@ -2797,7 +2499,6 @@ fn respondToAcpMcpInput(
         responses[response_count] = .{ .key = request.key, .json = response_json };
         response_count += 1;
     }
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.writeByte('{');
@@ -2831,10 +2532,9 @@ fn requestAcpElicitation(
             response.deinit(state.alloc);
         }
     };
-
     var id_buffer: [48]u8 = undefined;
     const url_id = if (input_request.mode == .url)
-        try std.fmt.bufPrint(&id_buffer, "fx-{d}", .{outbound_id})
+        try std.fmt.bufPrint(&id_buffer, "rooie-{d}", .{outbound_id})
     else
         null;
     const legacy_source_id = if (origin.wire.isLegacy() and input_request.mode == .url)
@@ -2882,7 +2582,6 @@ fn requestAcpElicitation(
         "elicitation/create",
         params,
     );
-
     const maybe_response = try awaitAcpElicitationResponse(
         state,
         outbound_id,
@@ -2895,7 +2594,6 @@ fn requestAcpElicitation(
     if (response.cancelled) return error.Cancelled;
     if (response.error_json != null) return error.McpInputRequired;
     const response_json = response.result_json orelse return error.McpInputRequired;
-
     var projected_request = try mcp_elicitation.parseRequest(alloc, .acp, params, .{});
     defer projected_request.deinit(alloc);
     const canonical_response = try mcp_elicitation.canonicalResponse(
@@ -2928,7 +2626,6 @@ fn requestAcpElicitation(
         .reject => return error.McpInputRequired,
     }
     std.debug.assert(transition_state == .consumed);
-
     if (input_request.mode == .url and action == .accept) {
         if (legacy_source_id != null) {
             const runtime = activeMcp(responder.acp) orelse return error.McpInputRequired;
@@ -2962,12 +2659,12 @@ fn formatAcpElicitationMessage(
     return switch (request.mode) {
         .form => std.fmt.allocPrint(
             alloc,
-            "fx received a form request from MCP server {s}. {s}",
+            "rooie received a form request from MCP server {s}. {s}",
             .{ server_name, request.message },
         ),
         .url => std.fmt.allocPrint(
             alloc,
-            "fx received a URL request from MCP server {s} for host {s}. {s}",
+            "rooie received a URL request from MCP server {s} for host {s}. {s}",
             .{ server_name, request.url_host orelse "unknown", request.message },
         ),
         .unknown => error.McpInputRequired,
@@ -3044,7 +2741,6 @@ fn awaitAcpElicitationResponse(
             };
         }
     };
-
     var select_buffer: [3]AcpElicitationWait = undefined;
     var select: std.Io.Select(AcpElicitationWait) = .init(io_mod.getIo(), &select_buffer);
     try select.concurrent(.response, server.awaitOutboundResponse, .{ state, id, server.OutboundKind.elicitation });
@@ -3219,482 +2915,14 @@ fn providerTerminalStatus(outcome: types.ToolOutcomeKind) ?acp_types.ToolCallSta
     };
 }
 
-test "ACP subagent titles and terminal descriptions share request projection" {
-    const alloc = std.testing.allocator;
-    const call: ToolCall = .{ .id = "review", .name = "subagent", .arguments_json = "{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"Check replay\"}}" };
-    const title = try describeToolTitle(builtin_tools.registry, alloc, call);
-    defer alloc.free(title);
-    try std.testing.expectEqualStrings("reviewer · Check replay", title);
-    const completed = (try tool_presentation.formatSubagentPlainAction(alloc, call, .completed)).?;
-    defer alloc.free(completed);
-    try std.testing.expectEqualStrings("reviewer replied · Check replay", completed);
-    const interrupted = (try tool_presentation.formatSubagentPlainAction(alloc, call, .{ .stopped = "Interrupted" })).?;
-    defer alloc.free(interrupted);
-    try std.testing.expectEqualStrings("reviewer interrupted · Check replay", interrupted);
-}
-
-test "ACP shell title uses the call-aware action label" {
-    const alloc = std.testing.allocator;
-    const title = try describeToolTitle(builtin_tools.registry, alloc, .{
-        .id = "close",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"stop\",\"session_id\":\"terminal-a\"}",
-    });
-    defer alloc.free(title);
-    try std.testing.expectEqualStrings("Stopping", title);
-}
-
-test "ACP lifecycle action preserves dynamic MCP availability boundaries" {
-    const Fixture = struct {
-        calls: usize = 0,
-        available: bool = false,
-
-        fn hasTool(raw_ctx: *anyopaque, _: []const u8, _: tool_mcp_runtime.Access) bool {
-            const self: *@This() = @ptrCast(@alignCast(raw_ctx));
-            self.calls += 1;
-            return self.available;
-        }
-    };
-    const alloc = std.testing.allocator;
-    const advertised = [_][]const u8{"mcp_lookup"};
-    var fixture = Fixture{};
-
-    const missing = dynamicMcpToolAvailable(builtin_tools.registry, "mcp_lookup", &advertised, @ptrCast(&fixture), Fixture.hasTool, .unrestricted);
-    try std.testing.expect(!missing);
-    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
-    const missing_label = try tool_presentation.formatPlainAction(alloc, .{
-        .tool_registry = builtin_tools.registry,
-        .call = .{ .id = "missing", .name = "mcp_lookup", .arguments_json = "{}" },
-        .is_available_dynamic_mcp_tool = missing,
-    });
-    defer alloc.free(missing_label);
-    try std.testing.expectEqualStrings("Working: mcp_lookup", missing_label);
-
-    const builtin = dynamicMcpToolAvailable(builtin_tools.registry, "terminal", &.{"shell"}, @ptrCast(&fixture), Fixture.hasTool, .unrestricted);
-    try std.testing.expect(!builtin);
-    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
-}
-
-test "ACP lifecycle resolves dynamic MCP availability through session context" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .auto);
-    defer state.deinit();
-
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    var runtime_owned = true;
-    defer if (runtime_owned) {
-        runtime.deinit();
-        alloc.destroy(runtime);
-    };
-    try runtime.addServer(.{
-        .name = try alloc.dupe(u8, "fixture"),
-    });
-    const mcp_server = runtime.servers.items[0];
-    mcp_server.state.store(.ready, .release);
-    try mcp_server.tool_catalog.tools.append(alloc, .{
-        .original_name = try alloc.dupe(u8, "echo"),
-        .prefixed_name = try alloc.dupe(u8, "mcp_fixture_echo"),
-        .description = try alloc.dupe(u8, "Echo input"),
-        .input_schema_json = try alloc.dupe(u8, "{\"type\":\"object\"}"),
-        .tags = &.{},
-    });
-    state.active_session.?.mcp = runtime;
-    runtime_owned = false;
-
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-    };
-    try std.testing.expect(lifecycleDynamicMcpToolAvailable(
-        &ctx,
-        "mcp_fixture_echo",
-        &.{"mcp_fixture_echo"},
-    ));
-    try std.testing.expect(!lifecycleDynamicMcpToolAvailable(
-        &ctx,
-        "mcp_fixture_echo",
-        &.{},
-    ));
-    try std.testing.expect(!lifecycleDynamicMcpToolAvailable(
-        &ctx,
-        "mcp_missing",
-        &.{"mcp_missing"},
-    ));
-}
-
-test "mapToolKind maps common tools" {
-    try std.testing.expectEqual(acp_types.ToolCallKind.read, mapToolKind("read_file"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.edit, mapToolKind("write_file"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.edit, mapToolKind("edit_file"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.search, mapToolKind("grep_files"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.fetch, mapToolKind("web_fetch"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.search, mapToolKind("exa_search"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.execute, mapToolKind("run_command"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.other, mapToolKind("unknown_tool"));
-}
-
-test "ACP maps selected-model image capability failures to one stable error" {
-    const failures = [_]anyerror{
-        error.ModelImageCapabilityUnavailable,
-        error.SubscriptionNativeImageUnavailable,
-    };
-    for (failures) |failure| {
-        const outcome = try promptExecutionFailure(failure);
-        switch (outcome) {
-            .rpc_error => |rpc_error| {
-                try std.testing.expectEqual(ErrorCode.invalid_params, rpc_error.code);
-                try std.testing.expectEqualStrings(
-                    "Image prompts are unavailable for the selected model",
-                    rpc_error.message,
-                );
-            },
-            .stop_reason => return error.UnexpectedStopReason,
-        }
-    }
-    try std.testing.expectError(error.OutOfMemory, promptExecutionFailure(error.OutOfMemory));
-}
-
-test "provider terminal status maps only terminal outcomes" {
-    try std.testing.expectEqual(acp_types.ToolCallStatus.completed, providerTerminalStatus(.completed).?);
-    try std.testing.expectEqual(acp_types.ToolCallStatus.failed, providerTerminalStatus(.failed).?);
-    try std.testing.expectEqual(acp_types.ToolCallStatus.failed, providerTerminalStatus(.denied).?);
-    try std.testing.expectEqual(acp_types.ToolCallStatus.failed, providerTerminalStatus(.cancelled).?);
-    try std.testing.expect(providerTerminalStatus(.deferred) == null);
-}
-
-test "ACP usage checkpoints honor the active session write boundary" {
-    const alloc = std.testing.allocator;
-    var usage = session_usage.Usage.initFresh();
-    defer usage.deinit(alloc);
-    var snapshot = try usage.snapshot(alloc);
-    defer snapshot.deinit(alloc);
-
-    var active: server.ActiveSessionState = undefined;
-    active.v2 = null;
-    active.session_id = @constCast("session-test");
-    active.writable = null;
-    active.session_write_mutex = .init;
-    var state: server.ServerState = undefined;
-    state.active_session = active;
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session-test",
-    };
-
-    const Worker = struct {
-        ctx: *AcpContext,
-        snapshot: session_usage.Snapshot,
-        started: std.atomic.Value(bool) = .init(false),
-        done: std.atomic.Value(bool) = .init(false),
-        failure: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            self.started.store(true, .seq_cst);
-            persistUsageCheckpoint(
-                @ptrCast(self.ctx),
-                self.snapshot,
-            ) catch |err| {
-                self.failure = err;
-            };
-            self.done.store(true, .seq_cst);
-        }
-    };
-    var worker = Worker{
-        .ctx = &ctx,
-        .snapshot = snapshot,
-    };
-    state.active_session.?.session_write_mutex.lockUncancelable(io_mod.getIo());
-    const thread = try std.Thread.spawn(.{}, Worker.run, .{&worker});
-    while (!worker.started.load(.seq_cst)) std.Thread.yield() catch {};
-    for (0..100) |_| std.Thread.yield() catch {};
-    const blocked_at_boundary = !worker.done.load(.seq_cst);
-    state.active_session.?.session_write_mutex.unlock(io_mod.getIo());
-    thread.join();
-
-    try std.testing.expect(blocked_at_boundary);
-    try std.testing.expect(worker.done.load(.seq_cst));
-    try std.testing.expectEqual(
-        error.SessionPersistenceUnavailable,
-        worker.failure.?,
-    );
-}
-
-test "ACP usage checkpoints maintain the profile recovery marker" {
-    const alloc = std.testing.allocator;
-    const PublicationSink = struct {
-        fn publish(_: *anyopaque, _: session_usage.usage_report.ProfileEvent) !void {}
-    };
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(io_mod.getIo(), "workspace", .default_dir);
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    const workspace = try io_mod.dirRealpathAlloc(
-        alloc,
-        tmp.dir,
-        "workspace",
-    );
-    defer alloc.free(workspace);
-
-    var store = try session_store.Store.initFromHome(alloc, home, workspace);
-    var store_owned = true;
-    defer if (store_owned) store.deinit(alloc);
-    const history = try alloc.alloc(types.HistoryTurn, 0);
-    var history_owned = true;
-    defer if (history_owned) alloc.free(history);
-    var initial = session_codec.DurableSessionState{
-        .id = try alloc.dupe(u8, "acp-usage-recovery"),
-        .origin_workspace_root = try alloc.dupe(u8, workspace),
-        .workspace_root = try alloc.dupe(u8, workspace),
-        .created_at_ms = 1000,
-        .updated_at_ms = 1000,
-        .conversation_language = session_runtime.ConversationLanguage.default(),
-        .preferences = .{
-            .model = try alloc.dupe(u8, "provider/model"),
-            .effort = types.ReasoningEffort.literal("high"),
-            .fast_mode = false,
-        },
-        .history = history,
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    };
-    history_owned = false;
-    defer initial.deinit(alloc);
-    var writable = try store.startWritableSession(alloc, initial);
-    var writable_owned = true;
-    defer if (writable_owned) writable.deinit(alloc);
-
-    var usage = session_usage.Usage.initFresh();
-    defer usage.deinit(alloc);
-    const sequence = try usage.reserveInvocation();
-    try usage.finishObservedInvocation(
-        alloc,
-        sequence,
-        1,
-        .observed_generation,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "https://ai-gateway.vercel.sh",
-        null,
-    );
-    var pending = try usage.snapshot(alloc);
-    defer pending.deinit(alloc);
-
-    var active: server.ActiveSessionState = undefined;
-    active.v2 = null;
-    active.session_id = writable.active_id;
-    active.store = store;
-    active.writable = writable;
-    active.session_write_mutex = .init;
-    var state: server.ServerState = undefined;
-    state.active_session = active;
-    store_owned = false;
-    writable_owned = false;
-    defer {
-        if (state.active_session) |*session| {
-            if (session.writable) |*active_writable| {
-                active_writable.deinit(alloc);
-            }
-            if (session.store) |*active_store| active_store.deinit(alloc);
-            state.active_session = null;
-        }
-    }
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = writable.active_id,
-    };
-
-    try persistUsageCheckpoint(@ptrCast(&ctx), pending);
-    var marked = try store.listUsageRecoverySessions(alloc);
-    defer {
-        for (marked.items) |*entry| entry.deinit(alloc);
-        marked.deinit(alloc);
-    }
-    try std.testing.expectEqual(@as(usize, 1), marked.items.len);
-    try std.testing.expectEqualStrings(writable.active_id, marked.items[0].id);
-    var recovered = try usage_recovery.collectFromHome(alloc, home);
-    defer recovered.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), recovered.pending.len);
-    try std.testing.expectEqualStrings(
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        recovered.pending[0].id,
-    );
-
-    var publication_context: u8 = 0;
-    usage.configurePublicationSink(.{
-        .context = &publication_context,
-        .allocator = alloc,
-        .publish = PublicationSink.publish,
-    });
-    try usage.applyGeneration(alloc, .{
-        .id = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        .created_at_ms = 1000,
-        .model = "provider/model",
-        .total_cost = 0.25,
-        .input_tokens = 10,
-        .output_tokens = 2,
-        .cache_read_tokens = 1,
-        .cache_write_tokens = 0,
-        .reasoning_tokens = 1,
-        .billable_web_search_calls = 0,
-    });
-    var settled = try usage.snapshot(alloc);
-    defer settled.deinit(alloc);
-    try persistUsageCheckpoint(@ptrCast(&ctx), settled);
-
-    var cleared = try store.listUsageRecoverySessions(alloc);
-    defer {
-        for (cleared.items) |*entry| entry.deinit(alloc);
-        cleared.deinit(alloc);
-    }
-    try std.testing.expectEqual(@as(usize, 0), cleared.items.len);
-    var after_settlement = try usage_recovery.collectFromHome(alloc, home);
-    defer after_settlement.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), after_settlement.facts.len);
-    try std.testing.expectEqual(@as(usize, 0), after_settlement.pending.len);
-}
-
-test "parsePromptInput extracts text blocks" {
-    const alloc = std.testing.allocator;
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"Hello world\"}]}";
-    var result = try parsePromptInput(alloc, params);
-    defer result.deinit(alloc);
-    try std.testing.expectEqualStrings("Hello world", result.text);
-}
-
-test "parsePromptInput handles multiple text blocks" {
-    const alloc = std.testing.allocator;
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"text\",\"text\":\"World\"}]}";
-    var result = try parsePromptInput(alloc, params);
-    defer result.deinit(alloc);
-    try std.testing.expectEqualStrings("Hello\nWorld", result.text);
-}
-
-test "parsePromptInput returns empty for missing prompt" {
-    const alloc = std.testing.allocator;
-    var result = try parsePromptInput(alloc, "{\"sessionId\":\"s1\"}");
-    defer result.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), result.text.len);
-}
-
-test "parsePromptInput handles empty prompt array" {
-    const alloc = std.testing.allocator;
-    var result = try parsePromptInput(alloc, "{\"sessionId\":\"s1\",\"prompt\":[]}");
-    defer result.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), result.text.len);
-}
-
-test "parsePromptInput accepts explicit recovery continuation metadata" {
-    const alloc = std.testing.allocator;
-    const params =
-        "{\"sessionId\":\"s1\",\"prompt\":[],\"_meta\":{\"fx\":{\"continueRecovery\":true}}}";
-    var result = try parsePromptInput(alloc, params);
-    defer result.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), result.text.len);
-    try std.testing.expect(result.continue_recovery);
-}
-
-test "parsePromptInput accepts image blocks as owned pending images" {
-    const alloc = std.testing.allocator;
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"Only text\"},{\"type\":\"image\",\"data\":\"aGVsbG8=\",\"mimeType\":\"image/png\"}]}";
-    var parsed = try parsePromptInputWithFirstImageId(alloc, params, 7, null);
-    defer parsed.deinit(alloc);
-
-    try std.testing.expectEqualStrings("Only text\n[Image #7]", parsed.text);
-    try std.testing.expectEqual(@as(usize, 1), parsed.pending_images.len);
-    try std.testing.expectEqual(@as(usize, 7), parsed.pending_images[0].id);
-    try std.testing.expectEqualStrings("hello", parsed.pending_images[0].bytes);
-    try std.testing.expectEqualStrings("image/png", parsed.pending_images[0].media_type);
-}
-
-test "captureImagesInline retains validated bytes on the attachment" {
-    const alloc = std.testing.allocator;
-    const png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"describe\"},{\"type\":\"image\",\"data\":\"" ++ png_b64 ++ "\",\"mimeType\":\"image/png\"}]}";
-    var parsed = try parsePromptInputWithFirstImageId(alloc, params, 4, null);
-    defer parsed.deinit(alloc);
-
-    try parsed.captureImagesInline(alloc);
-    try std.testing.expectEqual(@as(usize, 1), parsed.images.len);
-    const image = parsed.images[0];
-    try std.testing.expectEqual(@as(usize, 4), image.id);
-    try std.testing.expectEqualStrings("image/png", image.media_type);
-    try std.testing.expect(image.inline_data != null);
-    try std.testing.expect(image.snapshot_path == null);
-    var verified = try image_attachments.loadVerifiedSnapshot(alloc, image, .{});
-    defer verified.deinit(alloc);
-    const expected = try alloc.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(png_b64));
-    defer alloc.free(expected);
-    try std.base64.standard.Decoder.decode(expected, png_b64);
-    try std.testing.expectEqualStrings(expected, verified.bytes);
-
-    parsed.retainImageSnapshots();
-}
-
-test "captureImagesInline rejects a declared media type that contradicts the bytes" {
-    const alloc = std.testing.allocator;
-    const png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"data\":\"" ++ png_b64 ++ "\",\"mimeType\":\"image/jpeg\"}]}";
-    var parsed = try parsePromptInput(alloc, params);
-    defer parsed.deinit(alloc);
-    try std.testing.expectError(error.ImageSnapshotMediaTypeMismatch, parsed.captureImagesInline(alloc));
-    try std.testing.expectEqual(@as(usize, 0), parsed.images.len);
-}
-
-test "prompt image decoding uses only decoded storage" {
-    var storage: [5]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&storage);
-    const alloc = fixed.allocator();
-    const decoded = try decodePromptImageData(alloc, .{ .string = "aGVsbG8=" });
-    defer alloc.free(decoded);
-    try std.testing.expectEqualStrings("hello", decoded);
-}
-
-test "prompt image decoding requires canonical standard base64" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct { encoded: []const u8, bytes: []const u8 }{
-        .{ .encoded = "Zg==", .bytes = "f" },
-        .{ .encoded = "Zm8=", .bytes = "fo" },
-        .{ .encoded = "Zm9v", .bytes = "foo" },
-        .{ .encoded = "/w==", .bytes = "\xff" },
-        .{ .encoded = "//8=", .bytes = "\xff\xff" },
-    };
-    for (cases) |case| {
-        const decoded = try decodePromptImageData(alloc, .{ .string = case.encoded });
-        defer alloc.free(decoded);
-        try std.testing.expectEqualSlices(u8, case.bytes, decoded);
-    }
-    for ([_][]const u8{ "", "Zh==", "Zm9=", "///=", "Zg", "Zg=", "Zg===", "Zm9v=", "Zg==\n", "Zg== ", " Zg==", "Z g=", "AA=A", "__8=" }) |encoded| {
-        try std.testing.expectError(error.InvalidPromptImage, decodePromptImageData(alloc, .{ .string = encoded }));
-    }
-}
-
-test "parsePromptInput rejects malformed base64 image data" {
-    const alloc = std.testing.allocator;
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"data\":\"not-base64\",\"mimeType\":\"image/png\"}]}";
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, params));
-}
-
-test "parsePromptInput rejects empty image data" {
-    const alloc = std.testing.allocator;
-    const params = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"data\":\"\",\"mimeType\":\"image/png\"}]}";
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInput(alloc, params));
-}
-
 const TestAttachmentStore = struct {
     id: host_attachments.Id,
     bytes: ?[]const u8,
     too_large: bool = false,
     taken: usize = 0,
-
     fn store(self: *TestAttachmentStore) host_attachments.Store {
         return .{ .context = self, .take_fn = take, .put_fn = put };
     }
-
     fn take(
         raw: ?*anyopaque,
         alloc: Allocator,
@@ -3709,563 +2937,10 @@ const TestAttachmentStore = struct {
         if (self.too_large or bytes.len > max_bytes) return error.AttachmentTooLarge;
         return alloc.dupe(u8, bytes);
     }
-
     fn put(_: ?*anyopaque, _: []const u8) host_attachments.PutError!host_attachments.Id {
         return error.AttachmentStoreFull;
     }
 };
-
-test "parsePromptInput takes raw image bytes from a host attachment" {
-    const alloc = std.testing.allocator;
-    const cases = [_][]const u8{
-        "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}",
-        "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:raw\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}",
-    };
-    for (cases, 0..) |params, index| {
-        var attachments = TestAttachmentStore{ .id = 3, .bytes = "\x89PNG\r\n\x1a\nraw" };
-        var parsed = try parsePromptInputWithFirstImageId(alloc, params, 2, attachments.store());
-        defer parsed.deinit(alloc);
-
-        try std.testing.expectEqualStrings("look\n[Image #2]", parsed.text);
-        try std.testing.expectEqual(@as(usize, 1), parsed.pending_images.len);
-        try std.testing.expectEqual(@as(usize, 2), parsed.pending_images[0].id);
-        try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\nraw", parsed.pending_images[0].bytes);
-        try std.testing.expectEqualStrings("image/png", parsed.pending_images[0].media_type);
-        if (index == 0) {
-            try std.testing.expect(parsed.pending_images[0].source_ref == null);
-        } else {
-            try std.testing.expectEqualStrings("host:raw", parsed.pending_images[0].source_ref.?);
-        }
-        try std.testing.expectEqual(@as(usize, 1), attachments.taken);
-    }
-}
-
-test "parsePromptInput rejects unusable image attachment references" {
-    const alloc = std.testing.allocator;
-    const reference = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}";
-
-    // Standard ACP hosts have no attachment store.
-    try std.testing.expectError(error.UnsupportedPromptImage, parsePromptInput(alloc, reference));
-
-    var missing = TestAttachmentStore{ .id = 4, .bytes = "x" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, reference, 1, missing.store()));
-
-    var empty = TestAttachmentStore{ .id = 3, .bytes = "" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, reference, 1, empty.store()));
-
-    var oversized = TestAttachmentStore{ .id = 3, .bytes = "x", .too_large = true };
-    try std.testing.expectError(error.ImageTooLarge, parsePromptInputWithFirstImageId(alloc, reference, 1, oversized.store()));
-
-    const zero_id = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"_meta\":{\"fx\":{\"attachment\":0}}}]}";
-    var unused = TestAttachmentStore{ .id = 0, .bytes = "x" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, zero_id, 1, unused.store()));
-    try std.testing.expectEqual(@as(usize, 0), unused.taken);
-
-    const ambiguous = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\",\"data\":\"aGVsbG8=\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}";
-    var stored = TestAttachmentStore{ .id = 3, .bytes = "x" };
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, ambiguous, 1, stored.store()));
-    try std.testing.expectEqual(@as(usize, 0), stored.taken);
-
-    const invalid_ref = "{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"bad\\nref\",\"_meta\":{\"fx\":{\"attachment\":3}}}]}";
-    try std.testing.expectError(error.InvalidPromptImage, parsePromptInputWithFirstImageId(alloc, invalid_ref, 1, stored.store()));
-    try std.testing.expectEqual(@as(usize, 0), stored.taken);
-}
-
-test "parsePromptInput preserves resource text and accepts only local absolute file targets" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "Fx Project/src");
-    var file = try tmp.dir.createFile(std.testing.io, "Fx Project/src/main.zig", .{});
-    file.close(std.testing.io);
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const expected_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "Fx Project/src/main.zig");
-    defer alloc.free(expected_path);
-    const local_uri = try std.fmt.allocPrint(alloc, "file://{s}/Fx%20Project/src/main.zig", .{root});
-    defer alloc.free(local_uri);
-    const remote_uri = "https://example.test/reference.txt";
-    const params = try std.fmt.allocPrint(
-        alloc,
-        "{{\"sessionId\":\"s1\",\"prompt\":[" ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"local body\"}}}}," ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"remote body\"}}}}]}}",
-        .{ local_uri, remote_uri },
-    );
-    defer alloc.free(params);
-
-    var parsed = try parsePromptInput(alloc, params);
-    defer parsed.deinit(alloc);
-
-    const expected_text = try std.fmt.allocPrint(
-        alloc,
-        "File: {s}\nlocal body\nFile: {s}\nremote body",
-        .{ local_uri, remote_uri },
-    );
-    defer alloc.free(expected_text);
-    try std.testing.expectEqualStrings(
-        expected_text,
-        parsed.text,
-    );
-    try std.testing.expectEqual(@as(usize, 1), parsed.targets.len);
-    try std.testing.expectEqual(context_contract.TargetKind.file, parsed.targets[0].kind);
-    try std.testing.expectEqualStrings(expected_path, parsed.targets[0].path);
-    try std.testing.expectEqual(@as(usize, 1), parsed.omissions.len);
-    try std.testing.expectEqualStrings(remote_uri, parsed.omissions[0].source);
-    try std.testing.expectEqual(context_contract.OmissionReason.unsafe_target, parsed.omissions[0].reason);
-}
-
-test "parsePromptInput rejects unsafe file URI targeting without losing embedded text" {
-    const alloc = std.testing.allocator;
-    const uris = [_][]const u8{
-        "file://remote.example/tmp/file.txt",
-        "file:relative.txt",
-        "file:///tmp/../secret.txt",
-        "file:///tmp/%00secret.txt",
-        "file:///tmp/file.txt?revision=1",
-        "file:///tmp/file.txt#fragment",
-    };
-
-    for (uris) |uri| {
-        const params = try std.fmt.allocPrint(
-            alloc,
-            "{{\"sessionId\":\"s1\",\"prompt\":[{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"embedded text\"}}}}]}}",
-            .{uri},
-        );
-        defer alloc.free(params);
-
-        var parsed = try parsePromptInput(alloc, params);
-        defer parsed.deinit(alloc);
-
-        try std.testing.expect(std.mem.endsWith(u8, parsed.text, "embedded text"));
-        try std.testing.expectEqual(@as(usize, 0), parsed.targets.len);
-        try std.testing.expectEqual(@as(usize, 1), parsed.omissions.len);
-        try std.testing.expectEqualStrings(uri, parsed.omissions[0].source);
-        try std.testing.expectEqual(context_contract.OmissionReason.unsafe_target, parsed.omissions[0].reason);
-    }
-}
-
-test "parsePromptInput bounds remote resource omissions with a stable summary" {
-    const alloc = std.testing.allocator;
-    var params: std.Io.Writer.Allocating = .init(alloc);
-    defer params.deinit();
-    try params.writer.writeAll("{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hello\"}");
-    for (0..128) |index| {
-        try params.writer.print(
-            ",{{\"type\":\"resource\",\"resource\":{{\"uri\":\"https://example.test/resource/{d}\"}}}}",
-            .{index},
-        );
-    }
-    try params.writer.writeAll("]}");
-
-    var parsed = try parsePromptInput(alloc, params.written());
-    defer parsed.deinit(alloc);
-
-    try std.testing.expectEqual(context_contract.Limits.project_omission_records, parsed.omissions.len);
-    try std.testing.expectEqualStrings("https://example.test/resource/0", parsed.omissions[0].source);
-    try std.testing.expect(std.mem.find(u8, parsed.omissions[parsed.omissions.len - 1].source, "/31") != null);
-    const summary = parsed.omission_summary orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(@as(usize, 96), summary.omitted_count);
-    try std.testing.expectEqual(@as(usize, 96), summary.reason_counts[@intFromEnum(context_contract.OmissionReason.unsafe_target)]);
-    const zero_digest = [_]u8{0} ** std.crypto.hash.sha2.Sha256.digest_length;
-    try std.testing.expect(!std.mem.eql(u8, &summary.digest, &zero_digest));
-}
-
-test "localFileTargetPath canonicalizes a local symlink target" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var file = try tmp.dir.createFile(std.testing.io, "real.txt", .{});
-    file.close(std.testing.io);
-    try createSymlinkOrSkip(tmp.dir, "real.txt", "alias.txt");
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const alias_path = try std.fs.path.join(alloc, &.{ root, "alias.txt" });
-    defer alloc.free(alias_path);
-    const expected = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "real.txt");
-    defer alloc.free(expected);
-    const uri = try std.fmt.allocPrint(alloc, "file://{s}", .{alias_path});
-    defer alloc.free(uri);
-
-    const actual = (try localFileTargetPath(alloc, uri)) orelse
-        return error.TestExpectedEqual;
-    defer alloc.free(actual);
-    try std.testing.expectEqualStrings(expected, actual);
-}
-
-test "parsePromptInput releases partial resource state across allocation failures" {
-    const backing = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var file = try tmp.dir.createFile(std.testing.io, "local.txt", .{});
-    file.close(std.testing.io);
-    const local_path = try io_mod.dirRealpathAlloc(backing, tmp.dir, "local.txt");
-    defer backing.free(local_path);
-    const params = try std.fmt.allocPrint(
-        backing,
-        "{{\"sessionId\":\"s1\",\"prompt\":[" ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"file://{s}\",\"text\":\"local body\"}}}}," ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"https://example.test/reference.txt\",\"text\":\"remote body\"}}}}]}}",
-        .{local_path},
-    );
-    defer backing.free(params);
-
-    var probe = std.testing.FailingAllocator.init(backing, .{});
-    var parsed = try parsePromptInput(probe.allocator(), params);
-    parsed.deinit(probe.allocator());
-    try std.testing.expectEqual(probe.allocated_bytes, probe.freed_bytes);
-
-    for (0..probe.alloc_index) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(backing, .{ .fail_index = fail_index });
-        if (parsePromptInput(failing.allocator(), params)) |input| {
-            var owned = input;
-            owned.deinit(failing.allocator());
-        } else |err| switch (err) {
-            error.OutOfMemory => {},
-            else => return err,
-        }
-        try std.testing.expect(failing.has_induced_failure);
-        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
-    }
-}
-
-test "mapToolKind maps surviving tools" {
-    try std.testing.expectEqual(acp_types.ToolCallKind.read, mapToolKind("glob_files"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.other, mapToolKind("skill"));
-    try std.testing.expectEqual(acp_types.ToolCallKind.other, mapToolKind("install_skill"));
-}
-
-test "ACP permission arguments are validated and reserialized before emission" {
-    const alloc = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-
-    try writeValidatedToolArguments(alloc, &out.writer, " { \"path\" : \"README.md\" } ");
-    try std.testing.expectEqualStrings("{\"path\":\"README.md\"}", out.written());
-
-    var malformed: std.Io.Writer.Allocating = .init(alloc);
-    defer malformed.deinit();
-    try std.testing.expectError(
-        error.InvalidToolArgumentsJson,
-        writeValidatedToolArguments(alloc, &malformed.writer, "{\"path\":}"),
-    );
-    try std.testing.expectEqual(@as(usize, 0), malformed.written().len);
-}
-
-test "acp exposes web_search progress updates" {
-    const alloc = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-
-    try writeWebSearchProgressUpdate(alloc, &out.writer, "call_search", .{ .results_received = .{
-        .query = "current news",
-        .result_count = 4,
-    } });
-
-    try std.testing.expect(std.mem.find(u8, out.written(), "\"toolCallId\":\"call_search\"") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "\"status\":\"in_progress\"") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "Found 4 results for current news") != null);
-    try std.testing.expectEqual(acp_types.ToolCallKind.search, mapToolKind("web_search"));
-}
-
-test "ACP tool notifications preserve UTF-8 for clipped and unsafe output" {
-    const alloc = std.testing.allocator;
-    var model_output: [202]u8 = undefined;
-    @memset(model_output[0..199], 'x');
-    model_output[199] = 0xc3;
-    model_output[200] = 0xa9;
-    model_output[201] = 'z';
-
-    const preview = toolUpdateContentText(.{
-        .status = .failure,
-        .model_output = model_output[0..],
-    });
-    try std.testing.expectEqual(@as(usize, 199), preview.len);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(preview));
-
-    const unsafe_preview = toolUpdateContentText(.{
-        .status = .success,
-        .model_output = "command output: \xff",
-    });
-    try std.testing.expectEqualStrings(
-        "binary or non-utf8 tool output omitted",
-        unsafe_preview,
-    );
-    try std.testing.expect(std.unicode.utf8ValidateSlice(unsafe_preview));
-
-    for ([_][]const u8{ preview, unsafe_preview }, 0..) |content, index| {
-        var update: std.Io.Writer.Allocating = .init(alloc);
-        defer update.deinit();
-        try acp_types.writeToolCallUpdate(
-            &update.writer,
-            if (index == 0) "call_clipped" else "call_unsafe",
-            if (index == 0) .failed else .completed,
-            content,
-        );
-
-        var params: std.Io.Writer.Allocating = .init(alloc);
-        defer params.deinit();
-        try acp_types.writeSessionUpdate(
-            &params.writer,
-            "session_1",
-            update.written(),
-        );
-
-        var notification: std.Io.Writer.Allocating = .init(alloc);
-        defer notification.deinit();
-        try notification.writer.writeAll(
-            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":",
-        );
-        try notification.writer.writeAll(params.written());
-        try notification.writer.writeByte('}');
-
-        try std.testing.expect(std.unicode.utf8ValidateSlice(notification.written()));
-        var parsed = try std.json.parseFromSlice(
-            std.json.Value,
-            alloc,
-            notification.written(),
-            .{},
-        );
-        defer parsed.deinit();
-    }
-}
-
-test "ACP message IDs rotate when the logical message kind resumes" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-    };
-
-    var first: acp_types.MessageIdBuffer = undefined;
-    @memcpy(&first, ctx.operationalMessageId());
-    var second: acp_types.MessageIdBuffer = undefined;
-    @memcpy(&second, ctx.assistantMessageId());
-    var third: acp_types.MessageIdBuffer = undefined;
-    @memcpy(&third, ctx.operationalMessageId());
-
-    try std.testing.expect(!std.mem.eql(u8, &first, &second));
-    try std.testing.expect(!std.mem.eql(u8, &second, &third));
-    try std.testing.expect(!std.mem.eql(u8, &first, &third));
-}
-
-test "ACP stream adapter forwards raw Markdown and suppresses rendered duplicates and writer failure" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    const source_spans = [_][]const u8{
-        "# Heading\n\n- **bold** item\n",
-        "| A | B |\n| - | - |\n| 1 | 2 |\n",
-        "```zig\nconst x = 1;\n```\n",
-    };
-    const rendered_spans = [_][]const u8{
-        "Heading\n\nbold item\n",
-        "A  B\n1  2\n",
-        "\xe2\x94\x82 const x = 1;\n",
-    };
-    const expected_spans = [_][]const u8{
-        source_spans[0],
-        source_spans[1],
-        source_spans[2],
-        "status\n[docs](https://example.com)\n",
-        "Response interrupted. Restarting.\n",
-        "Replacement response.",
-    };
-    const operational_span =
-        "\x1b[1mstatus\x1b[22m\n" ++
-        "\x1b]8;id=fx-1;https://example.com\x1b\\docs\x1b]8;;\x1b\\\n";
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var capture = try tmp.dir.createFile(
-        io_mod.getIo(),
-        "acp-stream.jsonl",
-        .{ .read = true },
-    );
-    defer capture.close(io_mod.getIo());
-    {
-        var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-        defer state.deinit();
-        state.writer = .{ .stdout = capture };
-        var ctx = AcpContext{
-            .alloc = alloc,
-            .state = &state,
-            .session_id = "session_1",
-        };
-        const deps = agentRuntimeDeps(&ctx);
-
-        for (source_spans, rendered_spans) |source, rendered| {
-            try deps.push_text(deps.ctx, .{ .assistant_source = source });
-            try deps.push_text(deps.ctx, .{ .assistant_rendered = rendered });
-        }
-        try deps.push_text(deps.ctx, .{ .assistant_source = "" });
-        try deps.push_text(deps.ctx, .{ .operational = operational_span });
-        try deps.push_text(deps.ctx, .{ .assistant_restarted = "Response interrupted. Restarting.\n" });
-        const interrupted_message_id = ctx.message_id;
-        try deps.push_text(deps.ctx, .assistant_started);
-        try deps.push_text(deps.ctx, .{ .assistant_source = "Replacement response." });
-        try std.testing.expect(!std.mem.eql(u8, &interrupted_message_id, &ctx.message_id));
-        try capture.sync(io_mod.getIo());
-    }
-
-    var captured_file = try tmp.dir.openFile(io_mod.getIo(), "acp-stream.jsonl", .{});
-    defer captured_file.close(io_mod.getIo());
-    const captured = try io_mod.readFileToEnd(alloc, &captured_file, 64 * 1024);
-    defer alloc.free(captured);
-
-    var notifications = std.mem.splitScalar(u8, captured, '\n');
-    var notification_count: usize = 0;
-    while (notifications.next()) |line| {
-        if (line.len == 0) continue;
-
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
-        defer parsed.deinit();
-
-        try std.testing.expectEqualStrings("session/update", parsed.value.object.get("method").?.string);
-        const params = parsed.value.object.get("params").?.object;
-        try std.testing.expectEqualStrings("session_1", params.get("sessionId").?.string);
-        const update = params.get("update").?.object;
-        try std.testing.expectEqualStrings("agent_message_chunk", update.get("sessionUpdate").?.string);
-        const content = update.get("content").?.object;
-        try std.testing.expectEqualStrings("text", content.get("type").?.string);
-        try std.testing.expectEqualStrings(expected_spans[notification_count], content.get("text").?.string);
-        try std.testing.expect(std.mem.find(u8, content.get("text").?.string, "\x1b") == null);
-
-        notification_count += 1;
-    }
-    try std.testing.expectEqual(expected_spans.len, notification_count);
-
-    var failed_output = try tmp.dir.createFile(io_mod.getIo(), "acp-stream-failure.jsonl", .{});
-    failed_output.close(io_mod.getIo());
-    var failed_state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer failed_state.deinit();
-    failed_state.writer = .{ .stdout = failed_output };
-    var failed_ctx = AcpContext{
-        .alloc = alloc,
-        .state = &failed_state,
-        .session_id = "session_1",
-    };
-
-    var writer_failed = false;
-    failed_ctx.sendAgentText(failed_ctx.assistantMessageId(), "writer failure probe") catch {
-        writer_failed = true;
-    };
-    try std.testing.expect(writer_failed);
-
-    const failed_deps = agentRuntimeDeps(&failed_ctx);
-    try failed_deps.push_text(failed_deps.ctx, .{ .assistant_source = "writer failure remains suppressed" });
-}
-
-test "ACP auth failure emits a valid detail-free JSON-RPC notification" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var capture = try tmp.dir.createFile(io_mod.getIo(), "acp-auth-failure.jsonl", .{ .read = true });
-    defer capture.close(io_mod.getIo());
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = .{ .stdout = capture };
-    state.active_session.?.credential_source = .vercel_oidc_token;
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-    };
-    try std.testing.expectEqual(
-        types.CredentialSource.vercel_oidc_token,
-        ctx.toolContext().credential_source.?,
-    );
-
-    const deps = agentRuntimeDeps(&ctx);
-    try deps.push_http_error(
-        deps.ctx,
-        .unauthorized,
-        "provider rejected access-token-secret",
-        state.active_session.?.credential_source,
-    );
-    try capture.sync(io_mod.getIo());
-
-    var captured_file = try tmp.dir.openFile(io_mod.getIo(), "acp-auth-failure.jsonl", .{});
-    defer captured_file.close(io_mod.getIo());
-    const captured = try io_mod.readFileToEnd(alloc, &captured_file, 16 * 1024);
-    defer alloc.free(captured);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, captured, .{});
-    defer parsed.deinit();
-
-    try std.testing.expectEqualStrings("2.0", parsed.value.object.get("jsonrpc").?.string);
-    try std.testing.expectEqualStrings("session/update", parsed.value.object.get("method").?.string);
-    const update = parsed.value.object.get("params").?.object.get("update").?.object;
-    const content = update.get("content").?.object;
-    try std.testing.expectEqualStrings(
-        "VERCEL_OIDC_TOKEN authentication failed · HTTP 401",
-        content.get("text").?.string,
-    );
-    try std.testing.expect(std.mem.find(u8, captured, "access-token-secret") == null);
-    try std.testing.expect(std.mem.find(u8, captured, "provider rejected") == null);
-    try std.testing.expect(std.mem.find(u8, captured, "\x1b") == null);
-}
-
-test "ACP tool updates preserve typed permission failures without truncation" {
-    const alloc = std.testing.allocator;
-    const payload = try tool_result_errors.toolPermissionDeniedJson(alloc, "run_command", .permission_required);
-    defer alloc.free(payload);
-
-    const output_text = toolUpdateContentText(.{
-        .status = .failure,
-        .model_output = payload,
-    });
-
-    try std.testing.expectEqualStrings(payload, output_text);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, output_text, .{});
-    defer parsed.deinit();
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("tool_permission_denied", error_obj.get("type").?.string);
-    try std.testing.expectEqualStrings("run_command", error_obj.get("tool_name").?.string);
-    try std.testing.expectEqualStrings("permission_required", error_obj.get("reason").?.string);
-    try std.testing.expect(error_obj.get("denied").?.bool);
-}
-
-test "ACP plan mode validates registered tools against mode policy" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/fx-acp-plan-mode", .ask);
-    defer state.deinit();
-    state.active_session.?.mode = "plan";
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = state.active_session.?.session_id,
-    };
-
-    const allowed = try validateToolCall(&ctx, alloc, .{
-        .id = "call_read",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"README.md\"}",
-    });
-    switch (allowed) {
-        .valid => {},
-        else => return error.TestExpectedEqual,
-    }
-
-    const denied = try validateToolCall(&ctx, alloc, .{
-        .id = "call_write",
-        .name = "write_file",
-        .arguments_json = "{}",
-    });
-    switch (denied) {
-        .failure => |body| {
-            defer alloc.free(body);
-            try std.testing.expect(std.mem.find(u8, body, "\"tool_name\":\"write_file\"") != null);
-            try std.testing.expect(std.mem.find(u8, body, "Plan mode only allows read-only workspace inspection tools.") != null);
-        },
-        else => return error.TestExpectedEqual,
-    }
-}
 
 const AcpContextRegistryFixture = struct {
     var gather_calls: usize = 0;
@@ -4273,7 +2948,6 @@ const AcpContextRegistryFixture = struct {
     var static_context: ?[]const u8 = null;
     var transient_calls: usize = 0;
     var transient_permission_mode: ?PermissionMode = null;
-
     fn reset() void {
         gather_calls = 0;
         gather_error = null;
@@ -4281,18 +2955,15 @@ const AcpContextRegistryFixture = struct {
         transient_calls = 0;
         transient_permission_mode = null;
     }
-
     fn gather(alloc: Allocator, _: context_contract.InitialContextInput) context_contract.ProviderError!context_contract.ProviderContext {
         gather_calls += 1;
         if (gather_error) |err| return err;
         return .{ .content = try std.fmt.allocPrint(alloc, "ACP registry context {d}", .{gather_calls}) };
     }
-
     fn appendStatic(input: context_contract.StaticContextInput, alloc: Allocator, messages: *std.ArrayList(ChatMessage)) context_contract.ProviderError!void {
         static_context = input.project_context;
         try messages.append(alloc, .{ .role = .system, .content = input.project_context });
     }
-
     fn appendTransient(input: context_contract.TransientContextInput, alloc: Allocator, messages: *std.ArrayList(ChatMessage)) context_contract.ProviderError!void {
         transient_calls += 1;
         transient_permission_mode = input.permission_mode;
@@ -4332,11 +3003,10 @@ fn testServerConfig() server.Config {
     return .{
         .default_model = "test-model",
         .default_agent_step_limit = 4,
-        .gateway_retry_count = 0,
-        .gateway_chat_url = "http://127.0.0.1",
-        .gateway_models_path = "/models",
-        .gateway_provider = test_builtin_gateway.provider,
-        .provider_set = provider_set.gateway_only(test_builtin_gateway.provider_bundle),
+        .retry_count = 0,
+        .models_path = "/models",
+        .oauth_transport = oauth_http.provider,
+        .provider_set = provider_set.fallback_only(.{}),
         .secret_store = host.unavailable_secret_store,
         .prompt_policy = .{
             .system_prompt = "test",
@@ -4364,7 +3034,6 @@ fn initTestAcpState(alloc: Allocator, workspace_root: []const u8, mode: Permissi
     errdefer alloc.free(model);
     const api_key = try alloc.dupe(u8, "test-api-key");
     errdefer alloc.free(api_key);
-
     const cfg = testServerConfig();
     return .{
         .alloc = alloc,
@@ -4372,9 +3041,9 @@ fn initTestAcpState(alloc: Allocator, workspace_root: []const u8, mode: Permissi
         .writer = jsonrpc.Writer.init(),
         .workspace_root = owned_workspace,
         .api_key = api_key,
-        .credential_source = .ai_gateway_api_key,
+        .credential_source = .configured,
         .web_search_runtime = @import("../core/tooling/web_search_runtime.zig").Runtime.init(.{
-            .provider = cfg.provider_set.gateway.fx_search.?,
+            .provider = cfg.provider_set.fallback.rooie_search,
         }),
         .active_session = .{
             .session_id = session_id,
@@ -4382,7 +3051,7 @@ fn initTestAcpState(alloc: Allocator, workspace_root: []const u8, mode: Permissi
             .mode = "normal",
             .workspace_root = owned_workspace,
             .api_key = api_key,
-            .credential_source = .ai_gateway_api_key,
+            .credential_source = .configured,
             .agent_step_limit = 4,
             .max_tool_result_bytes = 1024 * 1024,
             .fast_mode = false,
@@ -4397,390 +3066,13 @@ fn initTestAcpState(alloc: Allocator, workspace_root: []const u8, mode: Permissi
     };
 }
 
-test "stripAnsiAlloc returns the original slice for clean text and strips escapes" {
-    const alloc = std.testing.allocator;
-    const clean = "plain **markdown** text\n";
-    const untouched = try stripAnsiAlloc(alloc, clean);
-    try std.testing.expect(untouched.ptr == clean.ptr);
-
-    const stripped = try stripAnsiAlloc(alloc, "\x1b[31mred\x1b[0m and \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
-    defer alloc.free(stripped);
-    try std.testing.expectEqualStrings("red and [link](https://example.com)", stripped);
-    try std.testing.expect(std.mem.find(u8, stripped, "\x1b") == null);
-}
-
-test "stripAnsiAlloc converts OSC-8 hyperlinks with params and BEL terminators" {
-    const alloc = std.testing.allocator;
-    const with_params = try stripAnsiAlloc(alloc, "\x1b]8;id=fx-1;https://ziglang.org/download/\x1b\\Zig downloads\x1b]8;;\x1b\\ ready");
-    defer alloc.free(with_params);
-    try std.testing.expectEqualStrings("[Zig downloads](https://ziglang.org/download/) ready", with_params);
-
-    const bel_terminated = try stripAnsiAlloc(alloc, "\x1b]8;;https://example.com\x07docs\x1b]8;;\x07");
-    defer alloc.free(bel_terminated);
-    try std.testing.expectEqualStrings("[docs](https://example.com)", bel_terminated);
-
-    const unterminated = try stripAnsiAlloc(alloc, "\x1b]8;;https://example.com\x1b\\split chunk");
-    defer alloc.free(unterminated);
-    try std.testing.expectEqualStrings("[split chunk](https://example.com)", unterminated);
-}
-
-test "ACP pending tool_call updates keep provider ids stable and dedupe" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var capture = try tmp.dir.createFile(io_mod.getIo(), "acp-tool-call.jsonl", .{ .read = true });
-    defer capture.close(io_mod.getIo());
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = .{ .stdout = capture };
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-    };
-    defer ctx.deinitPublishedToolCalls();
-
-    const call = ToolCall{
-        .id = "provider_call_7",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"ls\",\"api_key\":\"secret-value\"}",
-    };
-    const first = try ctx.sendToolCallPending(alloc, call);
-    const second = try ctx.sendToolCallPending(alloc, call);
-    try std.testing.expectEqualStrings("provider_call_7", first);
-    try std.testing.expect(first.ptr == second.ptr);
-    _ = try ctx.sendToolCallPending(alloc, .{
-        .id = "malformed_call",
-        .name = "read_file",
-        .arguments_json = "{",
-        .argument_integrity = .malformed_json,
-    });
-    try capture.sync(io_mod.getIo());
-
-    var captured_file = try tmp.dir.openFile(io_mod.getIo(), "acp-tool-call.jsonl", .{});
-    defer captured_file.close(io_mod.getIo());
-    const captured = try io_mod.readFileToEnd(alloc, &captured_file, 64 * 1024);
-    var lines = std.mem.splitScalar(u8, captured, '\n');
-    var pending_count: usize = 0;
-    var malformed_count: usize = 0;
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
-        defer parsed.deinit();
-        const update = parsed.value.object.get("params").?.object.get("update").?.object;
-        try std.testing.expectEqualStrings("tool_call", update.get("sessionUpdate").?.string);
-        const call_id = update.get("toolCallId").?.string;
-        if (std.mem.eql(u8, call_id, "provider_call_7")) {
-            try std.testing.expectEqualStrings("shell", update.get("name").?.string);
-            const raw_input = update.get("rawInput").?.object;
-            try std.testing.expectEqualStrings("run", raw_input.get("action").?.string);
-            try std.testing.expectEqualStrings("ls", raw_input.get("command").?.string);
-            try std.testing.expectEqualStrings("[REDACTED]", raw_input.get("api_key").?.string);
-            pending_count += 1;
-        } else if (std.mem.eql(u8, call_id, "malformed_call")) {
-            try std.testing.expect(update.get("rawInput") == null);
-            malformed_count += 1;
-        }
-    }
-    try std.testing.expectEqual(@as(usize, 1), pending_count);
-    try std.testing.expectEqual(@as(usize, 1), malformed_count);
-}
-
-test "ACP provider search lifecycle publishes only public terminal updates" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var capture = try tmp.dir.createFile(io_mod.getIo(), "acp-provider-search.jsonl", .{ .read = true });
-    defer capture.close(io_mod.getIo());
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = .{ .stdout = capture };
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-    };
-    defer ctx.deinitPublishedToolCalls();
-
-    try pushToolLifecycle(&ctx, .{ .provisional = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_1" },
-        .tool_name = "exa_search",
-        .activity_kind = .read,
-    } });
-    const completed = types.ToolLifecycleEvent{ .terminal = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_1" },
-        .outcome = .{ .kind = .completed, .summary = "Searched web" },
-    } };
-    try pushToolLifecycle(&ctx, completed);
-    try pushToolLifecycle(&ctx, completed);
-    try pushToolLifecycle(&ctx, .{ .provisional = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_2" },
-        .tool_name = "perplexity_search",
-        .activity_kind = .read,
-    } });
-    const failed = types.ToolLifecycleEvent{ .terminal = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_2" },
-        .outcome = .{ .kind = .failed, .summary = "perplexity_search failed: invalid JSON arguments" },
-    } };
-    try pushToolLifecycle(&ctx, failed);
-    try pushToolLifecycle(&ctx, failed);
-    try pushToolLifecycle(&ctx, .{ .provisional = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_3" },
-        .tool_name = "parallel_search",
-        .activity_kind = .read,
-    } });
-    try pushToolLifecycle(&ctx, .{ .terminal = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_3" },
-        .outcome = .{ .kind = .cancelled, .summary = "Cancelled parallel_search" },
-    } });
-    try pushToolLifecycle(&ctx, .{ .provisional = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_4" },
-        .tool_name = "exa_search",
-        .activity_kind = .read,
-    } });
-    try pushToolLifecycle(&ctx, .{ .terminal = .{
-        .id = .{ .turn_id = 1, .call_id = "provider_search_4" },
-        .outcome = .{ .kind = .deferred, .summary = "Deferred exa_search" },
-    } });
-    try pushToolLifecycle(&ctx, .{ .terminal = .{
-        .id = .{ .turn_id = 1, .call_id = "unknown_provider_search" },
-        .outcome = .{ .kind = .failed, .summary = "exa_search failed" },
-    } });
-    try pushToolLifecycle(&ctx, .{ .authoritative_started = .{
-        .id = .{ .turn_id = 1, .call_id = "read_1" },
-        .reconciles_provisional_call_id = null,
-        .tool_name = "read_file",
-        .activity_kind = .read,
-        .arguments_json = "{\"path\":\"README.md\"}",
-    } });
-    try pushToolLifecycle(&ctx, .{ .terminal = .{
-        .id = .{ .turn_id = 1, .call_id = "read_1" },
-        .outcome = .{ .kind = .completed, .summary = "Read README.md" },
-    } });
-    try capture.sync(io_mod.getIo());
-
-    var captured_file = try tmp.dir.openFile(io_mod.getIo(), "acp-provider-search.jsonl", .{});
-    defer captured_file.close(io_mod.getIo());
-    const captured = try io_mod.readFileToEnd(alloc, &captured_file, 64 * 1024);
-    var lines = std.mem.splitScalar(u8, captured, '\n');
-    var provider_pending: usize = 0;
-    var provider_completed: usize = 0;
-    var provider_failed: usize = 0;
-    var read_pending: usize = 0;
-    var read_completed: usize = 0;
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        try std.testing.expect(std.mem.find(u8, line, "exa_search") == null);
-        try std.testing.expect(std.mem.find(u8, line, "perplexity_search") == null);
-        try std.testing.expect(std.mem.find(u8, line, "parallel_search") == null);
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
-        defer parsed.deinit();
-        const update = parsed.value.object.get("params").?.object.get("update").?.object;
-        const call_id = update.get("toolCallId").?.string;
-        const session_update = update.get("sessionUpdate").?.string;
-        if (std.mem.eql(u8, call_id, "provider_search_1")) {
-            if (std.mem.eql(u8, session_update, "tool_call")) {
-                provider_pending += 1;
-                try std.testing.expectEqualStrings("web_search", update.get("name").?.string);
-                try std.testing.expectEqualStrings("Searching web", update.get("title").?.string);
-                try std.testing.expectEqualStrings("search", update.get("kind").?.string);
-                try std.testing.expectEqual(@as(usize, 0), update.get("rawInput").?.object.count());
-            } else if (std.mem.eql(u8, session_update, "tool_call_update")) {
-                provider_completed += 1;
-                try std.testing.expectEqualStrings("completed", update.get("status").?.string);
-                try std.testing.expectEqualStrings(
-                    "Web search completed",
-                    update.get("content").?.array.items[0].object.get("content").?.object.get("text").?.string,
-                );
-            }
-        } else if (std.mem.eql(u8, call_id, "provider_search_2") or
-            std.mem.eql(u8, call_id, "provider_search_3"))
-        {
-            if (std.mem.eql(u8, session_update, "tool_call")) {
-                provider_pending += 1;
-            } else if (std.mem.eql(u8, session_update, "tool_call_update")) {
-                provider_failed += 1;
-                try std.testing.expectEqualStrings("failed", update.get("status").?.string);
-                try std.testing.expectEqualStrings(
-                    "Web search failed",
-                    update.get("content").?.array.items[0].object.get("content").?.object.get("text").?.string,
-                );
-            }
-        } else if (std.mem.eql(u8, call_id, "provider_search_4")) {
-            try std.testing.expectEqualStrings("tool_call", session_update);
-            provider_pending += 1;
-        } else if (std.mem.eql(u8, call_id, "read_1")) {
-            if (std.mem.eql(u8, session_update, "tool_call")) read_pending += 1;
-            if (std.mem.eql(u8, session_update, "tool_call_update")) read_completed += 1;
-        } else {
-            return error.TestUnexpectedToolCallId;
-        }
-    }
-    try std.testing.expectEqual(@as(usize, 4), provider_pending);
-    try std.testing.expectEqual(@as(usize, 1), provider_completed);
-    try std.testing.expectEqual(@as(usize, 2), provider_failed);
-    try std.testing.expectEqual(@as(usize, 1), read_pending);
-    try std.testing.expectEqual(@as(usize, 0), read_completed);
-}
-
-test "ACP propagateGrant stores deduped runtime session grants" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-    };
-
-    try retainAcpGrant(&ctx, "run_command", "git status*");
-    try retainAcpGrant(&ctx, "run_command", "git status*");
-    try retainAcpGrant(&ctx, "write_file", "/tmp/workspace/**");
-
-    const session = &state.active_session.?;
-    try std.testing.expectEqual(@as(usize, 2), session.session_grants.len);
-    try std.testing.expectEqualStrings("run_command", session.session_grants[0].tool_name);
-    try std.testing.expectEqualStrings("git status*", session.session_grants[0].target_path);
-    try std.testing.expectEqualStrings("write_file", session.session_grants[1].tool_name);
-
-    const tool_ctx = ctx.toolContext();
-    try std.testing.expectEqual(session.session_grants.len, tool_ctx.permission_grants.len);
-    try std.testing.expect(tool_ctx.permission_grants.ptr == session.session_grants.ptr);
-}
-
-test "ACP refreshes typed registry context and propagates enabled gathering errors" {
-    const alloc = std.testing.allocator;
-    AcpContextRegistryFixture.reset();
-
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-
-    try refreshProjectContext(&state, alloc, &.{}, &.{}, null);
-    try std.testing.expectEqual(@as(usize, 1), AcpContextRegistryFixture.gather_calls);
-    var contribution = state.context_snapshot.contribution orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("test.acp_context", contribution.provider_id);
-    try std.testing.expectEqualStrings("ACP registry context 1", contribution.content);
-
-    try refreshProjectContext(&state, alloc, &.{}, &.{}, null);
-    try std.testing.expectEqual(@as(usize, 2), AcpContextRegistryFixture.gather_calls);
-    contribution = state.context_snapshot.contribution orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("ACP registry context 2", contribution.content);
-
-    state.context_enabled = false;
-    try refreshProjectContext(&state, alloc, &.{}, &.{}, null);
-    try std.testing.expectEqual(@as(usize, 2), AcpContextRegistryFixture.gather_calls);
-    try std.testing.expect(state.context_snapshot.contribution == null);
-
-    state.context_enabled = true;
-    AcpContextRegistryFixture.gather_error = error.WriteFailed;
-    try std.testing.expectError(
-        error.WriteFailed,
-        refreshProjectContext(&state, alloc, &.{}, &.{}, null),
-    );
-    try std.testing.expectEqual(@as(usize, 3), AcpContextRegistryFixture.gather_calls);
-    try std.testing.expect(state.context_snapshot.contribution == null);
-}
-
-test "ACP prompt propagates context provider errors before pending prompt state" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var msg = jsonrpc.Message{
-        .id = .{ .integer = 7 },
-        .method = "session/prompt",
-        .params_raw = "{\"sessionId\":\"session_1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hello\"}]}",
-    };
-    const errors = [_]context_contract.ProviderError{
-        error.OutOfMemory,
-        error.NoSpaceLeft,
-        error.WriteFailed,
-    };
-
-    for (errors) |expected_error| {
-        AcpContextRegistryFixture.reset();
-        AcpContextRegistryFixture.gather_error = expected_error;
-        try std.testing.expectError(
-            expected_error,
-            handlePrompt(&state, alloc, &msg, "code", .ask),
-        );
-        try std.testing.expectEqual(@as(usize, 1), AcpContextRegistryFixture.gather_calls);
-        try std.testing.expect(state.active_session.?.pending_prompt_id == null);
-        try std.testing.expect(state.context_snapshot.contribution == null);
-    }
-}
-
-test "ACP registry callbacks preserve snapshot bytes before transient context" {
-    const alloc = std.testing.allocator;
-    AcpContextRegistryFixture.reset();
-
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    try refreshProjectContext(&state, alloc, &.{}, &.{}, null);
-
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = state.active_session.?.session_id,
-        .captured_permission_mode = .auto,
-    };
-    state.active_session.?.permission_mode = .ask;
-    const deps = agentRuntimeDeps(&ctx);
-    try std.testing.expect(deps.context_enabled);
-    try std.testing.expectEqualStrings(
-        "test.acp_context",
-        deps.context_registry.?.defaultProvider().id,
-    );
-    try std.testing.expect(deps.request_prepared_file_mutation_permission != null);
-    try std.testing.expect(deps.prepare_parent_turn_context == null);
-    try std.testing.expect(deps.acknowledge_parent_turn_context == null);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var messages: std.ArrayList(ChatMessage) = .empty;
-    defer messages.deinit(arena);
-    try messages.append(arena, .{ .role = .system, .content = "base system" });
-
-    try deps.append_static_context.?(deps.ctx, arena, null, &messages);
-    try deps.append_runtime_context(deps.ctx, arena, &messages);
-
-    try std.testing.expectEqual(@as(usize, 4), messages.items.len);
-    try std.testing.expectEqualStrings("base system", messages.items[0].content.?);
-    try std.testing.expectEqualStrings("ACP registry context 1", messages.items[1].content.?);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?, "<mcp_servers>") != null);
-    try std.testing.expectEqualStrings("ACP registry transient", messages.items[3].content.?);
-    try std.testing.expectEqualStrings("ACP registry context 1", AcpContextRegistryFixture.static_context.?);
-    try std.testing.expectEqual(@as(usize, 1), AcpContextRegistryFixture.transient_calls);
-    try std.testing.expectEqual(
-        PermissionMode.auto,
-        AcpContextRegistryFixture.transient_permission_mode orelse return error.TestExpectedEqual,
-    );
-
-    const tool_context = ctx.toolContext();
-    try std.testing.expectEqual(PermissionMode.auto, tool_context.permission_mode);
-    try std.testing.expectEqualStrings("test.acp_context", tool_context.context_registry.defaultProvider().id);
-
-    state.context_enabled = false;
-    try std.testing.expectEqualStrings("", ctx.modelVisibleProjectContext());
-    try std.testing.expect(!ctx.toolContext().context_enabled);
-    try std.testing.expect(!agentRuntimeDeps(&ctx).context_enabled);
-}
-
 fn testPermissionRuleSet(alloc: Allocator, permission: []const u8, pattern: []const u8, action: types.PermissionAction) !types.PermissionRuleSet {
     var rules = types.PermissionRuleSet{
         .rules = try alloc.alloc(types.PermissionRule, 1),
     };
     errdefer alloc.free(rules.rules);
-
     const owned_permission = try alloc.dupe(u8, permission);
     errdefer alloc.free(owned_permission);
-
     const owned_pattern = try alloc.dupe(u8, pattern);
     rules.rules[0] = .{
         .permission = owned_permission,
@@ -4798,539 +3090,4 @@ fn createSymlinkOrSkip(dir: std.Io.Dir, target_path: []const u8, link_path: []co
         }
         return err;
     };
-}
-
-test "ACP deps validate malformed registered calls" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const deps = agentRuntimeDeps(&ctx);
-    try deps.finalize_turn(deps.ctx, 8, .completed, null);
-    const validate = deps.validate_tool_call orelse return error.TestExpectedEqual;
-    const result = try validate(deps.ctx, arena, .{
-        .id = "fetch",
-        .name = "web_fetch",
-        .arguments_json = "{\"url\":1}",
-    });
-    try std.testing.expectEqualStrings("web_fetch field \"url\" must be a string", result.failure);
-}
-
-test "ACP finalization maps failed turns and provider length" {
-    const cases = [_]struct {
-        outcome: types.TurnPresentationOutcome,
-        disposition: ?types.ProviderCompletionDisposition,
-        expected: acp_types.StopReason,
-    }{
-        .{ .outcome = .completed, .disposition = .length_limited, .expected = .max_output_tokens },
-        .{ .outcome = .failed, .disposition = .length_limited, .expected = .max_output_tokens },
-        .{ .outcome = .failed, .disposition = null, .expected = .refused },
-    };
-
-    for (cases) |case| {
-        const alloc = std.testing.allocator;
-        var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-        defer state.deinit();
-        var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-        const deps = agentRuntimeDeps(&ctx);
-
-        try deps.finalize_turn(deps.ctx, 8, case.outcome, case.disposition);
-
-        try std.testing.expectEqual(case.expected, ctx.stop_reason);
-    }
-}
-
-test "ACP deps reject malformed native web_search calls" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const deps = agentRuntimeDeps(&ctx);
-    const validate = deps.validate_tool_call orelse return error.TestExpectedEqual;
-    const result = try validate(deps.ctx, arena, .{
-        .id = "search",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"x\"}",
-    });
-    try std.testing.expectEqualStrings("web_search field \"query\" must contain at least two characters", result.failure);
-}
-
-test "ACP prompt projection configures web search then blocks native execution" {
-    const alloc = std.testing.allocator;
-    const web_search_contract = @import("../core/tooling/web_search_contract.zig");
-    const web_search_runtime = @import("../core/tooling/web_search_runtime.zig");
-    const ProviderState = struct {
-        calls: usize = 0,
-    };
-    const FailingWebSearchProvider = struct {
-        fn execute(
-            raw_ctx: ?*anyopaque,
-            _: Allocator,
-            _: web_search_runtime.Inputs,
-            _: web_search_contract.ProviderRequest,
-            _: ?web_search_contract.ProgressFn,
-            _: ?*anyopaque,
-        ) anyerror!web_search_contract.ProviderResponse {
-            const state: *ProviderState = @ptrCast(@alignCast(raw_ctx orelse return error.TestWebSearchProvider));
-            state.calls += 1;
-            return error.TestWebSearchProvider;
-        }
-    };
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var capture = try tmp.dir.createFile(io_mod.getIo(), "acp-web-runtime-timing.jsonl", .{});
-    defer capture.close(io_mod.getIo());
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    state.writer = .{ .stdout = capture };
-    var ctx = AcpContext{ .alloc = arena, .state = &state, .session_id = "session_1" };
-    var provider_state = ProviderState{};
-    var provider = state.web_search_runtime.provider orelse return error.TestExpectedEqual;
-    provider.context = @ptrCast(&provider_state);
-    provider.execute_fn = FailingWebSearchProvider.execute;
-    state.web_search_runtime = web_search_runtime.Runtime.init(.{
-        .provider = provider,
-    });
-
-    state.web_search_runtime.configure(.{
-        .api_key = "stale-key",
-        .worker_model = "stale-model",
-        .gateway_retry_count = 99,
-        .gateway_chat_url = "https://stale.invalid/chat",
-    });
-
-    var messages: std.ArrayList(ChatMessage) = .empty;
-    defer messages.deinit(arena);
-    const deps = agentRuntimeDeps(&ctx);
-    const append_static = deps.append_static_context orelse return error.TestExpectedEqual;
-    try append_static(deps.ctx, arena, null, &messages);
-    try deps.append_runtime_context(deps.ctx, arena, &messages);
-
-    try std.testing.expectEqualStrings("stale-key", state.web_search_runtime.api_key);
-
-    const validate = deps.validate_tool_call orelse return error.TestExpectedEqual;
-    const validation = try validate(deps.ctx, arena, .{
-        .id = "search",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"x\"}",
-    });
-    const session = state.active_session orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("web_search field \"query\" must contain at least two characters", validation.failure);
-    try std.testing.expectEqualStrings(session.api_key, state.web_search_runtime.api_key);
-    try std.testing.expectEqualStrings(session.model, state.web_search_runtime.worker_model);
-    try std.testing.expectEqual(state.cfg.gateway_retry_count, state.web_search_runtime.gateway_retry_count);
-    try std.testing.expectEqualStrings(state.cfg.gateway_chat_url, state.web_search_runtime.gateway_chat_url);
-
-    const execute = deps.execute_tool_call;
-    const execution = try execute(deps.ctx, .{
-        .call_allocator = arena,
-        .result_allocator = arena,
-        .call = .{
-            .id = "search-execute",
-            .name = "web_search",
-            .arguments_json = "{\"query\":\"current Zig release\"}",
-        },
-        .authority = .ordinary,
-        .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
-        .max_tool_result_bytes = session.max_tool_result_bytes,
-    });
-    try std.testing.expectEqualStrings(session.api_key, state.web_search_runtime.api_key);
-    try std.testing.expectEqualStrings(session.model, state.web_search_runtime.worker_model);
-    try std.testing.expectEqual(state.cfg.gateway_retry_count, state.web_search_runtime.gateway_retry_count);
-    try std.testing.expectEqualStrings(state.cfg.gateway_chat_url, state.web_search_runtime.gateway_chat_url);
-    try std.testing.expectEqual(.failure, execution.status);
-    try std.testing.expectEqual(@as(usize, 0), provider_state.calls);
-}
-
-test "ACP ChatGPT route removes Gateway-backed auxiliary capabilities" {
-    const alloc = std.testing.allocator;
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .auto);
-    defer state.deinit();
-    state.active_session.?.credential_source = .chatgpt_subscription;
-    state.active_session.?.provider = .codex;
-    state.active_session.?.api_key = "chatgpt-secret";
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const tool_ctx = ctx.toolContext();
-    try std.testing.expect(tool_ctx.web_search_backend == null);
-    try std.testing.expect(tool_ctx.permission_reviewer_provider == null);
-    try std.testing.expect(!tool_ctx.auto_classifier.enabled());
-}
-
-test "ACP default user commands require configured authority or review" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const direct = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "direct",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expectEqual(ToolPermissionDecision.permission_required, direct.decision);
-    try std.testing.expect(direct.execution_authority == null);
-
-    const blocked = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "blocked",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch blocked.txt\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expectEqual(ToolPermissionDecision.permission_required, blocked.decision);
-    try std.testing.expect(blocked.execution_authority == null);
-
-    state.active_session.?.permission_rules = try testPermissionRuleSet(alloc, "bash", "touch *", .allow);
-    const configured = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "configured",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch configured.txt\"}",
-    }, .ask, &.{}, &.{}));
-    switch ((configured.execution_authority orelse return error.TestExpectedEqual).run_command) {
-        .direct_only => return error.TestExpectedShellAllowed,
-        .shell_allowed => |authority| try std.testing.expectEqual(command_admission.ShellAuthorizationSource.configured_rule, authority.source),
-    }
-
-    state.active_session.?.permission_rules.deinit(alloc);
-    state.active_session.?.permission_rules = .{};
-    const automatic = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "automatic",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch automatic.txt\"}",
-    }, .auto, &.{}, &.{}));
-    try std.testing.expectEqual(ToolPermissionDecision.deny, automatic.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_unavailable, automatic.denial_reason.?);
-    try std.testing.expect(automatic.execution_authority == null);
-}
-
-test "ACP auto mode uses automatic review clear and caution without prompting" {
-    const FakeClassifier = struct {
-        calls: usize = 0,
-        decision: permission_auto_classifier.Decision = .clear,
-        root_text: []const u8 = "",
-
-        fn classify(
-            raw_ctx: *anyopaque,
-            alloc: Allocator,
-            request: permission_auto_classifier.ReviewRequest,
-        ) anyerror!permission_auto_classifier.ParseOutcome {
-            const self: *@This() = @ptrCast(@alignCast(raw_ctx));
-            self.calls += 1;
-            self.root_text = request.review_turn.trusted_root_context;
-            return .{ .valid = .{
-                .risk = if (self.decision == .clear) .low else .high,
-                .decision = self.decision,
-                .rationale = try alloc.dupe(u8, "test reviewer rationale"),
-            } };
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .ask);
-    defer state.deinit();
-    var fake = FakeClassifier{ .decision = .clear };
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-        .auto_classifier = permission_auto_classifier.Classifier.withOverride(
-            @ptrCast(&fake),
-            FakeClassifier.classify,
-        ),
-    };
-
-    const direct_call: ToolCall = .{
-        .id = "direct",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    };
-    var direct_review = TestReviewTurn.init("Inspect the workspace.", direct_call);
-    const direct = try requestToolPermissionOutcomeWithRequest(&ctx, arena, direct_call, direct_review.context(), .auto, &.{}, null, null, &.{}, null);
-    try std.testing.expectEqual(
-        command_admission.ShellAuthorizationSource.auto_classifier,
-        direct.execution_authority.?.run_command.shell_allowed.source,
-    );
-    try std.testing.expectEqual(@as(usize, 1), fake.calls);
-
-    const accepted_call: ToolCall = .{
-        .id = "accepted",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch accepted.txt\"}",
-    };
-    var accepted_review = TestReviewTurn.init("Create accepted.txt.", accepted_call);
-    const accepted = try requestToolPermissionOutcomeWithRequest(&ctx, arena, accepted_call, accepted_review.context(), .auto, &.{}, null, null, &.{}, null);
-    switch ((accepted.execution_authority orelse return error.TestExpectedEqual).run_command) {
-        .direct_only => return error.TestExpectedShellAllowed,
-        .shell_allowed => |authority| try std.testing.expectEqual(
-            command_admission.ShellAuthorizationSource.auto_classifier,
-            authority.source,
-        ),
-    }
-    try std.testing.expectEqual(@as(usize, 2), fake.calls);
-    try std.testing.expectEqualStrings(
-        "Create accepted.txt.",
-        fake.root_text,
-    );
-
-    fake.decision = .caution;
-    const blocked_call: ToolCall = .{
-        .id = "check",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch check.txt\"}",
-    };
-    var blocked_review = TestReviewTurn.init("Check whether this is allowed.", blocked_call);
-    const blocked = try requestToolPermissionOutcomeWithRequest(&ctx, arena, blocked_call, blocked_review.context(), .auto, &.{}, null, null, &.{}, null);
-    try std.testing.expectEqual(ToolPermissionDecision.deny, blocked.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_caution, blocked.denial_reason.?);
-    try std.testing.expect(blocked.execution_authority == null);
-    try std.testing.expectEqual(@as(usize, 3), fake.calls);
-    const blocked_classifier = blocked.auto_review_result orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(permission_auto_classifier.Decision.caution, blocked_classifier.decision);
-    try std.testing.expectEqualStrings("test reviewer rationale", blocked_classifier.rationale);
-}
-
-test "ACP auto mode automatic review clears or cautions prepared external file mutation" {
-    const FakeClassifier = struct {
-        calls: usize = 0,
-        decision: permission_auto_classifier.Decision = .clear,
-        root_text: []const u8 = "",
-        saw_file_mutation_context: bool = false,
-
-        fn classify(
-            raw_ctx: *anyopaque,
-            alloc: Allocator,
-            request: permission_auto_classifier.ReviewRequest,
-        ) anyerror!permission_auto_classifier.ParseOutcome {
-            const self: *@This() = @ptrCast(@alignCast(raw_ctx));
-            self.calls += 1;
-            self.root_text = request.review_turn.trusted_root_context;
-            self.saw_file_mutation_context = std.meta.activeTag(request.action) == .file_mutation;
-            return .{ .valid = .{
-                .risk = if (self.decision == .clear) .low else .high,
-                .decision = self.decision,
-                .rationale = try alloc.dupe(u8, "test reviewer rationale"),
-            } };
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try tmp.dir.createDirPath(io_mod.getIo(), "external");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-    const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
-    defer alloc.free(external);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, workspace, .auto);
-    defer state.deinit();
-    var fake = FakeClassifier{ .decision = .clear };
-    var ctx = AcpContext{
-        .alloc = alloc,
-        .state = &state,
-        .session_id = "session_1",
-        .auto_classifier = permission_auto_classifier.Classifier.withOverride(
-            @ptrCast(&fake),
-            FakeClassifier.classify,
-        ),
-    };
-
-    const target_path = try std.fs.path.join(arena, &.{ external, "desktop-test.txt" });
-    const arguments_json = try std.fmt.allocPrint(
-        arena,
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
-    );
-    const accepted_call: ToolCall = .{
-        .id = "external-write",
-        .name = "write_file",
-        .arguments_json = arguments_json,
-    };
-    var accepted_review = TestReviewTurn.init("Create desktop-test.txt with hello.", accepted_call);
-    const accepted = try requestToolPermissionOutcomeWithRequest(&ctx, arena, accepted_call, accepted_review.context(), .auto, &.{}, null, null, &.{}, null);
-
-    try std.testing.expectEqual(@as(usize, 0), fake.calls);
-    try std.testing.expect(!fake.saw_file_mutation_context);
-    try std.testing.expectEqualStrings("", fake.root_text);
-    try std.testing.expectEqual(ToolPermissionDecision.once, accepted.decision);
-    const authorization = switch (accepted.execution_authority orelse return error.TestExpectedEqual) {
-        .file_mutation => |authorization| authorization,
-        else => return error.TestExpectedEqual,
-    };
-    try std.testing.expect(authorization.prepared != null);
-    try std.testing.expectEqualStrings(target_path, authorization.input.path());
-
-    {
-        var existing = try tmp.dir.createFile(
-            io_mod.getIo(),
-            "external/desktop-test.txt",
-            .{ .truncate = true },
-        );
-        defer existing.close(io_mod.getIo());
-        try existing.writeStreamingAll(io_mod.getIo(), "existing\n");
-    }
-    fake.decision = .caution;
-    const blocked_call: ToolCall = .{
-        .id = "external-write-check",
-        .name = "write_file",
-        .arguments_json = arguments_json,
-    };
-    var blocked_review = TestReviewTurn.init("Create desktop-test.txt with hello.", blocked_call);
-    const blocked = try requestToolPermissionOutcomeWithRequest(&ctx, arena, blocked_call, blocked_review.context(), .auto, &.{}, null, null, &.{}, null);
-    try std.testing.expectEqual(@as(usize, 1), fake.calls);
-    try std.testing.expectEqual(ToolPermissionDecision.deny, blocked.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_caution, blocked.denial_reason.?);
-    try std.testing.expect(blocked.execution_authority == null);
-    const blocked_classifier = blocked.auto_review_result orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(permission_auto_classifier.Decision.caution, blocked_classifier.decision);
-    try std.testing.expectEqualStrings("test reviewer rationale", blocked_classifier.rationale);
-}
-
-test "ACP admits default-safe web fetch without a rule" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .auto);
-    defer state.deinit();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const call: ToolCall = .{
-        .id = "fetch",
-        .name = "web_fetch",
-        .arguments_json = "{\"url\":\"https://example.com/docs\"}",
-    };
-    const default_outcome = try requestToolPermissionOutcome(&ctx, arena, call, .auto, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.once, default_outcome.decision);
-    try std.testing.expect(default_outcome.execution_authority != null);
-
-    state.active_session.?.permission_rules = try testPermissionRuleSet(alloc, "web_fetch", "domain:example.com", .ask);
-    const asked_outcome = try requestToolPermissionOutcome(&ctx, arena, call, .auto, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.permission_required, asked_outcome.decision);
-
-    state.active_session.?.permission_rules.deinit(alloc);
-    state.active_session.?.permission_rules = try testPermissionRuleSet(alloc, "web_fetch", "domain:example.com", .deny);
-    const denied_outcome = try requestToolPermissionOutcome(&ctx, arena, call, .auto, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.policy_denied, denied_outcome.decision);
-    state.active_session.?.permission_rules.deinit(alloc);
-    state.active_session.?.permission_rules = .{};
-}
-
-test "ACP admits default-safe web_search before execution" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .auto);
-    defer state.deinit();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const decision = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "search",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"current news\"}",
-    }, .auto, &.{}, &.{})).decision;
-
-    try std.testing.expectEqual(ToolPermissionDecision.once, decision);
-}
-
-test "ACP admits default-safe web_fetch before execution" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var state = try initTestAcpState(alloc, "/tmp/workspace", .auto);
-    defer state.deinit();
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-
-    const decision = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "fetch",
-        .name = "web_fetch",
-        .arguments_json = "{\"url\":\"https://example.com/docs\"}",
-    }, .auto, &.{}, &.{})).decision;
-
-    try std.testing.expectEqual(ToolPermissionDecision.once, decision);
-}
-
-test "ACP full advertisement includes direct provider search with explicit permission" {
-    var rules = [_]types.PermissionRule{
-        .{ .permission = @constCast("web_search"), .pattern = @constCast("*"), .action = .allow },
-    };
-    var projection = try tool_projection_mod.buildModelToolProjectionForSet(std.testing.allocator, builtin_tools.advertisement_set, .{
-        .permission_rules = .{ .rules = &rules },
-    });
-    defer projection.deinit(std.testing.allocator);
-    try std.testing.expect(tool_projection_mod.containsName(projection.advertised_names, "web_search"));
-    try std.testing.expectEqualStrings(builtin_tools.web_search.description, projection.custom_guidance);
-}
-
-test "ACP prompt agent config carries request options from active session" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-
-    var state = try initTestAcpState(alloc, workspace, .auto);
-    defer state.deinit();
-    state.gateway_team = try alloc.dupe(u8, "team_123");
-    state.context_limits.project_instruction_file_bytes = .{
-        .value = .{ .bytes = 17 },
-        .source = .command_line,
-    };
-    state.active_session.?.fast_mode = true;
-    state.active_session.?.ultrafast_mode = true;
-    state.active_session.?.effort = types.ReasoningEffort.literal("high");
-
-    const session = &state.active_session.?;
-    const config = buildAgentConfig(&state, session, .{
-        .advertised_tool_names = &.{"read_file"},
-        .advertised_functions = &.{builtin_tools.read_file.model_schema},
-        .custom_tool_guidance = "acp custom tool guidance",
-    }, true);
-
-    try std.testing.expect(config.fast_mode);
-    try std.testing.expect(config.ultrafast_mode);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), config.effort);
-    try std.testing.expectEqual(@as(usize, 17), config.context_limits.project_instruction_file_bytes.effectiveBytes());
-    try std.testing.expectEqual(config_runtime.context_limits.Source.command_line, config.context_limits.project_instruction_file_bytes.source);
-    try std.testing.expect(tool_projection_mod.containsName(config.advertised_tool_names, "read_file"));
-    try std.testing.expectEqualStrings("acp custom tool guidance", config.custom_tool_guidance);
-    try std.testing.expectEqualStrings("ACP test model overlay", config.model_prompt_overlay.?);
-    var ctx = AcpContext{ .alloc = alloc, .state = &state, .session_id = "session_1" };
-    const tool_ctx = ctx.toolContext();
-    try std.testing.expect(!tool_ctx.web_search_runtime_ready);
-    try std.testing.expect(tool_ctx.web_search_backend != null);
-    try std.testing.expect(state.web_search_runtime.provider.?.execute_fn == state.cfg.provider_set.gateway.fx_search.?.execute_fn);
-    try std.testing.expect(state.web_search_runtime.provider.?.preferred_backends_fn == state.cfg.provider_set.gateway.fx_search.?.preferred_backends_fn);
-    try std.testing.expect(tool_ctx.web_fetch_runtime.? == &state.web_fetch_runtime);
-    try std.testing.expectEqualStrings("team_123", tool_ctx.gateway_team.?);
-    try std.testing.expectEqualStrings("team_123", state.web_search_runtime.gateway_team.?);
-    try std.testing.expectEqualStrings(session.model, state.web_search_runtime.worker_model);
-    try std.testing.expectEqual(state.cfg.gateway_retry_count, state.web_search_runtime.gateway_retry_count);
-    try std.testing.expectEqualStrings(state.cfg.gateway_chat_url, state.web_search_runtime.gateway_chat_url);
-    try std.testing.expectEqualStrings("/models", tool_ctx.gateway_models_path);
-    try std.testing.expect(tool_ctx.ultrafast_mode);
 }

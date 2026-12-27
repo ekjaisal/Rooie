@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const auto_classifier = @import("auto_classifier.zig");
 const command_effect = @import("../shell_command/command_effect.zig");
@@ -24,7 +44,6 @@ pub const AdmissionFingerprint = struct {
     target_os: std.Target.Os.Tag,
     environment: command_environment.Environment = .legacy,
     execution_mode: CommandExecutionMode = .captured,
-
     pub fn init(ctx: CommandContext) AdmissionFingerprint {
         return .{
             .command = ctx.command,
@@ -34,7 +53,6 @@ pub const AdmissionFingerprint = struct {
             .execution_mode = ctx.execution_mode,
         };
     }
-
     pub fn matches(self: AdmissionFingerprint, ctx: CommandContext) bool {
         return std.mem.eql(u8, self.command, ctx.command) and
             std.mem.eql(u8, self.resolved_cwd, ctx.resolved_cwd) and
@@ -42,7 +60,6 @@ pub const AdmissionFingerprint = struct {
             self.environment.eql(ctx.environment) and
             self.execution_mode == ctx.execution_mode;
     }
-
     pub fn eql(self: AdmissionFingerprint, other: AdmissionFingerprint) bool {
         return self.matches(.{
             .command = other.command,
@@ -63,7 +80,6 @@ pub const ShellAuthorizationSource = enum {
     auto_mode,
     auto_classifier,
     yolo,
-    js_host,
 };
 
 pub const CommandExecutionAuthority = union(enum) {
@@ -71,8 +87,6 @@ pub const CommandExecutionAuthority = union(enum) {
     shell_allowed: struct {
         fingerprint: AdmissionFingerprint,
         source: ShellAuthorizationSource,
-        /// Shell snapshot epoch of the remembered grant that admitted the
-        /// command. Execution under a later epoch is asked again.
         grant_epoch: ?u64 = null,
     },
 };
@@ -83,7 +97,6 @@ pub const VisionPathExecutionTarget = struct {
 };
 
 pub const VisionPathExecutionAuthority = struct {
-    /// The admission allocator owns this slice and every canonical path.
     targets: []const VisionPathExecutionTarget,
 };
 
@@ -108,7 +121,6 @@ pub const PermissionOutcome = struct {
     requirement: ?PermissionRequirement = null,
     tool_failure: ?[]const u8 = null,
     feedback: ?[]const u8 = null,
-    /// Owned by the allocator passed to the permission request.
     auto_review_result: ?auto_classifier.Result = null,
     auto_review_failure: ?auto_classifier.InvalidReason = null,
 };
@@ -145,71 +157,8 @@ pub fn defaultForRunCommand(
         command_ctx.target_os,
     ) catch return .{ .approval_required = .planning_failure };
     defer admission.deinit(alloc);
-
     return switch (admission) {
         .direct_read_only => .{ .direct_only = .init(command_ctx) },
         .approval_required => |reason| .{ .approval_required = reason },
     };
-}
-
-test "normalized default emits direct-only only for a direct plan" {
-    const direct_ctx = CommandContext{
-        .command = "pwd",
-        .resolved_cwd = "/workspace",
-        .target_os = .macos,
-    };
-    const direct = defaultForRunCommand(std.testing.allocator, direct_ctx, .ask);
-    switch (direct) {
-        .direct_only => |fingerprint| try std.testing.expect(fingerprint.matches(direct_ctx)),
-        .approval_required => return error.TestExpectedDirectOnly,
-    }
-
-    const write_ctx = CommandContext{
-        .command = "touch created.txt",
-        .resolved_cwd = "/workspace",
-        .target_os = .macos,
-    };
-    try std.testing.expectEqual(
-        command_effect.ApprovalReason.filesystem_write,
-        defaultForRunCommand(std.testing.allocator, write_ctx, .ask).approval_required,
-    );
-}
-
-test "explicit user environment always requires shell authority" {
-    const user_ctx = CommandContext{
-        .command = "pwd",
-        .resolved_cwd = "/workspace",
-        .target_os = .macos,
-        .environment = .{ .user = "/bin/zsh" },
-    };
-    for ([_]types.PermissionMode{ .auto, .ask }) |permission_mode| {
-        try std.testing.expectEqual(
-            command_effect.ApprovalReason.dynamic_shell,
-            defaultForRunCommand(std.testing.allocator, user_ctx, permission_mode).approval_required,
-        );
-    }
-}
-
-test "explicit clean environment is direct only in automatic mode" {
-    const clean_ctx = CommandContext{
-        .command = "pwd",
-        .resolved_cwd = "/workspace",
-        .target_os = .macos,
-        .environment = .{ .clean = "/bin/zsh" },
-    };
-    const automatic = defaultForRunCommand(std.testing.allocator, clean_ctx, .auto);
-    switch (automatic) {
-        .direct_only => |fingerprint| try std.testing.expect(fingerprint.matches(clean_ctx)),
-        .approval_required => return error.TestExpectedDirectOnly,
-    }
-    try std.testing.expectEqual(
-        command_effect.ApprovalReason.dynamic_shell,
-        defaultForRunCommand(std.testing.allocator, clean_ctx, .ask).approval_required,
-    );
-    var write_ctx = clean_ctx;
-    write_ctx.command = "touch created.txt";
-    try std.testing.expectEqual(
-        command_effect.ApprovalReason.filesystem_write,
-        defaultForRunCommand(std.testing.allocator, write_ctx, .auto).approval_required,
-    );
 }

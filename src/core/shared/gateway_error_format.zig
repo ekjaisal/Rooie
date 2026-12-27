@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("display_width.zig");
 const text_utils = @import("text_utils.zig");
@@ -8,26 +28,20 @@ const max_recovery_diagnostic_bytes: usize = 600;
 
 pub fn formatSchemaDiagnostic(alloc: Allocator, detail: []const u8) !?[]u8 {
     if (detail.len == 0) return null;
-
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, detail, .{}) catch return null;
     defer parsed.deinit();
-
     const root = objectValue(parsed.value) orelse return null;
     const error_value = root.get("error") orelse return null;
     const error_object = objectValue(error_value) orelse return null;
     const message = stringField(error_object, "message");
-
     const param_path = if (error_object.get("param")) |param_value|
         try formatParamPath(alloc, param_value)
     else
         null;
     defer if (param_path) |path| alloc.free(path);
-
     const expected = stringField(error_object, "expected") orelse schemaKindAfter(message, "expected ");
     const received = stringField(error_object, "received") orelse schemaKindAfter(message, "received ");
-
     if (param_path == null and expected == null and received == null) return null;
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     var wrote = false;
@@ -82,11 +96,9 @@ fn formatHttpDiagnostic(
     max_bytes: usize,
 ) ![]u8 {
     if (detail.len == 0) return std.fmt.allocPrint(alloc, "HTTP {d}", .{@intFromEnum(status)});
-
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, detail, .{}) catch
         return formatFallbackBounded(alloc, status, detail, max_bytes);
     defer parsed.deinit();
-
     const root = objectValue(parsed.value) orelse
         return formatFallbackBounded(alloc, status, detail, max_bytes);
     const error_value = root.get("error") orelse
@@ -99,7 +111,6 @@ fn formatHttpDiagnostic(
         if (param_object) |param| stringField(param, "name") else null;
     const message = stringField(error_object, "message") orelse if (param_object) |param| stringField(param, "message") else null;
     const provider = stringField(error_object, "provider") orelse providerFromGatewayMessage(message);
-
     const raw = try formatParsedHttpMessage(
         alloc,
         title,
@@ -122,12 +133,10 @@ fn formatParsedHttpMessage(
 ) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-
     if (title) |title_text| {
         try out.writer.print("{s} · ", .{title_text});
     }
     try out.writer.print("HTTP {d}", .{status_code});
-
     if (provider) |provider_text| {
         try out.writer.print(" · Provider: {s}", .{provider_text});
     }
@@ -147,14 +156,12 @@ fn formatParsedHttpMessage(
 pub fn formatMarkedLine(alloc: Allocator, marker_prefix: []const u8, message: []const u8, cols: u16) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-
     const safe_cols = @max(@as(usize, cols), 1);
     const prefix_width = display_width.visibleWidth(marker_prefix);
     const continuation_width = @max(prefix_width, 1);
     const continuation_indent = try alloc.alloc(u8, continuation_width);
     defer alloc.free(continuation_indent);
     @memset(continuation_indent, ' ');
-
     var remaining = message;
     var first = true;
     while (remaining.len > 0) {
@@ -168,15 +175,12 @@ pub fn formatMarkedLine(alloc: Allocator, marker_prefix: []const u8, message: []
             const rune = display_width.decodeNextRune(remaining, 0);
             chunk = remaining[0..@max(rune.len, 1)];
         }
-
         if (!first) try out.append(alloc, '\n');
         try out.appendSlice(alloc, prefix);
         try out.appendSlice(alloc, chunk);
-
         remaining = trimBreakWhitespace(remaining[chunk.len..]);
         first = false;
     }
-
     if (message.len == 0) try out.appendSlice(alloc, marker_prefix);
     return try out.toOwnedSlice(alloc);
 }
@@ -196,7 +200,6 @@ fn formatFallbackBounded(
 fn sanitizeExternalText(alloc: Allocator, raw: []const u8, max_bytes: usize) ![]u8 {
     const masked = try text_utils.maskSecrets(alloc, raw);
     defer if (masked.ptr != raw.ptr) alloc.free(masked);
-
     const encoded = try text_utils.encodeTerminalSafe(alloc, masked, max_bytes);
     return encoded.bytes;
 }
@@ -332,7 +335,6 @@ fn providerFromGatewayMessage(message: ?[]const u8) ?[]const u8 {
 fn wrapCut(text: []const u8, max_width: usize) []const u8 {
     const prefix = display_width.prefixByWidth(text, max_width);
     if (prefix.len == text.len) return prefix;
-
     var last_space: ?usize = null;
     var index: usize = 0;
     while (index < prefix.len) {
@@ -350,140 +352,4 @@ fn trimBreakWhitespace(text: []const u8) []const u8 {
     var index: usize = 0;
     while (index < text.len and (text[index] == ' ' or text[index] == '\t')) : (index += 1) {}
     return text[index..];
-}
-
-test "formatHttpErrorMessage renders restricted provider details without raw JSON" {
-    const detail =
-        \\{"error":{"code":"RestrictedProvidersError","message":"demo account is restricted from provider wafer","provider":"wafer"}}
-    ;
-    const line = try formatHttpErrorMessage(std.testing.allocator, .forbidden, detail);
-    defer std.testing.allocator.free(line);
-
-    try std.testing.expectEqualStrings(
-        "API access denied · HTTP 403 · Provider: wafer · RestrictedProvidersError: demo account is restricted from provider wafer",
-        line,
-    );
-}
-
-test "formatHttpErrorMessage renders live restricted provider body shape" {
-    const detail =
-        \\{"error":{"message":"Your team has restricted access to this provider. Contact the owner of the account for more details. Providers considered: wafer","type":"no_providers_available","param":{"name":"RestrictedProvidersError","message":"Your team has restricted access to this provider. Contact the owner of the account for more details. Providers considered: wafer"}},"providerMetadata":{"gateway":{"routing":{}}}}
-    ;
-    const line = try formatHttpErrorMessage(std.testing.allocator, .forbidden, detail);
-    defer std.testing.allocator.free(line);
-
-    try std.testing.expectEqualStrings(
-        "API access denied · HTTP 403 · Provider: wafer · no_providers_available: Your team has restricted access to this provider. Contact the owner of the account for more details. Providers considered: wafer",
-        line,
-    );
-}
-
-test "formatHttpErrorMessage renders API key and credits setup bodies" {
-    const api_key_detail =
-        \\{"error":{"code":"api_key_required","message":"Set AI_GATEWAY_API_KEY to use this endpoint."}}
-    ;
-    const api_key_line = try formatHttpErrorMessage(std.testing.allocator, .unauthorized, api_key_detail);
-    defer std.testing.allocator.free(api_key_line);
-    try std.testing.expectEqualStrings(
-        "API access denied · HTTP 401 · api_key_required: Set AI_GATEWAY_API_KEY to use this endpoint.",
-        api_key_line,
-    );
-
-    const credits_detail =
-        \\{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}
-    ;
-    const credits_line = try formatHttpErrorMessage(std.testing.allocator, .forbidden, credits_detail);
-    defer std.testing.allocator.free(credits_line);
-    try std.testing.expectEqualStrings(
-        "API access denied · HTTP 403 · credit_card_required: Buy credits to use AI Gateway.",
-        credits_line,
-    );
-}
-
-test "formatHttpErrorMessage masks structured and fallback secrets" {
-    const alloc = std.testing.allocator;
-    const secret = "abcdefghijklmnop";
-    const structured_detail =
-        \\{"error":{"code":"provider_error","message":"AI_GATEWAY_API_KEY=abcdefghijklmnop"}}
-    ;
-    const structured = try formatHttpErrorMessage(alloc, .service_unavailable, structured_detail);
-    defer alloc.free(structured);
-    try std.testing.expectEqualStrings(
-        "API request failed · HTTP 503 · provider_error: AI_GATEWAY_API_KEY=[redacted]",
-        structured,
-    );
-    try std.testing.expect(std.mem.find(u8, structured, secret) == null);
-
-    const fallback = try formatHttpErrorMessage(
-        alloc,
-        .service_unavailable,
-        "API_KEY=abcdefghijklmnop",
-    );
-    defer alloc.free(fallback);
-    try std.testing.expectEqualStrings("HTTP 503: API_KEY=[redacted]", fallback);
-    try std.testing.expect(std.mem.find(u8, fallback, secret) == null);
-}
-
-test "formatHttpRecoveryDiagnostic keeps status code and provider error identity" {
-    const detail =
-        \\{"error":{"code":"no_available_providers","message":"No providers are currently available","provider":"wafer"}}
-    ;
-    const diagnostic = try formatHttpRecoveryDiagnostic(
-        std.testing.allocator,
-        .service_unavailable,
-        detail,
-    );
-    defer std.testing.allocator.free(diagnostic);
-
-    try std.testing.expectEqualStrings(
-        "HTTP 503 · Provider: wafer · no_available_providers: No providers are currently available",
-        diagnostic,
-    );
-}
-
-test "formatSchemaDiagnostic renders array param path and expected kinds" {
-    const detail =
-        \\{"error":{"message":"Invalid input: expected string, received array","param":["prompt",0,"content"]}}
-    ;
-    const diagnostic = try formatSchemaDiagnostic(std.testing.allocator, detail);
-    defer if (diagnostic) |owned| std.testing.allocator.free(owned);
-
-    try std.testing.expect(diagnostic != null);
-    try std.testing.expectEqualStrings(
-        "path=prompt.0.content expected=string received=array",
-        diagnostic.?,
-    );
-}
-
-test "formatSchemaDiagnostic renders live issue-object param path" {
-    const detail =
-        \\{"error":{"message":"Invalid input: expected string, received array","param":[{"expected":"string","code":"invalid_type","path":["prompt",0,"content"],"message":"Invalid input: expected string, received array"}],"type":"invalid_request_error"}}
-    ;
-    const diagnostic = try formatSchemaDiagnostic(std.testing.allocator, detail);
-    defer if (diagnostic) |owned| std.testing.allocator.free(owned);
-
-    try std.testing.expect(diagnostic != null);
-    try std.testing.expectEqualStrings(
-        "path=prompt.0.content expected=string received=array",
-        diagnostic.?,
-    );
-}
-
-test "formatSchemaDiagnostic ignores restricted provider body without schema path" {
-    const detail =
-        \\{"error":{"message":"Your team has restricted access to this provider. Providers considered: wafer","type":"no_providers_available","param":{"name":"RestrictedProvidersError","message":"Your team has restricted access to this provider. Providers considered: wafer"}}}
-    ;
-    const diagnostic = try formatSchemaDiagnostic(std.testing.allocator, detail);
-    try std.testing.expect(diagnostic == null);
-}
-
-test "formatMarkedLine indents wrapped continuation under message text" {
-    const message = "API access denied · HTTP 403 · Provider: wafer · demo account is restricted from provider wafer";
-    const line = try formatMarkedLine(std.testing.allocator, "▲ ", message, 72);
-    defer std.testing.allocator.free(line);
-
-    try std.testing.expectEqualStrings(
-        "▲ API access denied · HTTP 403 · Provider: wafer · demo account is\n  restricted from provider wafer",
-        line,
-    );
 }

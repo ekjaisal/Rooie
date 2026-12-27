@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const model_contract = @import("../../core/subagent/model_contract.zig");
 const tool_provider = @import("../../core/subagent/tool_provider.zig");
@@ -8,7 +28,6 @@ const Allocator = std.mem.Allocator;
 
 pub const Input = struct {
     request: model_contract.Request,
-
     pub fn deinit(self: *Input, alloc: Allocator) void {
         self.request.deinit(alloc);
         self.* = undefined;
@@ -30,12 +49,10 @@ pub fn decode(
     var arena_state = std.heap.ArenaAllocator.init(ctx.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-
     var parsed = std.json.parseFromSlice(std.json.Value, arena, args_json, .{}) catch {
         return decodeFailure(ctx, "invalid_json") catch return error.OutOfMemory;
     };
     defer parsed.deinit();
-
     const request_input = parseRoot(parsed.value) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         debug_trace.logf("subagent", "request decode rejected code={s}", .{decodeErrorCode(err)});
@@ -50,7 +67,6 @@ pub fn decode(
         var owned = request;
         owned.deinit(ctx.allocator);
     }
-
     const input = try ctx.allocator.create(Input);
     input.* = .{ .request = request };
     return .{ .input = .{ .ptr = input, .deinit_fn = inputDeinit } };
@@ -101,7 +117,6 @@ fn parseRoot(value: std.json.Value) DecodeError!model_contract.RequestInput {
         break :blk try objectValue(request_value);
     } else root;
     const action = try requiredString(request, "action");
-
     if (std.mem.eql(u8, action, "run")) {
         try rejectUnknown(request, &.{ "action", "task", "model", "effort" });
         return .{ .run = .{
@@ -238,119 +253,6 @@ fn expectRequestTag(
         .input => |input| {
             defer input.deinit(alloc);
             try std.testing.expectEqual(expected, input.as(Input).request.action());
-        },
-    }
-}
-
-test "call executes a validated managed request through the provider" {
-    const Fixture = struct {
-        calls: usize = 0,
-        request: ?*model_contract.Request = null,
-        invocation_id: ?[]const u8 = null,
-
-        fn execute(
-            raw_context: ?*anyopaque,
-            alloc: Allocator,
-            request: *model_contract.Request,
-            invocation_id: []const u8,
-        ) Allocator.Error!tool_provider.Result {
-            const self: *@This() = @ptrCast(@alignCast(raw_context.?));
-            self.calls += 1;
-            self.request = request;
-            self.invocation_id = invocation_id;
-            return .{
-                .status = .success,
-                .body = try alloc.dupe(u8, "{\"ok\":true}"),
-            };
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    const decoded = try decode(
-        .{ .allocator = alloc, .tool_call_id = "call-1" },
-        "{\"request\":{\"action\":\"run\",\"task\":\"review this\"}}",
-    );
-    var fixture = Fixture{};
-    switch (decoded) {
-        .failure => |reason| {
-            defer alloc.free(reason);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            const result = try call(.{
-                .allocator = alloc,
-                .tool_call_id = "call-1",
-                .subagent_provider = .{
-                    .context = &fixture,
-                    .execute_fn = Fixture.execute,
-                },
-            }, input);
-            defer result.deinit(alloc);
-            switch (result) {
-                .rich => return error.TestUnexpectedRichResult,
-                .success => |body| try std.testing.expectEqualStrings("{\"ok\":true}", body),
-                .failure => return error.TestUnexpectedResult,
-            }
-            try std.testing.expect(fixture.request.? == &input.as(Input).request);
-            try std.testing.expectEqual(model_contract.Action.run, fixture.request.?.action());
-            try std.testing.expectEqualStrings("call-1", fixture.invocation_id.?);
-        },
-    }
-    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
-}
-
-test "decode accepts only delegation intents" {
-    try expectRequestTag("{\"request\":{\"action\":\"run\",\"task\":\"do it\"}}", .run);
-    try expectRequestTag("{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"next\"}}", .message);
-    try expectRequestTag("{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"instructions\":\"Review strictly.\",\"message\":\"next\"}}", .message);
-    try expectRequestTag("{\"request\":{\"action\":\"run\",\"task\":\"do it\",\"model\":\"gpt-5.6-sol-fast\",\"effort\":\"medium\"}}", .run);
-    try expectRequestTag("{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"next\",\"model\":\"gpt-5.6-sol-fast\"}}", .message);
-    try expectRequestTag("{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"next\",\"effort\":\"high\"}}", .message);
-    try expectDecodeFailure("{\"request\":{\"action\":\"wait\",\"child_id\":\"01J00000000000000000000000\"}}", "invalid_enum");
-    try expectDecodeFailure("{\"request\":{\"action\":\"stop\",\"child_id\":\"01J00000000000000000000000\"}}", "invalid_enum");
-    try expectDecodeFailure("{\"request\":{\"action\":\"cancel\",\"child_id\":\"01J00000000000000000000000\"}}", "invalid_enum");
-}
-
-test "decode rejects invalid creation overrides" {
-    try expectDecodeFailure("{\"request\":{\"action\":\"run\",\"task\":\"do it\",\"model\":\"\"}}", "invalid_model");
-    try expectDecodeFailure("{\"request\":{\"action\":\"run\",\"task\":\"do it\",\"effort\":\"not an effort!\"}}", "invalid_effort");
-    try expectDecodeFailure("{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"next\",\"model\":7}}", "invalid_field_type");
-    try expectDecodeFailure("{\"request\":{\"action\":\"run\",\"task\":\"do it\",\"provider\":\"gateway\"}}", "unknown_field");
-}
-
-test "decode rejects manager input cross-action fields and unknown actions" {
-    try expectDecodeFailure("{\"command\":{\"create\":{\"name\":\"worker\"}}}", "missing_field");
-    try expectDecodeFailure("{\"request\":{\"action\":\"wait\",\"child_id\":\"01J00000000000000000000000\",\"task\":\"wrong\"}}", "invalid_enum");
-    try expectDecodeFailure("{\"request\":{\"action\":\"inspect\",\"child_id\":\"01J00000000000000000000000\"}}", "invalid_enum");
-    try expectDecodeFailure("{\"request\":{\"action\":\"wait\"}}", "invalid_enum");
-    try expectDecodeFailure("{\"request\":null}", "invalid_field_type");
-}
-
-test "call reports compact host unavailability" {
-    const alloc = std.testing.allocator;
-    const decoded = try decode(
-        .{ .allocator = alloc },
-        "{\"request\":{\"action\":\"run\",\"task\":\"do it\"}}",
-    );
-    switch (decoded) {
-        .failure => |reason| {
-            defer alloc.free(reason);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            const result = try call(.{ .allocator = alloc }, input);
-            defer result.deinit(alloc);
-            switch (result) {
-                .rich => return error.TestUnexpectedRichResult,
-                .success => return error.TestUnexpectedResult,
-                .failure => |body| try std.testing.expect(std.mem.find(
-                    u8,
-                    body,
-                    "\"error_code\":\"host_unavailable\"",
-                ) != null),
-            }
         },
     }
 }

@@ -1,5 +1,24 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const runtime_profile = @import("../hosts/runtime_profile.zig");
 const app_lifecycle = @import("app_lifecycle.zig");
 const app_render_runtime = @import("app_render_runtime.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -22,35 +41,29 @@ pub fn Runtime(comptime App: type) type {
             wheel_scroll: input_action.MouseWheel,
             page_scroll: input_action.MouseWheel,
         };
-
         fn requestActiveSurfaceFrame(app: *App) void {
             app_render_runtime.Runtime(App).requestActiveSurfaceFrame(app, .modal);
         }
-
         fn screenOwnsInput(app: *App) bool {
             if (comptime !@hasField(App, "terminal")) return false;
             if (approvalOwnsCurrentSurface(app)) return false;
             return app.terminal.fullTranscriptScreenActive();
         }
-
         fn approvalOwnsCurrentSurface(app: *const App) bool {
             return app.approval_prompt.isActive();
         }
-
         pub fn routeByte(app: *App, byte: u8) !bool {
             const key = keyForByte(byte) orelse return false;
             if (!screenOwnsInput(app)) return false;
             try routeKey(app, key);
             return true;
         }
-
         pub fn routeAction(app: *App, resolved: input_action.Action) !bool {
             const key = keyForAction(resolved) orelse return false;
             if (!screenOwnsInput(app)) return false;
             try routeKey(app, key);
             return true;
         }
-
         pub fn routeComposerAction(app: *App, resolved: input_action.Action) !bool {
             return switch (keyForAction(resolved) orelse return false) {
                 .toggle => {
@@ -69,7 +82,6 @@ pub fn Runtime(comptime App: type) type {
                 else => false,
             };
         }
-
         pub fn cancelPendingOpenForInput(app: *App) bool {
             if (comptime @hasDecl(
                 @TypeOf(app.shell),
@@ -79,7 +91,6 @@ pub fn Runtime(comptime App: type) type {
             }
             return false;
         }
-
         fn transitionScreen(
             app: *App,
             event: transcript_presentation.Event,
@@ -88,7 +99,6 @@ pub fn Runtime(comptime App: type) type {
                 _ = try app.transitionFullTranscriptProjection(event);
                 return;
             }
-
             const from = app.shell.transcriptPresentationDepth();
             const to = from.transition(event);
             if (from == to) return;
@@ -125,7 +135,6 @@ pub fn Runtime(comptime App: type) type {
                 triggerForEvent(event),
             );
         }
-
         fn closeScreen(app: *App, trigger: TransitionTrigger) !void {
             debug_trace.logf(
                 "full_transcript",
@@ -143,7 +152,6 @@ pub fn Runtime(comptime App: type) type {
             );
             logDepthTransition(from, .inline_mode, .root, trigger);
         }
-
         fn keyForByte(byte: u8) ?FullTranscriptKey {
             return switch (byte) {
                 3 => .interrupt,
@@ -152,7 +160,6 @@ pub fn Runtime(comptime App: type) type {
                 else => null,
             };
         }
-
         fn keyForAction(resolved: input_action.Action) ?FullTranscriptKey {
             return switch (resolved) {
                 .toggle_full_transcript => .toggle,
@@ -177,7 +184,6 @@ pub fn Runtime(comptime App: type) type {
                 else => null,
             };
         }
-
         fn routeKey(app: *App, key: FullTranscriptKey) !void {
             switch (key) {
                 .toggle => try transitionScreen(app, .toggle),
@@ -195,10 +201,8 @@ pub fn Runtime(comptime App: type) type {
                 },
             }
         }
-
         const TransitionRoute = enum { root };
         const TransitionTrigger = enum { ctrl_o, left, right, escape, ctrl_c };
-
         fn triggerForEvent(
             event: transcript_presentation.Event,
         ) TransitionTrigger {
@@ -208,7 +212,6 @@ pub fn Runtime(comptime App: type) type {
                 .right => .right,
             };
         }
-
         fn logDepthTransition(
             from: transcript_presentation.Depth,
             to: transcript_presentation.Depth,
@@ -221,7 +224,6 @@ pub fn Runtime(comptime App: type) type {
                 .{ depthName(from), depthName(to), @tagName(route), @tagName(trigger) },
             );
         }
-
         fn depthName(depth: transcript_presentation.Depth) []const u8 {
             return switch (depth) {
                 .inline_mode => "inline",

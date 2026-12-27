@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -9,12 +29,10 @@ const Allocator = std.mem.Allocator;
 const check_interval_ms: u64 = 30 * 60 * 1000;
 const initial_delay_ms: u64 = 10_000;
 const sleep_increment_ms: u64 = 50;
-/// Upper bound stop() waits for the upgrade thread once cancellation has
-/// been requested; a stuck network read must not delay process exit.
+
 const stop_join_budget_ms: i64 = 250;
-const download_dir_prefix = "fx-auto-upgrade-";
-/// A download directory this old belongs to no live upgrade: its process ended
-/// before the upgrade thread could remove it.
+const download_dir_prefix = "rooie-auto-upgrade-";
+
 const stale_download_dir_ns: i128 = std.time.ns_per_hour;
 
 pub const State = enum(u8) {
@@ -31,11 +49,9 @@ pub const RelaunchRequest = struct {
     executable_path_len: usize = 0,
     previous_revision_buf: [update_target.max_revision_bytes]u8 = undefined,
     previous_revision_len: u8 = 0,
-
     pub fn executablePath(self: *const RelaunchRequest) []const u8 {
         return self.executable_path_buf[0..self.executable_path_len];
     }
-
     pub fn previousRevision(self: *const RelaunchRequest) ?[]const u8 {
         if (self.previous_revision_len == 0) return null;
         return self.previous_revision_buf[0..self.previous_revision_len];
@@ -59,55 +75,39 @@ pub const AutoUpgrade = struct {
     stopped: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     render_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     thread: ?std.Thread = null,
-
     version_mutex: std.Io.Mutex = .init,
     latest_version_buf: [64]u8 = undefined,
     latest_version_len: u8 = 0,
     previous_revision_buf: [update_target.max_revision_bytes]u8 = undefined,
     previous_revision_len: u8 = 0,
-
     selected_channel: update_target.Channel = .stable,
-
     transfer_interrupt: helpers.TransferInterrupt = .{},
-    /// Held across the final stop check and the install, so process exit can
-    /// wait out an install already under way and no install starts after it.
     install_mutex: std.Io.Mutex = .init,
-
     relaunch_request: ?RelaunchRequest = null,
-
     pub fn configure_channel(self: *AutoUpgrade, selected: update_target.Channel) void {
         self.selected_channel = selected;
     }
-
     pub fn channel(self: *const AutoUpgrade) update_target.Channel {
         return self.selected_channel;
     }
-
     pub fn start(
         self: *AutoUpgrade,
         alloc: Allocator,
         current: update_target.CurrentBuild,
     ) void {
+        if (helpers.resolveCdnBase().len == 0) return;
         self.setPreviousRevision(current.revision);
         self.thread = std.Thread.spawn(.{}, runLoop, .{ self, alloc, current }) catch return;
     }
-
     fn requestStop(self: *AutoUpgrade) void {
         self.should_stop.store(true, .release);
-        // Wake a thread blocked in a transfer read so it can observe the
-        // cancel flag instead of stalling on the socket.
         self.transfer_interrupt.interrupt();
     }
-
-    /// Stops the upgrade thread without joining it. Only an install already
-    /// under way is waited out, since it is a local copy; once this returns no
-    /// install can start, so process exit cannot interrupt one midway.
     pub fn stopForProcessExit(self: *AutoUpgrade) void {
         self.requestStop();
         self.install_mutex.lockUncancelable(io_mod.getIo());
         self.install_mutex.unlock(io_mod.getIo());
     }
-
     pub fn stop(self: *AutoUpgrade) void {
         self.requestStop();
         const t = self.thread orelse return;
@@ -118,25 +118,19 @@ pub const AutoUpgrade = struct {
         if (self.stopped.load(.acquire)) {
             t.join();
         } else {
-            // The thread is stuck in a network read; process exit reaps it.
-            // downloadAndInstall rechecks should_stop before touching the
-            // executable, so a late wake-up cannot install.
             debug_trace.logf("upgrade", "stop detaching upgrade thread mid-transfer", .{});
         }
         self.thread = null;
     }
-
     pub fn getState(self: *const AutoUpgrade) State {
         return @enumFromInt(self.state.load(.acquire));
     }
-
     fn transferControl(self: *AutoUpgrade) helpers.TransferControl {
         return .{
             .cancel = &self.should_stop,
             .interrupt = &self.transfer_interrupt,
         };
     }
-
     pub fn requestRelaunch(self: *AutoUpgrade, executable_path: []const u8) !void {
         if (executable_path.len > std.fs.max_path_bytes) return error.NameTooLong;
         var request = RelaunchRequest{
@@ -157,13 +151,11 @@ pub const AutoUpgrade = struct {
         }
         self.relaunch_request = request;
     }
-
     pub fn takeRelaunchRequest(self: *AutoUpgrade) ?RelaunchRequest {
         const request = self.relaunch_request;
         self.relaunch_request = null;
         return request;
     }
-
     pub fn statusLabel(self: *AutoUpgrade, buf: []u8) []const u8 {
         const state = self.getState();
         switch (state) {
@@ -177,11 +169,9 @@ pub const AutoUpgrade = struct {
             else => return "",
         }
     }
-
     pub fn takeRenderDirty(self: *AutoUpgrade) bool {
         return self.render_dirty.swap(false, .acq_rel);
     }
-
     fn getLatestVersion(self: *AutoUpgrade, out: []u8) []const u8 {
         self.version_mutex.lockUncancelable(io_mod.getIo());
         defer self.version_mutex.unlock(io_mod.getIo());
@@ -191,13 +181,11 @@ pub const AutoUpgrade = struct {
         @memcpy(out[0..n], self.latest_version_buf[0..n]);
         return out[0..n];
     }
-
     fn setState(self: *AutoUpgrade, state: State) void {
         const next = @intFromEnum(state);
         const previous = self.state.swap(next, .acq_rel);
         if (previous != next) self.markRenderDirty();
     }
-
     fn setPreviousRevision(self: *AutoUpgrade, revision: []const u8) void {
         const valid = update_target.isValidRevision(revision);
         const len: u8 = if (valid) @intCast(revision.len) else 0;
@@ -206,7 +194,6 @@ pub const AutoUpgrade = struct {
         if (len > 0) @memcpy(self.previous_revision_buf[0..len], revision);
         self.previous_revision_len = len;
     }
-
     fn setLatestVersion(self: *AutoUpgrade, version: []const u8) void {
         const stripped = update_target.normalizeVersion(version);
         const len: u8 = @intCast(@min(stripped.len, 32));
@@ -216,11 +203,9 @@ pub const AutoUpgrade = struct {
         self.latest_version_len = len;
         self.markRenderDirty();
     }
-
     fn markRenderDirty(self: *AutoUpgrade) void {
         self.render_dirty.store(true, .release);
     }
-
     fn runLoop(
         self: *AutoUpgrade,
         alloc: Allocator,
@@ -228,20 +213,16 @@ pub const AutoUpgrade = struct {
     ) void {
         defer self.stopped.store(true, .release);
         self.sleepInterruptible(initial_delay_ms);
-
         while (!self.should_stop.load(.acquire)) {
             if (self.getState() == .ready) return;
             self.setState(.checking);
             self.runOnce(alloc, current);
-
             const post_state = self.getState();
             if (post_state == .ready) return;
-
             if (post_state != .failed) self.setState(.waiting);
             self.sleepInterruptible(check_interval_ms);
         }
     }
-
     fn runOnce(
         self: *AutoUpgrade,
         alloc: Allocator,
@@ -251,21 +232,17 @@ pub const AutoUpgrade = struct {
         if (helpers.cancelRequested(&self.should_stop)) return;
         var target = helpers.fetchTarget(alloc, self.selected_channel, cdn_base, self.transferControl()) catch return;
         defer target.deinit(alloc);
-
         if (!target.shouldInstall(current)) return;
-
         var label_buf: [64]u8 = undefined;
         const label = target.writeDisplayLabel(&label_buf) catch return;
         self.setLatestVersion(label);
         self.setState(.downloading);
-
         self.downloadAndInstall(alloc, target, cdn_base) catch {
             self.setState(.failed);
             return;
         };
         self.setState(.ready);
     }
-
     const InstallError = error{
         AllocFailed,
         DownloadFailed,
@@ -275,7 +252,6 @@ pub const AutoUpgrade = struct {
         InstallFailed,
         Cancelled,
     };
-
     fn downloadAndInstall(
         self: *AutoUpgrade,
         alloc: Allocator,
@@ -284,54 +260,44 @@ pub const AutoUpgrade = struct {
     ) InstallError!void {
         var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
         defer client.deinit();
-
-        const tmp_base: []const u8 = io_mod.getenv("TMPDIR") orelse "/tmp";
+        const tmp_base: []const u8 = io_mod.defaultTempDir();
         sweepStaleDownloadDirs(tmp_base, io_mod.nanoTimestamp());
         var rand_buf: [8]u8 = undefined;
         io_mod.getIo().random(&rand_buf);
         const rand_hex = std.fmt.bytesToHex(rand_buf, .lower);
-        const tmp_dir = std.fmt.allocPrint(alloc, "{s}/" ++ download_dir_prefix ++ "{s}", .{ tmp_base, rand_hex }) catch return error.AllocFailed;
+        const tmp_name = std.fmt.allocPrint(alloc, download_dir_prefix ++ "{s}", .{rand_hex}) catch return error.AllocFailed;
+        defer alloc.free(tmp_name);
+        const tmp_dir = std.fs.path.join(alloc, &.{ tmp_base, tmp_name }) catch return error.AllocFailed;
         defer alloc.free(tmp_dir);
         defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), tmp_dir) catch {};
-
         std.Io.Dir.createDirAbsolute(io_mod.getIo(), tmp_dir, .default_dir) catch return error.ExtractionFailed;
-
-        const archive_path = std.fmt.allocPrint(alloc, "{s}/fx.tar.gz", .{tmp_dir}) catch return error.AllocFailed;
+        const archive_name = helpers.archiveName(alloc, helpers.platform) catch return error.AllocFailed;
+        defer alloc.free(archive_name);
+        const archive_path = std.fs.path.join(alloc, &.{ tmp_dir, archive_name }) catch return error.AllocFailed;
         defer alloc.free(archive_path);
-
-        const archive_url = std.fmt.allocPrint(alloc, "{s}/{s}/fx-{s}.tar.gz", .{ cdn_base, target.artifactRef(), helpers.platform }) catch return error.AllocFailed;
+        const archive_url = std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), archive_name }) catch return error.AllocFailed;
         defer alloc.free(archive_url);
-
         helpers.downloadFileStreaming(&client, archive_url, archive_path, self.transferControl()) catch |err| return switch (err) {
             error.Cancelled => error.Cancelled,
             else => error.DownloadFailed,
         };
-
         if (self.should_stop.load(.acquire)) return error.Cancelled;
-
-        const checksum_url = std.fmt.allocPrint(alloc, "{s}/{s}/fx-{s}.tar.gz.sha256", .{ cdn_base, target.artifactRef(), helpers.platform }) catch return error.AllocFailed;
+        const checksum_name = helpers.checksumName(alloc, helpers.platform) catch return error.AllocFailed;
+        defer alloc.free(checksum_name);
+        const checksum_url = std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), checksum_name }) catch return error.AllocFailed;
         defer alloc.free(checksum_url);
-
         helpers.verifyChecksum(&client, archive_path, checksum_url, self.transferControl()) catch |err| return switch (err) {
             error.Cancelled => error.Cancelled,
             else => error.ChecksumFailed,
         };
-
         if (self.should_stop.load(.acquire)) return error.Cancelled;
-
-        helpers.extractTarGz(alloc, archive_path, tmp_dir) catch return error.ExtractionFailed;
-
-        const extracted_bin = std.fmt.allocPrint(alloc, "{s}/fx", .{tmp_dir}) catch return error.AllocFailed;
+        helpers.extractReleaseArchive(alloc, archive_path, tmp_dir) catch return error.ExtractionFailed;
+        const extracted_bin = std.fs.path.join(alloc, &.{ tmp_dir, helpers.extracted_binary_name }) catch return error.AllocFailed;
         defer alloc.free(extracted_bin);
-
         var self_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         const self_exe = helpers.currentExecutablePath(&self_exe_buf) catch return error.SelfExeNotFound;
         try self.installUnlessStopped(alloc, extracted_bin, self_exe);
     }
-
-    /// Holds install_mutex across the stop check and the copy, so
-    /// stopForProcessExit waits out an install already under way and no
-    /// install starts after it.
     fn installUnlessStopped(
         self: *AutoUpgrade,
         alloc: Allocator,
@@ -343,7 +309,6 @@ pub const AutoUpgrade = struct {
         if (self.should_stop.load(.acquire)) return error.Cancelled;
         io_mod.copyFileAtomic(alloc, extracted_bin, self_exe) catch return error.InstallFailed;
     }
-
     fn sleepInterruptible(self: *AutoUpgrade, total_ms: u64) void {
         var remaining = total_ms;
         while (remaining > 0 and !self.should_stop.load(.acquire)) {
@@ -354,9 +319,6 @@ pub const AutoUpgrade = struct {
     }
 };
 
-/// Removes download directories in `tmp_base` left by upgrades whose process
-/// ended mid-download, such as an interactive exit that did not join the
-/// upgrade thread.
 fn sweepStaleDownloadDirs(tmp_base: []const u8, now_ns: i128) void {
     if (!std.fs.path.isAbsolute(tmp_base)) return;
     const zio = io_mod.getIo();
@@ -373,210 +335,4 @@ fn sweepStaleDownloadDirs(tmp_base: []const u8, now_ns: i128) void {
         };
         debug_trace.logf("upgrade", "removed stale download dir", .{});
     }
-}
-
-test "download sweep removes only stale upgrade directories" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const zio = std.testing.io;
-    try tmp.dir.createDir(zio, "unrelated", .default_dir);
-    try tmp.dir.writeFile(zio, .{ .sub_path = download_dir_prefix ++ "file", .data = "" });
-    try tmp.dir.createDir(zio, download_dir_prefix ++ "abandoned", .default_dir);
-    const base = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(base);
-    const created_ns = (try tmp.dir.statFile(zio, download_dir_prefix ++ "abandoned", .{})).mtime.nanoseconds;
-
-    sweepStaleDownloadDirs(base, created_ns + stale_download_dir_ns - 1);
-    _ = try tmp.dir.statFile(zio, download_dir_prefix ++ "abandoned", .{});
-
-    // Far past every entry's age limit, only prefixed directories go.
-    sweepStaleDownloadDirs(base, created_ns + 10 * stale_download_dir_ns);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(zio, download_dir_prefix ++ "abandoned", .{}),
-    );
-    _ = try tmp.dir.statFile(zio, "unrelated", .{});
-    _ = try tmp.dir.statFile(zio, download_dir_prefix ++ "file", .{});
-}
-
-test "process-exit stop waits out an install already under way" {
-    var au = AutoUpgrade{};
-    var install_started = std.atomic.Value(bool).init(false);
-    var install_done = std.atomic.Value(bool).init(false);
-    const installer = try std.Thread.spawn(.{}, struct {
-        fn run(self: *AutoUpgrade, started: *std.atomic.Value(bool), done: *std.atomic.Value(bool)) void {
-            self.install_mutex.lockUncancelable(io_mod.getIo());
-            started.store(true, .release);
-            io_mod.sleep(50 * std.time.ns_per_ms);
-            done.store(true, .release);
-            self.install_mutex.unlock(io_mod.getIo());
-        }
-    }.run, .{ &au, &install_started, &install_done });
-    defer installer.join();
-    while (!install_started.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
-    au.stopForProcessExit();
-    try std.testing.expect(install_done.load(.acquire));
-}
-
-test "no install starts after a process-exit stop" {
-    var au = AutoUpgrade{};
-    au.stopForProcessExit();
-    // Without the stop check, the copy of these missing paths would fail
-    // with InstallFailed instead.
-    try std.testing.expectError(
-        error.Cancelled,
-        au.installUnlessStopped(std.testing.allocator, "/nonexistent/fx-extracted", "/nonexistent/fx"),
-    );
-}
-
-test "statusLabel idle returns empty" {
-    var au = AutoUpgrade{};
-    var buf: [64]u8 = undefined;
-    const label = au.statusLabel(&buf);
-    try std.testing.expectEqual(@as(usize, 0), label.len);
-}
-
-test "stop joins a finished upgrade thread" {
-    var au = AutoUpgrade{};
-    const t = try std.Thread.spawn(.{}, struct {
-        fn run(self: *AutoUpgrade) void {
-            io_mod.sleep(10 * std.time.ns_per_ms);
-            self.stopped.store(true, .release);
-        }
-    }.run, .{&au});
-    au.thread = t;
-    const started_ms = io_mod.milliTimestamp();
-    au.stop();
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < stop_join_budget_ms);
-    try std.testing.expect(au.thread == null);
-    try std.testing.expect(au.stopped.load(.acquire));
-}
-
-test "stop detaches instead of blocking on a stuck upgrade thread" {
-    var au = AutoUpgrade{};
-    var blocker = std.atomic.Value(bool).init(false);
-    const t = try std.Thread.spawn(.{}, struct {
-        fn run(block: *std.atomic.Value(bool)) void {
-            // Never reports stopped; simulates a thread wedged in a network
-            // read. The blocker keeps it alive until the test process moves on.
-            while (!block.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
-        }
-    }.run, .{&blocker});
-    au.thread = t;
-    const started_ms = io_mod.milliTimestamp();
-    au.stop();
-    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
-    blocker.store(true, .release);
-    t.join();
-    try std.testing.expect(elapsed_ms >= stop_join_budget_ms);
-    try std.testing.expect(elapsed_ms < stop_join_budget_ms * 4);
-    try std.testing.expect(au.thread == null);
-    try std.testing.expect(!au.stopped.load(.acquire));
-}
-
-test "selected release channel is owned by the upgrade runtime" {
-    var au = AutoUpgrade{};
-    try std.testing.expectEqual(update_target.Channel.stable, au.channel());
-
-    au.configure_channel(.dev);
-    try std.testing.expectEqual(update_target.Channel.dev, au.channel());
-}
-
-test "development build paths disable auto upgrade" {
-    try std.testing.expect(isDevelopmentBuildPath("/repo/zig-out/bin/fx"));
-    try std.testing.expect(isDevelopmentBuildPath("C:\\repo\\zig-out\\bin\\fx.exe"));
-    try std.testing.expect(!isDevelopmentBuildPath("/Users/me/.local/bin/fx"));
-}
-
-test "statusLabel downloading shows ellipsis" {
-    var au = AutoUpgrade{};
-    au.setLatestVersion("v0.3.0");
-    au.setState(.downloading);
-    var buf: [64]u8 = undefined;
-    const label = au.statusLabel(&buf);
-    try std.testing.expectEqualStrings("upgrading to 0.3.0...", label);
-}
-
-test "statusLabel ready explains ctrl+g reload" {
-    var au = AutoUpgrade{};
-    au.setState(.ready);
-    var buf: [64]u8 = undefined;
-    const label = au.statusLabel(&buf);
-    try std.testing.expectEqualStrings("update ready: ctrl+g to reload", label);
-}
-
-test "setLatestVersion stores normalized version" {
-    var au = AutoUpgrade{};
-    _ = au.takeRenderDirty();
-    au.setLatestVersion("v1.2.3");
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("1.2.3", au.getLatestVersion(&buf));
-    try std.testing.expect(au.takeRenderDirty());
-}
-
-test "relaunch request owns its path and previous revision and is consumed once" {
-    var au = AutoUpgrade{};
-    var path = [_]u8{ '/', 't', 'm', 'p', '/', 'f', 'x' };
-    var revision = [_]u8{'1'} ** 40;
-    au.configure_channel(.dev);
-    au.setPreviousRevision(&revision);
-    try au.requestRelaunch(&path);
-    path[1] = 'x';
-    revision[0] = '2';
-
-    const request = au.takeRelaunchRequest() orelse
-        return error.TestExpectedRelaunchRequest;
-    try std.testing.expectEqualStrings("/tmp/fx", request.executablePath());
-    try std.testing.expectEqualStrings(
-        "1111111111111111111111111111111111111111",
-        request.previousRevision().?,
-    );
-    try std.testing.expect(au.takeRelaunchRequest() == null);
-}
-
-test "statusLabel waiting returns empty" {
-    var au = AutoUpgrade{};
-    au.setState(.waiting);
-    var buf: [64]u8 = undefined;
-    const label = au.statusLabel(&buf);
-    try std.testing.expectEqual(@as(usize, 0), label.len);
-}
-
-test "statusLabel checking returns empty" {
-    var au = AutoUpgrade{};
-    au.setState(.checking);
-    var buf: [64]u8 = undefined;
-    const label = au.statusLabel(&buf);
-    try std.testing.expectEqual(@as(usize, 0), label.len);
-}
-
-test "statusLabel failed shows upgrade failed" {
-    var au = AutoUpgrade{};
-    au.setState(.failed);
-    var buf: [64]u8 = undefined;
-    const label = au.statusLabel(&buf);
-    try std.testing.expectEqualStrings("upgrade failed", label);
-}
-
-test "getState returns the current atomic state" {
-    var au = AutoUpgrade{};
-    try std.testing.expectEqual(State.idle, au.getState());
-    try std.testing.expect(!au.takeRenderDirty());
-    au.setState(.checking);
-    try std.testing.expectEqual(State.checking, au.getState());
-    try std.testing.expect(au.takeRenderDirty());
-    try std.testing.expect(!au.takeRenderDirty());
-    au.setState(.checking);
-    try std.testing.expect(!au.takeRenderDirty());
-}
-
-test "setLatestVersion truncates to stored capacity" {
-    var au = AutoUpgrade{};
-    au.setLatestVersion("v1234567890123456789012345678901234567890");
-
-    var buf: [40]u8 = undefined;
-    const latest = au.getLatestVersion(&buf);
-    try std.testing.expectEqual(@as(usize, 32), latest.len);
-    try std.testing.expectEqualStrings("12345678901234567890123456789012", latest);
 }

@@ -1,5 +1,22 @@
-//! Counting and slicing a conversation's saved turns around a context cut,
-//! shared by the session and context compaction.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -7,7 +24,6 @@ const types = @import("types.zig");
 const Allocator = std.mem.Allocator;
 const HistoryTurn = types.HistoryTurn;
 
-/// The saved turns of `history`, leaving out compaction checkpoints.
 pub fn rawHistoryTurnCount(history: []const HistoryTurn) usize {
     var count: usize = 0;
     for (history) |turn| if (turn != .compacted_summary) {
@@ -16,7 +32,6 @@ pub fn rawHistoryTurnCount(history: []const HistoryTurn) usize {
     return count;
 }
 
-/// Borrows payloads. Only descriptors and rebased steering are arena-owned.
 pub fn contextHistoryRange(
     arena: Allocator,
     history: []const HistoryTurn,

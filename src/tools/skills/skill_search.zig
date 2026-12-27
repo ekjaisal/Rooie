@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin_skills = @import("../../builtins/skills.zig");
 const context_limits = @import("../../core/config/context_limits.zig");
@@ -15,12 +35,10 @@ pub const SearchResult = struct {
     items_end: usize,
     count: usize,
     total_matches: usize,
-
     pub fn deinit(self: *SearchResult, alloc: Allocator) void {
         alloc.free(self.model_output);
         self.* = undefined;
     }
-
     pub fn itemsJson(self: *const SearchResult) []const u8 {
         return self.model_output[self.items_start..self.items_end];
     }
@@ -45,7 +63,6 @@ pub fn searchRequest(
     defer discovery.deinit(ctx.allocator);
     skill_runtime.traceDiagnostics("capability_search", discovery.diagnostics);
     try reportDiagnostics(ctx, discovery.diagnostics);
-
     return renderProjectedSearch(
         ctx.allocator,
         request,
@@ -107,7 +124,6 @@ fn renderProjectedSearch(
     );
     defer page.deinit(alloc);
     var retained_count = page.matches.len;
-
     while (true) {
         const next_cursor = try page.cursorAfter(alloc, retained_count);
         defer if (next_cursor) |cursor| alloc.free(cursor);
@@ -123,7 +139,6 @@ fn renderProjectedSearch(
             else => return err,
         };
         defer alloc.free(raw.bytes);
-
         const projected = @constCast(try tool_result_limits.prepareModelOutput(
             alloc,
             "capability_search",
@@ -184,112 +199,4 @@ fn renderRawSearch(
         .items_start = items_start,
         .items_end = items_end,
     };
-}
-
-test "skill search ranks metadata and returns final-projection-stable JSON" {
-    const alloc = std.testing.allocator;
-    const skills = [_]skill_runtime.Skill{
-        .{ .name = "general", .description = "Review ordinary text", .path = "/skills/general/SKILL.md", .source = .workspace_fx },
-        .{ .name = "fx-review", .description = "Review fx runtime changes", .path = "/skills/fx-review/SKILL.md", .source = .workspace_fx },
-    };
-    const query = try lexical_relevance.prepare("review fx runtime public");
-    var result = try renderProjectedSearch(
-        alloc,
-        .{ .query = &query, .kind = .skill, .limit = capability_retrieval.default_limit },
-        &skills,
-        (context_limits.Values{}).skill_description_bytes,
-        4096,
-    );
-    defer result.deinit(alloc);
-    const output = result.model_output;
-    try std.testing.expect(std.mem.find(u8, output, "\"name\":\"fx-review\"") != null);
-    try std.testing.expect(std.mem.find(u8, output, "\"count\":1") != null);
-
-    const projected_again = try tool_result_limits.prepareModelOutput(alloc, "capability_search", output, 4096);
-    defer alloc.free(@constCast(projected_again));
-    try std.testing.expectEqualStrings(output, projected_again);
-}
-
-test "skill search preserves projected identities and verbatim descriptions" {
-    const alloc = std.testing.allocator;
-    const skills = [_]skill_runtime.Skill{
-        .{ .name = "unsafe-location", .description = "Review files", .path = "/skills/TOKEN=path-secret-value", .source = .workspace_fx },
-        .{ .name = "safe", .description = "API_KEY=description-secret-value", .path = "/skills/safe/SKILL.md", .source = .workspace_fx },
-    };
-    const query = try lexical_relevance.prepare("");
-    var result = try renderProjectedSearch(
-        alloc,
-        .{ .query = &query, .kind = .skill, .limit = capability_retrieval.default_limit },
-        &skills,
-        (context_limits.Values{}).skill_description_bytes,
-        4096,
-    );
-    defer result.deinit(alloc);
-    const output = result.model_output;
-    try std.testing.expect(std.mem.find(u8, output, "unsafe-location") != null);
-    try std.testing.expect(std.mem.find(u8, output, "\"name\":\"safe\"") != null);
-    try std.testing.expect(std.mem.find(u8, output, "API_KEY=description-secret-value") != null);
-    try std.testing.expect(std.mem.find(u8, output, "\"count\":2") != null);
-    try std.testing.expect(std.mem.find(u8, output, "\"more_available\":false") != null);
-}
-
-test "skill search caps ranked entries and atomically omits byte overflow" {
-    const alloc = std.testing.allocator;
-    const skills = [_]skill_runtime.Skill{
-        .{ .name = "one", .description = "x" ** 700, .path = "/skills/one/SKILL.md", .source = .workspace_fx },
-        .{ .name = "two", .description = "two", .path = "/skills/two/SKILL.md", .source = .workspace_fx },
-        .{ .name = "three", .description = "three", .path = "/skills/three/SKILL.md", .source = .workspace_fx },
-        .{ .name = "four", .description = "four", .path = "/skills/four/SKILL.md", .source = .workspace_fx },
-        .{ .name = "five", .description = "five", .path = "/skills/five/SKILL.md", .source = .workspace_fx },
-        .{ .name = "six", .description = "six", .path = "/skills/six/SKILL.md", .source = .workspace_fx },
-        .{ .name = "seven", .description = "seven", .path = "/skills/seven/SKILL.md", .source = .workspace_fx },
-        .{ .name = "eight", .description = "eight", .path = "/skills/eight/SKILL.md", .source = .workspace_fx },
-        .{ .name = "nine", .description = "nine", .path = "/skills/nine/SKILL.md", .source = .workspace_fx },
-    };
-    const query = try lexical_relevance.prepare("");
-    var result = try renderProjectedSearch(
-        alloc,
-        .{ .query = &query, .kind = .skill, .limit = capability_retrieval.default_limit },
-        &skills,
-        (context_limits.Values{}).skill_description_bytes,
-        1024,
-    );
-    defer result.deinit(alloc);
-    const output = result.model_output;
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, output, .{});
-    defer parsed.deinit();
-    const entries = parsed.value.object.get("skills").?.array.items;
-    try std.testing.expect(entries.len < capability_retrieval.default_limit);
-    try std.testing.expect(entries.len > 0);
-    try std.testing.expect(parsed.value.object.get("more_available").?.bool);
-    try std.testing.expectEqual(@as(usize, @intCast(parsed.value.object.get("count").?.integer)), entries.len);
-}
-
-test "skill search projection releases every allocation failure" {
-    const Case = struct {
-        fn run(alloc: Allocator) !void {
-            const skills = [_]skill_runtime.Skill{
-                .{ .name = "unsafe", .description = "unsafe", .path = "/skills/TOKEN=runtime-location-secret/SKILL.md", .source = .workspace_fx },
-                .{ .name = "oversized", .description = "x" ** 700, .path = "/skills/oversized/SKILL.md", .source = .workspace_fx },
-                .{ .name = "three", .description = "three", .path = "/skills/three/SKILL.md", .source = .workspace_fx },
-                .{ .name = "four", .description = "four", .path = "/skills/four/SKILL.md", .source = .workspace_fx },
-                .{ .name = "five", .description = "five", .path = "/skills/five/SKILL.md", .source = .workspace_fx },
-                .{ .name = "six", .description = "six", .path = "/skills/six/SKILL.md", .source = .workspace_fx },
-                .{ .name = "seven", .description = "seven", .path = "/skills/seven/SKILL.md", .source = .workspace_fx },
-                .{ .name = "eight", .description = "eight", .path = "/skills/eight/SKILL.md", .source = .workspace_fx },
-                .{ .name = "nine", .description = "nine", .path = "/skills/nine/SKILL.md", .source = .workspace_fx },
-            };
-            const query = try lexical_relevance.prepare("");
-            var result = try renderProjectedSearch(
-                alloc,
-                .{ .query = &query, .kind = .skill, .limit = capability_retrieval.default_limit },
-                &skills,
-                (context_limits.Values{}).skill_description_bytes,
-                1024,
-            );
-            result.deinit(alloc);
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
 }

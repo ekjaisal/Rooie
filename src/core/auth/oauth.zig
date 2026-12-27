@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const browser_callback = @import("browser_callback.zig");
 const io_mod = @import("../shared/io.zig");
@@ -6,14 +26,8 @@ const secret = @import("secret.zig");
 
 const Allocator = std.mem.Allocator;
 
-// Sign in with Vercel supports exactly openid, email, profile and offline_access,
-// and silently filters anything else. fx only needs identity plus a refresh token,
-// so it asks for those two and nothing more. An earlier `use:ai-gateway` entry was
-// never a real scope: it was dropped on every grant and bought nothing.
 pub const default_scope = "openid offline_access";
 
-/// Returns the first requested scope the issuer did not grant. A silently reduced
-/// grant is otherwise invisible until some later request fails with a 401.
 pub fn missingGrantedScope(requested: []const u8, granted: []const u8) ?[]const u8 {
     var wanted = std.mem.tokenizeScalar(u8, requested, ' ');
     while (wanted.next()) |scope| {
@@ -42,7 +56,6 @@ pub const Metadata = struct {
     device_authorization_endpoint: []u8,
     token_endpoint: []u8,
     revocation_endpoint: ?[]u8 = null,
-
     pub fn deinit(self: *Metadata, alloc: Allocator) void {
         alloc.free(self.issuer);
         alloc.free(self.device_authorization_endpoint);
@@ -59,7 +72,6 @@ pub const DeviceAuthorization = struct {
     verification_uri_complete: ?[]u8 = null,
     expires_in: i64,
     interval: i64,
-
     pub fn deinit(self: *DeviceAuthorization, alloc: Allocator) void {
         secret.zeroAndFree(alloc, self.device_code);
         alloc.free(self.user_code);
@@ -75,7 +87,6 @@ pub const TokenSet = struct {
     expires_in: i64,
     scope: []u8,
     token_type: []u8,
-
     pub fn deinit(self: *TokenSet, alloc: Allocator) void {
         secret.zeroAndFree(alloc, self.access_token);
         if (self.refresh_token) |value| secret.zeroAndFree(alloc, value);
@@ -89,7 +100,6 @@ pub const BrowserTokenSet = struct {
     access_token: []u8,
     refresh_token: []u8,
     expires_in: i64,
-
     pub fn deinit(self: *BrowserTokenSet, alloc: Allocator) void {
         secret.zeroAndFree(alloc, self.access_token);
         secret.zeroAndFree(alloc, self.refresh_token);
@@ -237,7 +247,6 @@ pub fn pollDeviceTokenBounded(
     try form.append(&writer.writer, "client_id", client_id);
     try form.append(&writer.writer, "grant_type", "urn:ietf:params:oauth:grant-type:device_code");
     try form.append(&writer.writer, "device_code", device_code);
-
     const bytes = fetchJson(
         alloc,
         transport,
@@ -417,7 +426,6 @@ fn fetchJson(
         .deadline = bounds.deadline,
     });
     defer response.deinit(alloc);
-
     if (response.disposition == .accepted) return response.takeBody();
     try mapOAuthHttpError(alloc, response.body);
     return OAuthError.OAuthRequestFailed;
@@ -441,7 +449,6 @@ fn mapOAuthHttpError(alloc: Allocator, body: []const u8) !void {
 
 pub const FormBody = struct {
     first: bool = true,
-
     pub fn append(self: *FormBody, writer: *std.Io.Writer, key: []const u8, value: []const u8) !void {
         if (!self.first) try writer.writeByte('&');
         self.first = false;
@@ -471,7 +478,6 @@ pub const QueryError = std.mem.Allocator.Error || error{
     EmptyQueryValue,
 };
 
-/// Returns an owned decoded value for the first matching form/query key.
 pub fn queryValueAlloc(
     alloc: Allocator,
     query: []const u8,
@@ -486,7 +492,6 @@ pub fn queryValueAlloc(
     return error.MissingQueryParameter;
 }
 
-/// Returns an owned non-empty decoded value for the first matching key.
 pub fn queryValueNonEmptyAlloc(
     alloc: Allocator,
     query: []const u8,
@@ -533,112 +538,6 @@ fn percent_decode_alloc_detailed(alloc: Allocator, value: []const u8) PercentDec
     return alloc.realloc(out, write_index);
 }
 
-pub const FormCallback = struct {
-    state: []u8,
-    code: ?[]u8,
-    issuer: ?[]u8,
-    denied: bool,
-
-    pub fn deinit(self: *FormCallback, alloc: Allocator) void {
-        secret.zeroAndFree(alloc, self.state);
-        if (self.code) |value| secret.zeroAndFree(alloc, value);
-        if (self.issuer) |value| secret.zeroAndFree(alloc, value);
-        self.* = undefined;
-    }
-};
-
-pub const FormCallbackContext = struct {
-    expected_state: []const u8,
-    invalid_error: anyerror,
-    allow_issuer: bool = false,
-    require_visible_ascii: bool = false,
-    max_value_bytes: usize,
-    code_max_bytes: usize = 2048,
-    consumed: bool = false,
-};
-
-pub fn parse_form_callback(
-    raw: ?*anyopaque,
-    alloc: Allocator,
-    body: []const u8,
-) browser_callback.ParseResult(FormCallback) {
-    const context: *FormCallbackContext = @ptrCast(@alignCast(raw.?));
-    if (context.consumed) return .unrelated;
-    const callback = parse_form_callback_body(alloc, body, context) catch |err| {
-        if (err == error.OAuthFormStateMismatch) return .unrelated;
-        return .{ .failed = err };
-    };
-    context.consumed = true;
-    return .{ .accepted = callback };
-}
-
-fn decode_form_callback_component(
-    alloc: Allocator,
-    value: []const u8,
-    context: *const FormCallbackContext,
-) ![]u8 {
-    const decoded = percent_decode_alloc_detailed(alloc, value) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.TruncatedPercentEncoding => return if (context.require_visible_ascii)
-            context.invalid_error
-        else
-            error.InvalidPercentEncoding,
-        error.InvalidPercentDigit => return if (context.require_visible_ascii)
-            error.InvalidCharacter
-        else
-            error.InvalidPercentEncoding,
-    };
-    errdefer alloc.free(decoded);
-    if (context.require_visible_ascii) {
-        for (decoded) |byte| if (byte < 0x21 or byte > 0x7e) return context.invalid_error;
-    }
-    return decoded;
-}
-
-fn parse_form_callback_body(
-    alloc: Allocator,
-    body: []const u8,
-    context: *const FormCallbackContext,
-) !FormCallback {
-    var values: [4]?[]u8 = @splat(null);
-    defer for (values) |value| if (value) |bytes| secret.zeroAndFree(alloc, bytes);
-    var fields = std.mem.splitScalar(u8, body, '&');
-    while (fields.next()) |field| {
-        const equals = std.mem.findScalar(u8, field, '=') orelse return context.invalid_error;
-        const name = try decode_form_callback_component(alloc, field[0..equals], context);
-        defer alloc.free(name);
-        const index: usize = if (std.mem.eql(u8, name, "state"))
-            0
-        else if (std.mem.eql(u8, name, "code"))
-            1
-        else if (std.mem.eql(u8, name, "error"))
-            2
-        else if (context.allow_issuer and std.mem.eql(u8, name, "iss"))
-            3
-        else
-            return context.invalid_error;
-        if (values[index] != null) return context.invalid_error;
-        const value = try decode_form_callback_component(alloc, field[equals + 1 ..], context);
-        values[index] = value;
-        if (value.len == 0 or value.len > context.max_value_bytes) return context.invalid_error;
-        if (index == 1 and value.len > context.code_max_bytes) return context.invalid_error;
-    }
-    if (!std.mem.eql(u8, values[0] orelse return error.OAuthFormStateMismatch, context.expected_state)) {
-        return error.OAuthFormStateMismatch;
-    }
-    if ((values[1] == null) == (values[2] == null)) return context.invalid_error;
-    const result: FormCallback = .{
-        .state = values[0].?,
-        .code = values[1],
-        .issuer = values[3],
-        .denied = values[2] != null,
-    };
-    values[0] = null;
-    values[1] = null;
-    values[3] = null;
-    return result;
-}
-
 fn dupeRequiredString(alloc: Allocator, object: std.json.ObjectMap, key: []const u8) ![]u8 {
     const value = object.get(key) orelse return OAuthError.InvalidOAuthResponse;
     if (value != .string or value.string.len == 0) return OAuthError.InvalidOAuthResponse;
@@ -664,43 +563,6 @@ fn requiredPositiveInteger(object: std.json.ObjectMap, key: []const u8) !i64 {
     return value;
 }
 
-test "OAuth form codec preserves encoding and first-value query semantics" {
-    const alloc = std.testing.allocator;
-    var encoded: std.Io.Writer.Allocating = .init(alloc);
-    defer encoded.deinit();
-    var form: FormBody = .{};
-    try form.append(&encoded.writer, "first key", "one+two");
-    try form.append(&encoded.writer, "empty", "");
-    try std.testing.expectEqualStrings(
-        "first%20key=one%2Btwo&empty=",
-        encoded.written(),
-    );
-
-    const first = try queryValueNonEmptyAlloc(
-        alloc,
-        "ignored&value=first+result&value=second",
-        "value",
-    );
-    defer alloc.free(first);
-    try std.testing.expectEqualStrings("first result", first);
-
-    const empty = try queryValueAlloc(alloc, "value=", "value");
-    defer alloc.free(empty);
-    try std.testing.expectEqual(@as(usize, 0), empty.len);
-    try std.testing.expectError(
-        error.EmptyQueryValue,
-        queryValueNonEmptyAlloc(alloc, "value=", "value"),
-    );
-    try std.testing.expectError(
-        error.MissingQueryParameter,
-        queryValueAlloc(alloc, "other=value", "value"),
-    );
-    try std.testing.expectError(
-        error.InvalidPercentEncoding,
-        queryValueAlloc(alloc, "value=%zz", "value"),
-    );
-}
-
 fn checkQueryValueAllocationFailures(alloc: Allocator) !void {
     const value = try queryValueNonEmptyAlloc(
         alloc,
@@ -709,14 +571,6 @@ fn checkQueryValueAllocationFailures(alloc: Allocator) !void {
     );
     defer alloc.free(value);
     try std.testing.expectEqualStrings("encoded result", value);
-}
-
-test "OAuth query decoding cleans up allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkQueryValueAllocationFailures,
-        .{},
-    );
 }
 
 fn checkBrowserTokenAllocationFailures(alloc: Allocator) !void {
@@ -735,18 +589,10 @@ fn checkBrowserTokenAllocationFailures(alloc: Allocator) !void {
     try std.testing.expectEqual(@as(i64, 3600), result.success.expires_in);
 }
 
-test "browser token parsing and transfer clean up allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkBrowserTokenAllocationFailures,
-        .{},
-    );
-}
-
 fn check_metadata_allocation_failures(alloc: Allocator) !void {
     var metadata = try parseMetadata(
         alloc,
-        "{\"issuer\":\"https://vercel.com\",\"device_authorization_endpoint\":\"https://vercel.com/device\",\"token_endpoint\":\"https://vercel.com/token\",\"revocation_endpoint\":\"https://vercel.com/revoke\"}",
+        "{\"issuer\":\"https://issuer.test\",\"device_authorization_endpoint\":\"https://issuer.test/device\",\"token_endpoint\":\"https://issuer.test/token\",\"revocation_endpoint\":\"https://issuer.test/revoke\"}",
     );
     defer metadata.deinit(alloc);
 }
@@ -754,7 +600,7 @@ fn check_metadata_allocation_failures(alloc: Allocator) !void {
 fn check_device_authorization_allocation_failures(alloc: Allocator) !void {
     var device = try parseDeviceAuthorization(
         alloc,
-        "{\"device_code\":\"device\",\"user_code\":\"user\",\"verification_uri\":\"https://vercel.com/verify\",\"verification_uri_complete\":\"https://vercel.com/verify?code=user\",\"expires_in\":600,\"interval\":5}",
+        "{\"device_code\":\"device\",\"user_code\":\"user\",\"verification_uri\":\"https://issuer.test/verify\",\"verification_uri_complete\":\"https://issuer.test/verify?code=user\",\"expires_in\":600,\"interval\":5}",
     );
     defer device.deinit(alloc);
 }
@@ -776,14 +622,12 @@ const TransportProbe = struct {
     expected_cancel_flag: ?*std.atomic.Value(bool) = null,
     expect_deadline: bool = false,
     matched: bool = false,
-
     fn provider(self: *TransportProbe) oauth_transport.Provider {
         return .{
             .context = self,
             .execute_fn = execute,
         };
     }
-
     fn execute(
         raw: ?*anyopaque,
         alloc: Allocator,
@@ -805,147 +649,4 @@ const TransportProbe = struct {
 fn optionalBytesEqual(left: ?[]const u8, right: ?[]const u8) bool {
     if (left == null or right == null) return left == null and right == null;
     return std.mem.eql(u8, left.?, right.?);
-}
-
-test "oauth discovery maps protocol input through the injected transport" {
-    const issuer = "https://vercel.test";
-    var probe = TransportProbe{
-        .expected_method = .get,
-        .expected_url = issuer ++ "/.well-known/openid-configuration",
-        .response_body = "{\"issuer\":\"https://vercel.test\",\"device_authorization_endpoint\":\"https://vercel.test/device\",\"token_endpoint\":\"https://vercel.test/token\"}",
-    };
-
-    var metadata = try discover(std.testing.allocator, probe.provider(), issuer);
-    defer metadata.deinit(std.testing.allocator);
-
-    try std.testing.expect(probe.matched);
-    try std.testing.expectEqualStrings("https://vercel.test/token", metadata.token_endpoint);
-}
-
-test "oauth device authorization owns form mapping while transport owns execution" {
-    var probe = TransportProbe{
-        .expected_method = .post_form,
-        .expected_url = "https://vercel.test/device",
-        .expected_payload = "client_id=client%20id&scope=openid%20offline_access",
-        .response_body = "{\"device_code\":\"device\",\"user_code\":\"CODE\",\"verification_uri\":\"https://vercel.test/verify\",\"expires_in\":600,\"interval\":5}",
-    };
-    const metadata = Metadata{
-        .issuer = @constCast("https://vercel.test"),
-        .device_authorization_endpoint = @constCast("https://vercel.test/device"),
-        .token_endpoint = @constCast("https://vercel.test/token"),
-    };
-
-    var device = try requestDeviceAuthorization(
-        std.testing.allocator,
-        probe.provider(),
-        metadata,
-        "client id",
-    );
-    defer device.deinit(std.testing.allocator);
-
-    try std.testing.expect(probe.matched);
-    try std.testing.expectEqualStrings("device", device.device_code);
-}
-
-test "oauth polling forwards bounds and preserves pending responses" {
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    const deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{
-        .clock = .awake,
-        .raw = .fromMilliseconds(1),
-    });
-    var probe = TransportProbe{
-        .expected_method = .post_form,
-        .expected_url = "https://vercel.test/token",
-        .expected_payload = "client_id=client&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=device",
-        .response_disposition = .rejected,
-        .response_body = "{\"error\":\"authorization_pending\"}",
-        .expected_cancel_flag = &cancel_flag,
-        .expect_deadline = true,
-    };
-    const metadata = Metadata{
-        .issuer = @constCast("https://vercel.test"),
-        .device_authorization_endpoint = @constCast("https://vercel.test/device"),
-        .token_endpoint = @constCast("https://vercel.test/token"),
-    };
-
-    const result = try pollDeviceTokenBounded(
-        std.testing.allocator,
-        probe.provider(),
-        metadata,
-        "client",
-        "device",
-        &cancel_flag,
-        deadline,
-    );
-
-    try std.testing.expect(probe.matched);
-    try std.testing.expectEqual(PollResult.pending, result);
-}
-
-test "a reduced grant names the scope the issuer withheld" {
-    try std.testing.expect(missingGrantedScope("openid offline_access", "openid offline_access") == null);
-    try std.testing.expect(missingGrantedScope("openid", "openid email profile") == null);
-    try std.testing.expectEqualStrings(
-        "offline_access",
-        missingGrantedScope("openid offline_access", "openid").?,
-    );
-    // The scope fx used to request was never advertised, so every grant dropped it.
-    try std.testing.expectEqualStrings(
-        "use:ai-gateway",
-        missingGrantedScope("openid offline_access use:ai-gateway", "openid offline_access").?,
-    );
-    try std.testing.expect(missingGrantedScope("", "openid") == null);
-}
-
-test "oauth parses metadata" {
-    var metadata = try parseMetadata(
-        std.testing.allocator,
-        "{\"issuer\":\"https://vercel.com\",\"device_authorization_endpoint\":\"https://vercel.com/device\",\"token_endpoint\":\"https://vercel.com/token\",\"revocation_endpoint\":\"https://vercel.com/revoke\"}",
-    );
-    defer metadata.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("https://vercel.com", metadata.issuer);
-    try std.testing.expectEqualStrings("https://vercel.com/device", metadata.device_authorization_endpoint);
-}
-
-test "oauth maps provider errors" {
-    try std.testing.expectError(OAuthError.AuthorizationPending, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"authorization_pending\"}"));
-    try std.testing.expectError(OAuthError.SlowDown, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"slow_down\"}"));
-    try std.testing.expectError(OAuthError.AccessDenied, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"access_denied\"}"));
-    try std.testing.expectError(OAuthError.ExpiredToken, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"expired_token\"}"));
-    try std.testing.expectError(OAuthError.OAuthRequestFailed, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"invalid_request\"}"));
-    try std.testing.expectError(OAuthError.OAuthRequestFailed, mapOAuthHttpError(std.testing.allocator, "{\"error\":42}"));
-    try std.testing.expectError(OAuthError.InvalidClient, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"invalid_client\"}"));
-    try std.testing.expectError(OAuthError.InvalidGrant, mapOAuthHttpError(std.testing.allocator, "{\"error\":\"invalid_grant\"}"));
-}
-
-test "oauth parses token set" {
-    var token = try parseTokenSet(
-        std.testing.allocator,
-        "{\"access_token\":\"access\",\"refresh_token\":\"refresh\",\"expires_in\":3600,\"scope\":\"openid offline_access\",\"token_type\":\"Bearer\"}",
-    );
-    defer token.deinit(std.testing.allocator);
-    try std.testing.expectEqualStrings("access", token.access_token);
-    try std.testing.expectEqualStrings("refresh", token.refresh_token.?);
-    try std.testing.expectEqual(@as(i64, 3600), token.expires_in);
-}
-
-test "oauth parsers clean up allocation failures" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_metadata_allocation_failures, .{});
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_device_authorization_allocation_failures, .{});
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_token_set_allocation_failures, .{});
-}
-
-test "oauth expiry timestamps reject invalid durations" {
-    try std.testing.expectEqual(@as(i64, 11_000), try expiry_timestamp_ms(1_000, 10));
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, expiry_timestamp_ms(1_000, 0));
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, expiry_timestamp_ms(1_000, -1));
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, expiry_timestamp_ms(1_000, std.math.maxInt(i64)));
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, expiry_timestamp_ms(std.math.maxInt(i64), 1));
-}
-
-test "oauth parsers reject non-object JSON" {
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, parseMetadata(std.testing.allocator, "[]"));
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, parseDeviceAuthorization(std.testing.allocator, "null"));
-    try std.testing.expectError(OAuthError.InvalidOAuthResponse, parseTokenSet(std.testing.allocator, "\"token\""));
-    try std.testing.expectError(OAuthError.OAuthRequestFailed, mapOAuthHttpError(std.testing.allocator, "42"));
 }

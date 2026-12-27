@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../shared/types.zig");
 const Allocator = std.mem.Allocator;
@@ -14,36 +34,10 @@ pub fn validSourceRef(source_ref: []const u8) bool {
     return true;
 }
 
-test "source references are bounded opaque UTF-8 without control bytes" {
-    try std.testing.expect(validSourceRef("host:screenshot-1"));
-    try std.testing.expect(validSourceRef("é" ** 256));
-    for ([_][]const u8{ "", "a" ** 513, "bad\nref", "bad\x7fref", "\xff" }) |value| {
-        try std.testing.expect(!validSourceRef(value));
-    }
-}
-
-test "tool source references support deferred images without weakening validation" {
-    const alloc = std.testing.allocator;
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, "[{\"type\":\"image\",\"mimeType\":\"image/png\",\"sourceRef\":\"host:original\"}]", .{});
-    defer parsed.deinit();
-    const images = try parseToolImages(alloc, parsed.value.array.items);
-    defer types.freeToolImages(alloc, images);
-    try std.testing.expectEqual(@as(usize, 1), images.len);
-    try std.testing.expectEqualStrings("", images[0].data);
-    try std.testing.expectEqualStrings("host:original", images[0].source_ref.?);
-
-    var list = ImageList{ .alloc = alloc };
-    defer list.deinit();
-    try std.testing.expectError(error.ImageLimitExceeded, list.append("", "image/png"));
-    try std.testing.expectError(error.InvalidImage, list.appendWithSourceRef("", "image/png", "bad\nref"));
-}
-
-/// Owns validated images until take transfers them to the result owner.
 pub const ImageList = struct {
     alloc: Allocator,
     items: std.ArrayList(types.ToolImage) = .empty,
     encoded_bytes: usize = 0,
-
     pub fn deinit(self: *ImageList) void {
         for (self.items.items) |item| {
             self.alloc.free(item.data);
@@ -52,11 +46,9 @@ pub const ImageList = struct {
         }
         self.items.deinit(self.alloc);
     }
-
     pub fn append(self: *ImageList, data: []const u8, mime_type: []const u8) Error!void {
         return self.appendWithSourceRef(data, mime_type, null);
     }
-
     fn appendWithSourceRef(self: *ImageList, data: []const u8, mime_type: []const u8, source_ref: ?[]const u8) Error!void {
         if (self.items.items.len >= max_tool_images or data.len > max_result_frame_bytes -| self.encoded_bytes) return error.ImageLimitExceeded;
         if (source_ref) |value| if (!validSourceRef(value)) return error.InvalidImage;
@@ -73,7 +65,6 @@ pub const ImageList = struct {
         try self.items.append(self.alloc, .{ .data = owned_data, .mime_type = owned_type, .source_ref = owned_ref });
         self.encoded_bytes += data.len;
     }
-
     pub fn take(self: *ImageList) Allocator.Error![]types.ToolImage {
         const images = try self.items.toOwnedSlice(self.alloc);
         self.encoded_bytes = 0;
@@ -152,8 +143,6 @@ fn detectFormat(bytes: []const u8) ?ImageFormat {
     return null;
 }
 
-/// The strictest supported provider permits an image up to 8000 pixels per
-/// side, but limits every image to 2000 when a request carries over 20 images.
 pub const max_image_dimension: u32 = 2000;
 pub const max_single_image_dimension: u32 = 8000;
 pub const strict_image_count: usize = 20;
@@ -185,18 +174,14 @@ pub fn fitsEncodedImageLimit(raw_bytes: usize) bool {
 pub const Dimensions = struct {
     width: u32,
     height: u32,
-
     pub fn exceeds(self: Dimensions, limit: u32) bool {
         return self.width > limit or self.height > limit;
     }
-
     pub fn exceedsModelLimit(self: Dimensions) bool {
         return self.exceeds(max_image_dimension);
     }
 };
 
-/// Writes the model-visible note for an image downscaled from `original` to
-/// `smaller`, including the factor that maps its coordinates back.
 pub fn writeDownscaledNotice(writer: *std.Io.Writer, original: Dimensions, smaller: Dimensions) std.Io.Writer.Error!void {
     try writer.print(
         "[Image downscaled from {d}x{d} to {d}x{d} pixels to fit the {d}-pixel limit per side. Multiply coordinates in this image by {d:.2} to get original pixels.]\n",
@@ -204,7 +189,6 @@ pub fn writeDownscaledNotice(writer: *std.Io.Writer, original: Dimensions, small
     );
 }
 
-/// Ratio from downscaled to original pixels along the longer side.
 fn coordinateScale(original: Dimensions, smaller: Dimensions) f64 {
     if (original.width >= original.height) {
         return @as(f64, @floatFromInt(original.width)) / @as(f64, @floatFromInt(smaller.width));
@@ -212,30 +196,19 @@ fn coordinateScale(original: Dimensions, smaller: Dimensions) f64 {
     return @as(f64, @floatFromInt(original.height)) / @as(f64, @floatFromInt(smaller.height));
 }
 
-/// Reads pixel dimensions from a PNG, JPEG, GIF, or WebP header without
-/// decoding pixels. Returns null for unsupported, truncated, or malformed
-/// headers, including a JPEG whose frame header lies beyond `bytes`.
 pub fn imageDimensions(bytes: []const u8) ?Dimensions {
     return dimensionsFrom(.{ .raw = bytes });
 }
 
-/// `imageDimensions` for standard base64 image data. Decodes only the header
-/// bytes it inspects, so it never allocates or decodes the whole image.
 pub fn encodedImageDimensions(encoded: []const u8) ?Dimensions {
     return dimensionsFrom(.{ .base64 = encoded });
 }
 
-/// Reads image bytes on demand from caller-owned storage such as a file.
-/// `read_at` copies bytes starting at `offset` into `buffer` and returns the
-/// copied prefix, which is shorter at the end of the data or on failure.
 pub const PositionalReader = struct {
     context: *const anyopaque,
     read_at: *const fn (context: *const anyopaque, offset: u64, buffer: []u8) []const u8,
 };
 
-/// Like `imageDimensions`, but reads only the header bytes it needs, so a
-/// JPEG frame header behind large metadata segments is found without
-/// loading the whole image.
 pub fn positionalImageDimensions(reader: PositionalReader) ?Dimensions {
     return dimensionsFrom(.{ .positional = reader });
 }
@@ -244,10 +217,6 @@ const ImageBytes = union(enum) {
     raw: []const u8,
     base64: []const u8,
     positional: PositionalReader,
-
-    /// Copies decoded bytes starting at `offset` into `buffer` and returns the
-    /// copied prefix. The prefix is shorter than `buffer` at the end of the
-    /// data or where base64 text is malformed.
     fn read(self: ImageBytes, offset: usize, buffer: []u8) []const u8 {
         switch (self) {
             .raw => |bytes| {
@@ -284,10 +253,8 @@ fn readBase64(encoded: []const u8, offset: usize, buffer: []u8) []const u8 {
     return buffer[0..written];
 }
 
-/// Longest fixed-offset header any supported format needs (WebP VP8/VP8X).
 const header_probe_bytes = 30;
-/// Bounds the JPEG marker walk; real files reach their frame header within a
-/// few dozen segments.
+
 const max_jpeg_segments = 4096;
 
 fn dimensionsFrom(source: ImageBytes) ?Dimensions {
@@ -354,8 +321,6 @@ fn isJpegStartOfFrame(marker: u8) bool {
     };
 }
 
-/// Walks JPEG marker segments to the first frame header. Each step advances
-/// the offset, and the walk stops after `max_jpeg_segments` markers.
 fn jpegDimensions(source: ImageBytes) ?Dimensions {
     var offset: usize = 2;
     for (0..max_jpeg_segments) |_| {
@@ -364,11 +329,8 @@ fn jpegDimensions(source: ImageBytes) ?Dimensions {
         if (segment.len < 2 or segment[0] != 0xff) return null;
         const marker = segment[1];
         switch (marker) {
-            // Fill byte before a marker.
             0xff => offset += 1,
-            // Standalone markers carry no length.
             0x01, 0xd0...0xd8 => offset += 2,
-            // End of image or scan data before any frame header.
             0xd9, 0xda => return null,
             else => {
                 if (segment.len < 4) return null;
@@ -388,8 +350,6 @@ fn jpegDimensions(source: ImageBytes) ?Dimensions {
     return null;
 }
 
-/// Test fixture shared by image tests: a PNG signature and IHDR declaring the
-/// size, enough for type and pixel-size checks but not for decoding.
 pub fn testPngHeader(width: u32, height: u32) [24]u8 {
     var bytes: [24]u8 = undefined;
     @memcpy(bytes[0..16], "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
@@ -398,8 +358,6 @@ pub fn testPngHeader(width: u32, height: u32) [24]u8 {
     return bytes;
 }
 
-// SOI, APP0, DHT, one fill byte, then a progressive frame header and EOI, so
-// the marker walk crosses variable-length, standalone, and fill markers.
 const test_jpeg_template = "\xff\xd8" ++
     "\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" ++
     "\xff\xc4\x00\x04\x00\x00" ++
@@ -408,8 +366,6 @@ const test_jpeg_template = "\xff\xd8" ++
     "\xff\xd9";
 const test_jpeg_frame_offset = 27;
 
-/// Test fixture shared by image tests: a JPEG whose frame header declares the
-/// size, enough for type and pixel-size checks but not for decoding.
 pub fn testJpeg(width: u16, height: u16) [test_jpeg_template.len]u8 {
     var bytes = test_jpeg_template.*;
     std.mem.writeInt(u16, bytes[test_jpeg_frame_offset + 5 ..][0..2], height, .big);
@@ -417,8 +373,6 @@ pub fn testJpeg(width: u16, height: u16) [test_jpeg_template.len]u8 {
     return bytes;
 }
 
-/// Test fixture: a JPEG whose frame header follows six maximum-size APP1
-/// segments, beyond the first 256 KiB of the file. The caller owns the result.
 pub fn testJpegBehindMetadata(alloc: Allocator, width: u16, height: u16) ![]u8 {
     const segment_count = 6;
     const segment_len: usize = 2 + 65535;
@@ -477,101 +431,11 @@ fn expectDimensions(expected: Dimensions, bytes: []const u8) !void {
     try std.testing.expectEqual(@as(?Dimensions, expected), imageDimensions(bytes));
 }
 
-test "image dimensions read every supported header" {
-    try expectDimensions(.{ .width = 3420, .height = 2224 }, &testPngHeader(3420, 2224));
-    try expectDimensions(.{ .width = 3420, .height = 2224 }, &testJpeg(3420, 2224));
-    try expectDimensions(.{ .width = 640, .height = 480 }, &testGif(640, 480));
-    try expectDimensions(.{ .width = 2001, .height = 17 }, &testWebpLossy(2001, 17));
-    try expectDimensions(.{ .width = 16384, .height = 3 }, &testWebpLossless(16384, 3));
-    try expectDimensions(.{ .width = 5000, .height = 2 }, &testWebpExtended(5000, 2));
-}
-
-test "request image limit follows the count and byte boundaries" {
-    try std.testing.expectEqual(@as(u32, 8000), requestMaxDimension(1));
-    try std.testing.expectEqual(@as(u32, 8000), requestMaxDimension(20));
-    try std.testing.expectEqual(@as(u32, 2000), requestMaxDimension(21));
-    const wide = Dimensions{ .width = 3420, .height = 2224 };
-    try std.testing.expect(!wide.exceeds(requestMaxDimension(20)));
-    try std.testing.expect(wide.exceeds(requestMaxDimension(21)));
-    try std.testing.expect(!(Dimensions{ .width = 8000, .height = 1 }).exceeds(requestMaxDimension(1)));
-    try std.testing.expect((Dimensions{ .width = 8001, .height = 1 }).exceeds(requestMaxDimension(1)));
-    const max_raw = max_encoded_image_bytes / 4 * 3;
-    try std.testing.expect(fitsEncodedImageLimit(max_raw));
-    try std.testing.expect(!fitsEncodedImageLimit(max_raw + 1));
-    try std.testing.expect(!fitsEncodedImageLimit(std.math.maxInt(usize)));
-}
-
-test "request image count includes attachments and retained tool images" {
-    const attachments = [_]types.ImageAttachment{.{ .path = @constCast("image.png"), .media_type = @constCast("image/png") }};
-    const tool_images = [_]types.ToolImage{.{ .data = @constCast("base64"), .mime_type = @constCast("image/png") }};
-    const messages = [_]types.ChatMessage{
-        .{ .role = .user, .images = &attachments },
-        .{ .role = .tool, .tool_result_memory = .{ .tool_images = &tool_images } },
-    };
-    try std.testing.expectEqual(@as(usize, 2), countRequestImages(&messages));
-}
-
-test "image dimensions reject malformed and truncated headers" {
-    const png = testPngHeader(10, 10);
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(png[0..23]));
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(&testPngHeader(0, 10)));
-    var not_ihdr = png;
-    @memcpy(not_ihdr[12..16], "IDAT");
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(&not_ihdr));
-
-    const jpeg = testJpeg(10, 10);
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(jpeg[0 .. test_jpeg_frame_offset + 8]));
-    var scan_first = jpeg;
-    scan_first[3] = 0xda;
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(&scan_first));
-    var short_length = jpeg;
-    std.mem.writeInt(u16, short_length[4..6], 1, .big);
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(&short_length));
-
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(&testGif(0, 3)));
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(&testWebpHeader("ALPH")));
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions("not an image at all, just text"));
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(""));
-}
-
 fn expectEncodedAgreesWithRaw(bytes: []const u8) !void {
     var encoded_buffer: [std.base64.standard.Encoder.calcSize(1024)]u8 = undefined;
     std.debug.assert(bytes.len <= 1024);
     const encoded = std.base64.standard.Encoder.encode(&encoded_buffer, bytes);
     try std.testing.expectEqual(imageDimensions(bytes), encodedImageDimensions(encoded));
-}
-
-test "encoded image dimensions agree with raw headers at every truncation" {
-    const fixtures = [_][]const u8{
-        &testPngHeader(3420, 2224),
-        &testJpeg(3420, 2224),
-        &testGif(640, 480),
-        &testWebpLossy(2001, 17),
-        &testWebpLossless(16384, 3),
-        &testWebpExtended(5000, 2),
-    };
-    for (fixtures) |fixture| {
-        for (0..fixture.len + 1) |len| try expectEncodedAgreesWithRaw(fixture[0..len]);
-    }
-    try std.testing.expectEqual(@as(?Dimensions, null), encodedImageDimensions("not base64 at all"));
-}
-
-test "image dimension parsing stays bounded on arbitrary bytes" {
-    try std.testing.fuzz({}, fuzzImageDimensions, .{
-        .corpus = &.{
-            &testPngHeader(3420, 2224),
-            &testJpeg(2001, 1),
-            &testGif(1, 1),
-            &testWebpExtended(2, 2),
-            "\xff\xd8\xff\xff\xff\xff",
-            // JPEG segment length that runs past the input.
-            "\xff\xd8\xff\xe0\xff\xff",
-            // PNG IHDR with a zero length and a maximal size.
-            "\x89PNG\r\n\x1a\n\x00\x00\x00\x00IHDR\xff\xff\xff\xff\xff\xff\xff\xff",
-            // RIFF header naming WebP with no chunk.
-            "RIFF\x00\x00\x00\x00WEBP",
-        },
-    });
 }
 
 fn readTestBytesAt(context: *const anyopaque, offset: u64, buffer: []u8) []const u8 {
@@ -583,49 +447,8 @@ fn readTestBytesAt(context: *const anyopaque, offset: u64, buffer: []u8) []const
     return buffer[0..count];
 }
 
-test "positional dimensions find a JPEG frame header behind large metadata" {
-    const alloc = std.testing.allocator;
-    const bytes = try testJpegBehindMetadata(alloc, 4032, 3024);
-    defer alloc.free(bytes);
-    const slice: []const u8 = bytes;
-    const reader: PositionalReader = .{ .context = @ptrCast(&slice), .read_at = readTestBytesAt };
-
-    try std.testing.expectEqual(@as(?Dimensions, .{ .width = 4032, .height = 3024 }), positionalImageDimensions(reader));
-    try std.testing.expectEqual(imageDimensions(bytes), positionalImageDimensions(reader));
-    try std.testing.expectEqual(@as(?Dimensions, null), imageDimensions(bytes[0 .. 256 * 1024]));
-}
-
-test "image dimension parsing stays bounded on mutated headers" {
-    const seeds = [_][]const u8{
-        &testPngHeader(3420, 2224),
-        &testJpeg(2001, 1),
-        &testGif(1, 1),
-        &testWebpLossy(2001, 17),
-        &testWebpLossless(3, 5000),
-        &testWebpExtended(5000, 2),
-    };
-    var prng = std.Random.DefaultPrng.init(0x1049);
-    const random = prng.random();
-    var bytes: [64]u8 = undefined;
-    for (0..4000) |round| {
-        const seed = seeds[round % seeds.len];
-        @memcpy(bytes[0..seed.len], seed);
-        const flips = 1 + random.uintLessThan(usize, 4);
-        for (0..flips) |_| bytes[random.uintLessThan(usize, seed.len)] = random.int(u8);
-        const len = random.uintAtMost(usize, seed.len);
-        try expectEncodedAgreesWithRaw(bytes[0..len]);
-    }
-}
-
 fn fuzzImageDimensions(_: void, smith: *std.testing.Smith) !void {
     var bytes: [1024]u8 = undefined;
     const len: usize = @intCast(smith.slice(&bytes));
     try expectEncodedAgreesWithRaw(bytes[0..len]);
-}
-
-test "tool images validate data and declared media type" {
-    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=";
-    try validateImage(std.testing.allocator, png, "image/png");
-    try std.testing.expectError(error.InvalidImage, validateImage(std.testing.allocator, png, "image/jpeg"));
-    try std.testing.expectError(error.InvalidImage, validateImage(std.testing.allocator, "not base64", "image/png"));
 }

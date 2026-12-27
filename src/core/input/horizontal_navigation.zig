@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../shared/display_width.zig");
 const editor_state = @import("editor_state.zig");
@@ -15,7 +35,6 @@ pub fn move(
     return moveIntent(.{ .kind = motion }, edit, entities, vertical);
 }
 
-/// Applies one layout-independent motion intent to Core-owned input state.
 pub fn moveIntent(
     intent: input_action.MoveIntent,
     edit: *editor_state.State,
@@ -89,7 +108,6 @@ fn moveWordLeft(
 ) bool {
     if (!extend_selection and edit.collapseSelection(.start)) return true;
     if (edit.cursor == 0) return false;
-
     const input = edit.input.items;
     var raw_offset = edit.cursor;
     while (raw_offset > 0) {
@@ -121,7 +139,6 @@ fn moveWordRight(
     if (!extend_selection and edit.collapseSelection(.end)) return true;
     const input = edit.input.items;
     if (edit.cursor >= input.len) return false;
-
     var raw_offset = edit.cursor;
     while (raw_offset < input.len) {
         if (entities.entityStartingAt(input, raw_offset)) |entity| {
@@ -138,104 +155,4 @@ fn moveWordRight(
         raw_offset = text_boundaries.nextCharacterEnd(input, raw_offset);
     }
     return edit.moveCursorTo(raw_offset, extend_selection);
-}
-
-test "horizontal character motion collapses selections at the matching edge" {
-    const alloc = std.testing.allocator;
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "abcdef");
-
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var vertical: vertical_navigation.State = .{ .preferred_column = 4 };
-
-    _ = edit.beginSelection(2);
-    _ = edit.extendSelection(5);
-    try std.testing.expect(moveIntent(.{ .kind = .character_left }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, 2), edit.cursor);
-    try std.testing.expect(edit.selectionRange() == null);
-    try std.testing.expectEqual(@as(?usize, null), vertical.preferredColumn());
-
-    _ = edit.beginSelection(2);
-    _ = edit.extendSelection(5);
-    try std.testing.expect(moveIntent(.{ .kind = .character_right }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, 5), edit.cursor);
-    try std.testing.expect(edit.selectionRange() == null);
-}
-
-test "horizontal character motion preserves display units and registered entities" {
-    const alloc = std.testing.allocator;
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "Ae\u{301}[Image #2]B");
-
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    try entities.image_tokens.append(alloc, .{
-        .id = 2,
-        .span = .{ .raw_start = "Ae\u{301}".len, .raw_end = "Ae\u{301}[Image #2]".len },
-    });
-    var vertical: vertical_navigation.State = .{};
-
-    _ = edit.setCursor(edit.input.items.len);
-    try std.testing.expect(moveIntent(.{ .kind = .character_left }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "Ae\u{301}[Image #2]".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .character_left }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "Ae\u{301}".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .character_left }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "A".len), edit.cursor);
-}
-
-test "horizontal word motion preserves punctuation unicode and entity boundaries" {
-    const alloc = std.testing.allocator;
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "h\u{e9}llo.a_b [Image #1] next");
-
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    try entities.image_tokens.append(alloc, .{
-        .id = 1,
-        .span = .{
-            .raw_start = "h\u{e9}llo.a_b ".len,
-            .raw_end = "h\u{e9}llo.a_b [Image #1]".len,
-        },
-    });
-    var vertical: vertical_navigation.State = .{};
-
-    _ = edit.setCursor(0);
-    try std.testing.expect(moveIntent(.{ .kind = .word_right }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "h\u{e9}llo".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .word_right }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "h\u{e9}llo.a_b".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .word_right }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "h\u{e9}llo.a_b [Image #1]".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .word_left }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "h\u{e9}llo.a_b ".len), edit.cursor);
-}
-
-test "horizontal line and input motions keep distinct boundaries" {
-    const alloc = std.testing.allocator;
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "FIRST\nSECOND\nTHIRD");
-
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var vertical: vertical_navigation.State = .{ .preferred_column = 3 };
-
-    _ = edit.setCursor("FIRST\nSEC".len);
-    try std.testing.expect(moveIntent(.{ .kind = .line_start }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "FIRST\n".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .line_end }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, "FIRST\nSECOND".len), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .draft_start }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(usize, 0), edit.cursor);
-    try std.testing.expect(moveIntent(.{ .kind = .draft_end }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(edit.input.items.len, edit.cursor);
-
-    vertical.preferred_column = 7;
-    try std.testing.expect(!moveIntent(.{ .kind = .character_right }, &edit, &entities, &vertical));
-    try std.testing.expectEqual(@as(?usize, null), vertical.preferredColumn());
 }

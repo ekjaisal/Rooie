@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const hooks = @import("../../hooks/hooks.zig");
 const types = @import("../../shared/types.zig");
@@ -20,7 +40,6 @@ const TurnSummaryAccumulator = telemetry.TurnSummaryAccumulator;
 pub const PromptFinishTrace = struct {
     ctx: TraceContext,
     emitted: bool = false,
-
     pub fn finish(self: *PromptFinishTrace, outcome: []const u8) void {
         if (self.emitted) return;
         self.emitted = true;
@@ -34,7 +53,6 @@ pub const TurnFinalizationGuard = struct {
         emitted,
         fatal,
     };
-
     deps: *const AgentRuntimeDeps,
     turn_id: u64,
     lifecycle: LifecycleContext,
@@ -43,7 +61,6 @@ pub const TurnFinalizationGuard = struct {
     compacted_execution: execution_memory.CompactedExecutionBoundary = .{},
     lease_allocator: Allocator = std.heap.c_allocator,
     agent_terminal_leases: std.ArrayList([]u8) = .empty,
-
     pub fn init(
         deps: *const AgentRuntimeDeps,
         turn_id: u64,
@@ -56,7 +73,6 @@ pub const TurnFinalizationGuard = struct {
             .lifecycle = lifecycle_context,
         };
     }
-
     pub fn deinit(self: *TurnFinalizationGuard) void {
         for (self.agent_terminal_leases.items) |session_id| {
             self.lease_allocator.free(session_id);
@@ -64,7 +80,6 @@ pub const TurnFinalizationGuard = struct {
         self.agent_terminal_leases.deinit(self.lease_allocator);
         self.* = undefined;
     }
-
     pub fn track_agent_terminal_lease(
         self: *TurnFinalizationGuard,
         session_id: []const u8,
@@ -76,7 +91,6 @@ pub const TurnFinalizationGuard = struct {
         errdefer self.lease_allocator.free(owned);
         try self.agent_terminal_leases.append(self.lease_allocator, owned);
     }
-
     pub fn remove_agent_terminal_lease(
         self: *TurnFinalizationGuard,
         session_id: []const u8,
@@ -88,7 +102,6 @@ pub const TurnFinalizationGuard = struct {
             return;
         }
     }
-
     fn cleanup_agent_terminal_leases(self: *TurnFinalizationGuard) void {
         for (self.agent_terminal_leases.items) |session_id| {
             self.deps.release_agent_terminal_lease(
@@ -103,7 +116,6 @@ pub const TurnFinalizationGuard = struct {
             };
         }
     }
-
     pub fn finish(
         self: *TurnFinalizationGuard,
         outcome: types.TurnPresentationOutcome,
@@ -121,9 +133,7 @@ pub const TurnFinalizationGuard = struct {
             );
             return;
         }
-
         self.cleanup_agent_terminal_leases();
-
         self.deps.finalize_turn(self.deps.ctx, self.turn_id, outcome, disposition) catch |err| {
             self.state = .fatal;
             if (finished_prompt) |finished| {
@@ -133,13 +143,11 @@ pub const TurnFinalizationGuard = struct {
         };
         self.state = .emitted;
         self.outcome = outcome;
-
         defer lifecycle_runtime.dispatchPostTurnEndCheckpoint(self.lifecycle, .{
             .turn_id = self.turn_id,
             .outcome = outcome,
             .provider_disposition = disposition,
         });
-
         if (finished_prompt) |finished| {
             var qualified_finished = finished;
             qualified_finished.terminal_outcome = outcome;
@@ -153,8 +161,6 @@ pub const TerminalText = struct {
     presentation: ?[]const u8 = null,
 };
 
-/// The candidate is already retained as an original response. History borrows
-/// only current text; the caller owns the joined presentation.
 pub fn stopTerminalText(
     alloc: std.mem.Allocator,
     candidate: ?[]const u8,
@@ -200,7 +206,6 @@ pub fn finishAssistantTerminalWithExecution(
             .presentation_text = presentation_text,
         },
     );
-
     var propagation_error: ?anyerror = null;
     deps.propagate_history_turn(deps.ctx, turn) catch |err| {
         propagation_error = err;
@@ -226,7 +231,6 @@ pub fn finishExecutionOnlyFailureIfNeeded(
         current_turn_messages,
     );
     if (execution.isEmpty()) return false;
-
     terminal_materializing.* = true;
     try finishAssistantTerminalWithExecution(
         deps,

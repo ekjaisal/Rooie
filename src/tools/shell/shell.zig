@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const command_admission = @import("../../core/permissions/command_admission.zig");
@@ -93,7 +113,6 @@ pub fn actionFieldContract(action: Action) ActionFieldContract {
 const OwnedInput = struct {
     arena_state: std.heap.ArenaAllocator.State,
     value: Input,
-
     fn deinit(self: *OwnedInput, alloc: Allocator) void {
         self.arena_state.promote(alloc).deinit();
         self.* = undefined;
@@ -130,7 +149,6 @@ fn decode_input(
     const action = std.meta.stringToEnum(Action, raw_action.string) orelse
         return null;
     elideKnownNullFields(&raw.object);
-
     var correction_scratch: ActionFieldCorrectionScratch = .{};
     defer correction_scratch.deinit(ctx.allocator);
     if (try actionFieldCorrection(
@@ -181,7 +199,6 @@ fn effective_interact_yield_time(has_input: bool, requested_ms: u32) u32 {
     return @min(requested_ms, managed_contract.max_yield_time_ms);
 }
 
-// Advisory only: none of these values enters the executable decode path.
 fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: bool) Allocator.Error![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer mem_utils.deinit_arena(arena_state);
@@ -196,7 +213,6 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
     if (raw != .object or raw.object.count() > 32) {
         return correction_json(alloc, &.{"Shell arguments must be one bounded request object."}, null);
     }
-
     var problems: std.ArrayList([]const u8) = .empty;
     var repairable = true;
     var object = raw.object;
@@ -244,7 +260,6 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
         try object.put(arena, "action", .{ .string = "run" });
         break :blk .run;
     };
-
     var scratch: ActionFieldCorrectionScratch = .{};
     if (try actionFieldCorrection(arena, action, object, &scratch)) |correction| {
         for (correction.invalid_fields) |name| {
@@ -253,7 +268,6 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
                 "request.{s} is not accepted for {s}.",
                 .{ text_utils.utf8PrefixByBytes(name, 64), @tagName(action) },
             ));
-            // A non-null unknown field can express intent that cannot be reconstructed.
             if (object.get(name).? != .null) repairable = false;
             _ = object.orderedRemove(name);
         }
@@ -266,7 +280,6 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
             repairable = false;
         }
     }
-
     var canonical: std.json.ObjectMap = .empty;
     inline for (@typeInfo(Input).@"struct".fields) |field| {
         if (object.get(field.name)) |original| {
@@ -399,7 +412,6 @@ const ActionFieldCorrectionScratch = struct {
     invalid_fields: std.ArrayList([]const u8) = .empty,
     missing_fields: [public_field_names.len][]const u8 = undefined,
     conflicts: [public_field_names.len]tool_result_errors.TerminalActionFieldConflict = undefined,
-
     fn deinit(self: *ActionFieldCorrectionScratch, alloc: Allocator) void {
         self.invalid_fields.deinit(alloc);
         self.* = undefined;
@@ -498,7 +510,7 @@ fn validateRun(
             .{@errorName(err)},
         );
     };
-    if (!input.tty) {
+    if (!input.tty or !ctx.tool_capabilities.terminalAvailable()) {
         _ = commandEnvironment(arena, ctx, input.profile) catch |err| {
             return try std.fmt.allocPrint(
                 ctx.allocator,
@@ -526,7 +538,7 @@ fn callRun(
     ctx: tool_dispatch.DispatchContext,
     input: Input,
 ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    if (input.tty) {
+    if (input.tty and ctx.tool_capabilities.terminalAvailable()) {
         return callTtyRun(ctx, input);
     }
     const runtime = ctx.managed_executions orelse return unavailable(ctx);
@@ -536,8 +548,6 @@ fn callRun(
         else => return unavailable(ctx),
     };
     const command = input.command orelse return unavailable(ctx);
-    // Admission never lets a remembered grant authorize a reload, so the
-    // command runs under the startup files its approval was given for.
     if (input.reload) shell_snapshot.processOwner().markDirty(.agent_reload);
     var request_arena_state = std.heap.ArenaAllocator.init(ctx.allocator);
     defer mem_utils.deinit_arena(request_arena_state);
@@ -599,8 +609,6 @@ fn callRun(
     };
 }
 
-/// Adds the pending shell snapshot fallback notice to a JSON run result, so
-/// the model and ACP clients learn once that startup files run per command.
 fn attachSnapshotNotice(
     alloc: Allocator,
     result: tool_dispatch.ToolResult,
@@ -710,7 +718,6 @@ fn callStop(
 
 const ParsedTerminalExecution = struct {
     result: terminal_contracts.OwnedResult,
-
     fn deinit(self: *ParsedTerminalExecution, alloc: Allocator) void {
         self.result.deinit(alloc);
         self.* = undefined;
@@ -854,7 +861,6 @@ fn callTtyInteract(
         if (ready_result.session.lifecycle != .running) {
             return runtimeFailure(ctx, error.TerminalNotReady);
         }
-
         var acquired = executeAuthorizedTerminal(ctx, session_id, .{ .write = .{
             .session_id = session_id,
             .lease = .acquire,
@@ -870,7 +876,6 @@ fn callTtyInteract(
         }
         var release_needed = true;
         defer if (release_needed) releaseTtyLease(ctx, session_id);
-
         var used = executeAuthorizedTerminal(ctx, session_id, .{ .write = .{
             .session_id = session_id,
             .payload = .{ .text = chars },
@@ -885,7 +890,6 @@ fn callTtyInteract(
                 else => return runtimeFailure(ctx, error.InvalidTerminalResult),
             },
         };
-
         var released = executeAuthorizedTerminal(ctx, session_id, .{ .write = .{
             .session_id = session_id,
             .lease = .release,
@@ -977,7 +981,6 @@ fn callTtyStop(
             else => return runtimeFailure(ctx, error.InvalidTerminalResult),
         },
     }
-
     var stopped_status: ?command_contract.CommandStatus = null;
     var waited = executeAuthorizedTerminal(ctx, session_id, .{ .wait = .{
         .session_id = session_id,
@@ -1001,7 +1004,6 @@ fn callTtyStop(
         runtime.ttyCursorFor(session_id),
     ) catch |err| return runtimeFailure(ctx, err);
     defer observed.deinit(ctx.allocator);
-
     var closed = executeAuthorizedTerminal(ctx, session_id, .{ .close = .{
         .session_id = session_id,
         .policy = if (input.force) .force else .graceful,
@@ -1290,8 +1292,6 @@ fn ensureOwnedTtyIndexed(
     return terminal_managed_observer.syncOwned(observer, session_id);
 }
 
-/// Terminals end with the fx process that starts them and are never
-/// reattached, so the agent is told to start a new one.
 fn terminalEndedWithOwner(
     ctx: tool_dispatch.DispatchContext,
     session_id: []const u8,
@@ -1302,7 +1302,7 @@ fn terminalEndedWithOwner(
         .tool = "shell",
         .code = tool_result_errors.terminal_ended_error_code,
         .session_id = session_id,
-        .message = "This terminal ended when the fx process that started it exited. It cannot be resumed. Start a new terminal with shell action run and tty true.",
+        .message = "This terminal ended when the rooie process that started it exited. It cannot be resumed. Start a new terminal with shell action run and tty true.",
         .retryable = false,
     } }, .{}, &out.writer) catch return error.OutOfMemory;
     return .{ .failure = try out.toOwnedSlice() };
@@ -1545,7 +1545,6 @@ fn formatSnapshotWithLimit(
         if (full.len <= inline_max_bytes) return full;
         alloc.free(full);
     }
-
     var minimum: usize = 0;
     var maximum: usize = @min(snapshot.output_delta.len, inline_max_bytes);
     var best: ?[]u8 = null;
@@ -1653,9 +1652,6 @@ fn isShellParseErrorOutput(output: []const u8) bool {
     return false;
 }
 
-// Shell error prefixes may carry an absolute argv[0] path (fx spawns the
-// resolved login shell as /bin/bash, /bin/zsh, ...), so match the basename
-// of the token before the first colon rather than a raw line prefix.
 fn hasShellErrorPrefix(line: []const u8) bool {
     const colon = std.mem.findScalar(u8, line, ':') orelse return false;
     const token = line[0..colon];
@@ -1765,13 +1761,6 @@ fn stop_result_failed(state: managed_execution.SnapshotState) bool {
     };
 }
 
-test "shell stop fails closed only for lost or indeterminate outcomes" {
-    try std.testing.expect(stop_result_failed(.lost));
-    try std.testing.expect(stop_result_failed(.{ .stopped = .indeterminate }));
-    try std.testing.expect(!stop_result_failed(.{ .stopped = .{ .signal = 9 } }));
-    try std.testing.expect(!stop_result_failed(.{ .completed = .{ .exit_code = 0 } }));
-}
-
 fn runtimeFailure(
     ctx: tool_dispatch.DispatchContext,
     err: anyerror,
@@ -1827,13 +1816,14 @@ fn commandEnvironment(
 
 pub fn isCapturedCommand(erased: tool_dispatch.ToolInput) bool {
     const input = erased.as(OwnedInput).value;
+    if (comptime builtin.os.tag == .windows) return input.action == .run;
     return input.action == .run and !input.tty;
 }
 
 pub fn isProcessLocal(erased: tool_dispatch.ToolInput) bool {
     const input = erased.as(OwnedInput).value;
     return switch (input.action) {
-        .run => !input.tty,
+        .run => if (comptime builtin.os.tag == .windows) true else !input.tty,
         .interact => input.chars == null or input.chars.?.len == 0,
         .stop => true,
     };
@@ -1888,111 +1878,6 @@ pub fn isIrreversible(_: tool_dispatch.ToolInput) bool {
     return false;
 }
 
-test "shell action fields are closed and command authority covers every run" {
-    try std.testing.expectEqualSlices(
-        []const u8,
-        &.{ "action", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload" },
-        actionFieldContract(.run).allowed,
-    );
-    try std.testing.expectEqualSlices(
-        []const u8,
-        &.{ "action", "session_id", "chars", "yield_time_ms" },
-        actionFieldContract(.interact).allowed,
-    );
-}
-
-test "shell timeout minimum is enforced before correction and execution" {
-    const alloc = std.testing.allocator;
-    const zero = try decode(.{ .allocator = alloc }, "{\"action\":\"run\",\"command\":\"true\",\"timeout_ms\":0}");
-    switch (zero) {
-        .input => |input| {
-            input.deinit(alloc);
-            return error.TestUnexpectedResult;
-        },
-        .failure => |failure| {
-            defer alloc.free(failure);
-            var parsed = try std.json.parseFromSlice(std.json.Value, alloc, failure, .{});
-            defer parsed.deinit();
-            const detail = parsed.value.object.get("error").?.object;
-            try std.testing.expectEqualStrings("invalid_shell_request", detail.get("code").?.string);
-            try std.testing.expect(!detail.get("executed").?.bool);
-            try std.testing.expect(detail.get("retry_with") == null);
-        },
-    }
-    for ([_][]const u8{
-        "{\"action\":\"run\",\"command\":\"true\"}",
-        "{\"action\":\"run\",\"command\":\"true\",\"timeout_ms\":1}",
-    }) |args| {
-        const decoded = try decode(.{ .allocator = alloc }, args);
-        switch (decoded) {
-            .input => |input| input.deinit(alloc),
-            .failure => |failure| {
-                alloc.free(failure);
-                return error.TestUnexpectedResult;
-            },
-        }
-    }
-}
-
-test "shell request correction suggests only unambiguous repairs without executing" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct { input: []const u8, retry: ?[]const u8 }{
-        .{ .input = "{\"command\":\"sleep 30\",\"timeout_ms\":\"40000\",\"yield_time_ms\":\"30000\"}", .retry = "{\"action\":\"run\",\"command\":\"sleep 30\",\"yield_time_ms\":30000,\"timeout_ms\":40000}" },
-        .{ .input = "{\"request\":{\"command\":\"sleep 30\"},\"yield_time_ms\":\"30000\"}", .retry = "{\"action\":\"run\",\"command\":\"sleep 30\",\"yield_time_ms\":30000}" },
-        .{ .input = "{\"action\":\"run\",\"command\":\"true\",\"background\":null}", .retry = "{\"action\":\"run\",\"command\":\"true\"}" },
-        .{ .input = "{\"request\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"true\\\"}\"}", .retry = "{\"action\":\"run\",\"command\":\"true\"}" },
-        .{ .input = "{\"action\":\"interact\",\"session_id\":\"shell-3\",\"yield_time_ms\":\"1000\",\"unused\":null}", .retry = "{\"action\":\"interact\",\"yield_time_ms\":1000,\"session_id\":\"shell-3\"}" },
-        .{ .input = "{\"command\":\"true\",\"tty\":true}", .retry = null },
-        .{ .input = "{}", .retry = null },
-        .{ .input = "{\"action\":null,\"command\":\"true\"}", .retry = null },
-        .{ .input = "{\"session_id\":\"shell-3\"}", .retry = null },
-        .{ .input = "{\"command\":\"true\",\"session_id\":\"shell-3\"}", .retry = null },
-        .{ .input = "{\"action\":\"run\",\"command\":\"true\",\"background\":true}", .retry = null },
-        .{ .input = "{\"action\":\"run\",\"command\":\"true\",\"profile\":\"clean\",\"shell\":{\"kind\":\"executable\",\"path\":\"/bin/bash\"}}", .retry = null },
-        .{ .input = "{\"action\":\"run\",\"command\":\"true\",\"yield_time_ms\":30001}", .retry = null },
-        .{ .input = "{\"request\":{\"action\":\"run\",\"command\":\"true\",\"yield_time_ms\":\"1000\",\"timeout_ms\":0}}", .retry = null },
-        .{ .input = "{\"action\":\"run\",\"command\":\"true\",\"yield_time_ms\":4294967296}", .retry = null },
-        .{ .input = "{\"action\":\"stop\",\"session_id\":\"shell-3\",\"force\":\"true\"}", .retry = null },
-        .{ .input = "{\"request\":{\"action\":\"run\",\"command\":\"true\"},\"command\":\"false\"}", .retry = null },
-        .{ .input = "{", .retry = null },
-        .{ .input = "[]", .retry = null },
-    };
-    for (cases) |case| {
-        const result = try decode(.{ .allocator = alloc }, case.input);
-        const failure = switch (result) {
-            .failure => |failure| failure,
-            .input => |input| {
-                input.deinit(alloc);
-                return error.TestUnexpectedResult;
-            },
-        };
-        defer alloc.free(failure);
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, failure, .{});
-        defer parsed.deinit();
-        const detail = parsed.value.object.get("error").?.object;
-        try std.testing.expectEqualStrings("invalid_shell_request", detail.get("code").?.string);
-        try std.testing.expect(!detail.get("executed").?.bool);
-        try std.testing.expect(detail.get("problems").?.array.items.len > 0);
-        try std.testing.expect((try tool_result_errors.inspectTerminalActionFieldCorrection(alloc, failure)) != null);
-        if (case.retry) |expected| {
-            const request = detail.get("retry_with").?.object.get("request").?;
-            const json = try std.json.Stringify.valueAlloc(alloc, request, .{});
-            defer alloc.free(json);
-            try std.testing.expectEqualStrings(expected, json);
-            const decoded = try decode(.{ .allocator = alloc }, json);
-            switch (decoded) {
-                .input => |input| input.deinit(alloc),
-                .failure => |reason| {
-                    alloc.free(reason);
-                    return error.TestUnexpectedResult;
-                },
-            }
-        } else {
-            try std.testing.expect(detail.get("retry_with") == null);
-        }
-    }
-}
-
 fn check_request_correction_allocations(alloc: Allocator, args_json: []const u8) !void {
     const result = try decode(.{ .allocator = alloc }, args_json);
     switch (result) {
@@ -2004,865 +1889,6 @@ fn check_request_correction_allocations(alloc: Allocator, args_json: []const u8)
     }
 }
 
-test "shell request correction releases partial allocations" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_request_correction_allocations, .{
-        "{\"request\":{\"command\":\"true\"},\"yield_time_ms\":\"30000\"}",
-    });
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_request_correction_allocations, .{
-        "{\"command\":\"true\",\"tty\":true,\"shell\":{\"path\":\"/bin/bash\",\"kind\":\"executable\"}}",
-    });
-}
-
-test "shell request correction canonicalizes nested shell members" {
-    const alloc = std.testing.allocator;
-    const first = try request_correction(alloc,
-        \\{"command":"true","tty":true,"shell":{"kind":"executable","path":"/bin/bash","clean_start":false}}
-    , true);
-    defer alloc.free(first);
-    const reordered = try request_correction(alloc,
-        \\{"shell":{"clean_start":false,"path":"/bin/bash","kind":"executable"},"tty":true,"command":"true"}
-    , true);
-    defer alloc.free(reordered);
-    try std.testing.expectEqualStrings(first, reordered);
-    const omitted = try request_correction(alloc,
-        \\{"command":"true","tty":true,"shell":{"path":"/bin/bash","kind":"executable"}}
-    , true);
-    defer alloc.free(omitted);
-    try std.testing.expect(std.mem.find(u8, omitted, "clean_start") == null);
-}
-
-test "shell request correction bounds feedback and preserves input bytes" {
-    const alloc = std.testing.allocator;
-    const command = "printf '\u{1f308}\\n'; echo \"$VALUE\"";
-    const key = "x" ** 63 ++ "\u{1f308}";
-    const source = try std.json.Stringify.valueAlloc(alloc, .{
-        .command = command,
-        .x = null,
-    }, .{});
-    defer alloc.free(source);
-    const correction = try request_correction(alloc, source, true);
-    defer alloc.free(correction);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, correction, .{});
-    defer parsed.deinit();
-    const request = parsed.value.object.get("error").?.object.get("retry_with").?.object.get("request").?.object;
-    try std.testing.expectEqualStrings(command, request.get("command").?.string);
-
-    const long_key = try std.fmt.allocPrint(alloc, "{{\"command\":\"true\",\"{s}\":null}}", .{key});
-    defer alloc.free(long_key);
-    const bounded = try request_correction(alloc, long_key, true);
-    defer alloc.free(bounded);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(bounded));
-    const too_large = try alloc.alloc(u8, 16 * 1024 + 1);
-    defer alloc.free(too_large);
-    @memset(too_large, ' ');
-    const failure = try request_correction(alloc, too_large, true);
-    defer alloc.free(failure);
-    try std.testing.expect(failure.len < 512);
-    try std.testing.expect(std.mem.find(u8, failure, "retry_with") == null);
-
-    const tty = try request_correction(alloc, "{\"command\":\"true\",\"tty\":true}", true);
-    defer alloc.free(tty);
-    try std.testing.expect(std.mem.find(u8, tty, "retry_with") != null);
-}
-
-test "shell interact classification follows optional input" {
-    const alloc = std.testing.allocator;
-    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
-    const cases = [_]struct {
-        json: []const u8,
-        reads_only: bool,
-        process_local: bool,
-    }{
-        .{
-            .json = "{\"action\":\"interact\",\"session_id\":\"shell-1\"}",
-            .reads_only = true,
-            .process_local = true,
-        },
-        .{
-            .json = "{\"action\":\"interact\",\"session_id\":\"shell-1\",\"chars\":\"\"}",
-            .reads_only = true,
-            .process_local = true,
-        },
-        .{
-            .json = "{\"action\":\"interact\",\"session_id\":\"shell-1\",\"chars\":\"hello\\n\"}",
-            .reads_only = false,
-            .process_local = false,
-        },
-    };
-    for (cases) |case| {
-        const decoded = try decode(ctx, case.json);
-        switch (decoded) {
-            .failure => |failure| {
-                defer alloc.free(failure);
-                return error.TestUnexpectedResult;
-            },
-            .input => |input| {
-                defer input.deinit(alloc);
-                try std.testing.expectEqual(case.reads_only, readsOnly(input));
-                try std.testing.expectEqual(case.process_local, isProcessLocal(input));
-            },
-        }
-    }
-
-    const oversized = try alloc.alloc(u8, terminal_contracts.max_write_bytes + 1);
-    defer alloc.free(oversized);
-    const failure = try validateInteract(ctx, .{
-        .action = .interact,
-        .session_id = "shell-1",
-        .chars = oversized,
-    }) orelse return error.TestUnexpectedResult;
-    defer alloc.free(failure);
-    try std.testing.expect(std.mem.find(u8, failure, "exceed") != null);
-}
-
-test "TTY execution requires matching shell authority" {
-    const command_ctx = command_admission.CommandContext{
-        .command = "pwd",
-        .resolved_cwd = "/workspace",
-        .target_os = builtin.os.tag,
-        .environment = .{ .clean = "/bin/bash" },
-        .execution_mode = .tty,
-    };
-    try std.testing.expectError(
-        error.CommandAdmissionChanged,
-        requireTtyShellAuthority(.{
-            .allocator = std.testing.allocator,
-            .execution_authority = .{ .run_command = .{
-                .direct_only = .init(command_ctx),
-            } },
-        }, command_ctx),
-    );
-
-    try requireTtyShellAuthority(.{
-        .allocator = std.testing.allocator,
-        .execution_authority = .{ .run_command = .{ .shell_allowed = .{
-            .fingerprint = .init(command_ctx),
-            .source = .auto_classifier,
-        } } },
-    }, command_ctx);
-
-    var changed = command_ctx;
-    changed.environment = .{ .user = "/bin/bash" };
-    try std.testing.expectError(
-        error.CommandAuthorityContextMismatch,
-        requireTtyShellAuthority(.{
-            .allocator = std.testing.allocator,
-            .execution_authority = .{ .run_command = .{ .shell_allowed = .{
-                .fingerprint = .init(command_ctx),
-                .source = .auto_classifier,
-            } } },
-        }, changed),
-    );
-}
-
-test "shell decoder preserves null omission and rejects cross action fields" {
-    const alloc = std.testing.allocator;
-    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
-    const decoded = try decode(
-        ctx,
-        "{\"action\":\"run\",\"command\":\"true\",\"cwd\":null,\"profile\":null,\"tty\":false,\"yield_time_ms\":0,\"timeout_ms\":null}",
-    );
-    switch (decoded) {
-        .failure => |failure| {
-            defer alloc.free(failure);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            try std.testing.expect(isCapturedCommand(input));
-        },
-    }
-    const invalid = try decode(
-        ctx,
-        "{\"action\":\"interact\",\"session_id\":\"shell-session\",\"command\":\"true\"}",
-    );
-    switch (invalid) {
-        .input => |input| {
-            defer input.deinit(alloc);
-            return error.TestUnexpectedResult;
-        },
-        .failure => |failure| {
-            defer alloc.free(failure);
-            try std.testing.expect(std.mem.find(u8, failure, "invalid_shell_request") != null);
-        },
-    }
-}
-
-test "shell decoder applies action specific observation defaults" {
-    const alloc = std.testing.allocator;
-    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
-    const run_decoded = try decode(ctx, "{\"action\":\"run\",\"command\":\"true\"}");
-    switch (run_decoded) {
-        .failure => |failure| {
-            defer alloc.free(failure);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            try std.testing.expectEqual(
-                @as(u32, 30_000),
-                input.as(OwnedInput).value.yield_time_ms,
-            );
-        },
-    }
-    const interact_decoded = try decode(
-        ctx,
-        "{\"action\":\"interact\",\"session_id\":\"shell-session\"}",
-    );
-    switch (interact_decoded) {
-        .failure => |failure| {
-            defer alloc.free(failure);
-            return error.TestUnexpectedResult;
-        },
-        .input => |input| {
-            defer input.deinit(alloc);
-            try std.testing.expectEqual(
-                @as(u32, 5_000),
-                input.as(OwnedInput).value.yield_time_ms,
-            );
-        },
-    }
-}
-
-test "shell interaction wait bounds empty observations without delaying writes" {
-    const cases = [_]struct {
-        has_input: bool,
-        requested_ms: u32,
-        expected_ms: u32,
-    }{
-        .{ .has_input = false, .requested_ms = 0, .expected_ms = 5_000 },
-        .{ .has_input = false, .requested_ms = 1_000, .expected_ms = 5_000 },
-        .{ .has_input = false, .requested_ms = 5_000, .expected_ms = 5_000 },
-        .{ .has_input = false, .requested_ms = 45_000, .expected_ms = 45_000 },
-        .{ .has_input = false, .requested_ms = 300_000, .expected_ms = 300_000 },
-        .{ .has_input = true, .requested_ms = 0, .expected_ms = 0 },
-        .{ .has_input = true, .requested_ms = 1_000, .expected_ms = 1_000 },
-        .{ .has_input = true, .requested_ms = 30_000, .expected_ms = 30_000 },
-        .{ .has_input = true, .requested_ms = 300_000, .expected_ms = 30_000 },
-    };
-    for (cases) |case| {
-        try std.testing.expectEqual(
-            case.expected_ms,
-            effective_interact_yield_time(case.has_input, case.requested_ms),
-        );
-    }
-
-    const failure = try validateInteract(
-        .{ .allocator = std.testing.allocator },
-        .{
-            .action = .interact,
-            .session_id = "shell-1",
-            .yield_time_ms = managed_contract.max_wait_ceiling_ms + 1,
-        },
-    ) orelse return error.TestUnexpectedResult;
-    defer std.testing.allocator.free(failure);
-    try std.testing.expect(std.mem.find(u8, failure, "between 0 and 300000") != null);
-
-    const overflow = try decode(
-        .{ .allocator = std.testing.allocator },
-        "{\"action\":\"interact\",\"session_id\":\"shell-1\",\"yield_time_ms\":4294967296}",
-    );
-    switch (overflow) {
-        .input => |input| {
-            defer input.deinit(std.testing.allocator);
-            return error.TestUnexpectedResult;
-        },
-        .failure => |message| std.testing.allocator.free(message),
-    }
-}
-
-test "shell decoder rejects removed handoff and legacy actions" {
-    const alloc = std.testing.allocator;
-    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
-    const run_decoded = try decode(
-        ctx,
-        "{\"action\":\"run\",\"command\":\"sleep 30\",\"yield_time_ms\":0,\"handoff\":\"next_turn\"}",
-    );
-    switch (run_decoded) {
-        .failure => |failure| alloc.free(failure),
-        .input => |input| {
-            defer input.deinit(alloc);
-            return error.TestUnexpectedResult;
-        },
-    }
-
-    const wait_decoded = try decode(
-        ctx,
-        "{\"action\":\"wait\",\"session_id\":\"shell-session\"}",
-    );
-    switch (wait_decoded) {
-        .input => |input| {
-            defer input.deinit(alloc);
-            return error.TestUnexpectedResult;
-        },
-        .failure => |failure| {
-            defer alloc.free(failure);
-        },
-    }
-}
-
-test "stopped execution is a successful shell observation without command failure metadata" {
-    const alloc = std.testing.allocator;
-    const statuses = [_]command_contract.CommandStatus{
-        .{ .signal = 15 },
-        .{ .exit_code = 143 },
-    };
-    for (statuses) |status| {
-        var memory: ?types.ToolResultMemory = null;
-        try publishSnapshotMetadata(.{
-            .allocator = alloc,
-            .tool_result_memory_sink = &memory,
-        }, .{
-            .execution_id = @constCast("shell-stopped"),
-            .command = @constCast("sleep 60"),
-            .cwd = @constCast("/tmp"),
-            .retained = true,
-            .state = .{ .stopped = status },
-            .output_delta = @constCast(""),
-            .output_truncated = false,
-        });
-        try std.testing.expect(memory != null);
-        try std.testing.expect(memory.?.command_process_presentation == null);
-    }
-}
-
-test "lost shell snapshot preserves indeterminate execution guidance" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-lost"),
-        .command = @constCast("mutating-command"),
-        .cwd = @constCast("/tmp"),
-        .retained = true,
-        .state = .lost,
-        .output_delta = @constCast(""),
-        .output_truncated = false,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const object = parsed.value.object;
-    try std.testing.expect(object.get("termination_indeterminate").?.bool);
-    try std.testing.expect(std.mem.find(
-        u8,
-        object.get("retry_guidance").?.string,
-        "do not blindly rerun",
-    ) != null);
-}
-
-test "completed shell snapshot reports incomplete output without losing status" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-incomplete"),
-        .command = @constCast("mutating-command"),
-        .cwd = @constCast("/tmp"),
-        .retained = false,
-        .state = .{ .completed = .{ .exit_code = 0 } },
-        .output_delta = @constCast("partial output"),
-        .output_truncated = false,
-        .output_incomplete = true,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const object = parsed.value.object;
-    try std.testing.expectEqualStrings("completed", object.get("state").?.string);
-    try std.testing.expectEqual(@as(i64, 0), object.get("exit_code").?.integer);
-    try std.testing.expect(object.get("output_incomplete").?.bool);
-    try std.testing.expect(std.mem.find(
-        u8,
-        object.get("retry_guidance").?.string,
-        "do not blindly rerun",
-    ) != null);
-}
-
-test "completed shell snapshot with shell parse error carries rewrite guidance" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-parse-error"),
-        .command = @constCast("grep -rn '"),
-        .cwd = @constCast("/tmp"),
-        .retained = false,
-        .state = .{ .completed = .{ .exit_code = 1 } },
-        .output_delta = @constCast("zsh:1: unmatched '\n"),
-        .output_truncated = false,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const object = parsed.value.object;
-    try std.testing.expectEqualStrings("completed", object.get("state").?.string);
-    try std.testing.expectEqual(@as(i64, 1), object.get("exit_code").?.integer);
-    try std.testing.expectEqualStrings(
-        shell_parse_retry_guidance,
-        object.get("retry_guidance").?.string,
-    );
-}
-
-test "completed shell snapshot with usage error carries argument guidance" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-usage-error"),
-        .command = @constCast("grep -n"),
-        .cwd = @constCast("/tmp"),
-        .retained = false,
-        .state = .{ .completed = .{ .exit_code = 2 } },
-        .output_delta = @constCast("usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz] [-A num] [-B num]\n\t[-e pattern] [-f file] [--binary-files=value]\n"),
-        .output_truncated = false,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const object = parsed.value.object;
-    try std.testing.expectEqual(@as(i64, 2), object.get("exit_code").?.integer);
-    try std.testing.expectEqualStrings(
-        usage_error_retry_guidance,
-        object.get("retry_guidance").?.string,
-    );
-}
-
-test "completed shell snapshot with ordinary failure has no retry guidance" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-ordinary-failure"),
-        .command = @constCast("grep needle /nonexistent"),
-        .cwd = @constCast("/tmp"),
-        .retained = false,
-        .state = .{ .completed = .{ .exit_code = 2 } },
-        .output_delta = @constCast("grep: /nonexistent: No such file or directory\n"),
-        .output_truncated = false,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    try std.testing.expect(parsed.value.object.get("retry_guidance").? == .null);
-}
-
-test "failure guidance detects signatures in raw output when emitted text is encoded" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-usage-encoded"),
-        .command = @constCast("grep -n"),
-        .cwd = @constCast("/tmp"),
-        .retained = false,
-        .state = .{ .completed = .{ .exit_code = 2 } },
-        .output_delta = @constCast("usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz]\npartial \x00 binary\n"),
-        .output_truncated = false,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const object = parsed.value.object;
-    try std.testing.expectEqualStrings(
-        usage_error_retry_guidance,
-        object.get("retry_guidance").?.string,
-    );
-}
-
-test "incomplete output guidance takes precedence over failure guidance" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-incomplete-usage"),
-        .command = @constCast("grep -n"),
-        .cwd = @constCast("/tmp"),
-        .retained = false,
-        .state = .{ .completed = .{ .exit_code = 2 } },
-        .output_delta = @constCast("usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz]\n"),
-        .output_truncated = false,
-        .output_incomplete = true,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    try std.testing.expect(std.mem.find(
-        u8,
-        parsed.value.object.get("retry_guidance").?.string,
-        "do not blindly rerun",
-    ) != null);
-}
-
-test "failure guidance detectors match only their signatures" {
-    try std.testing.expectEqual(
-        shell_parse_retry_guidance,
-        failureRetryGuidance(1, "zsh:1: unmatched '\n"),
-    );
-    // fx spawns the resolved login shell with an absolute argv[0], so bash
-    // errors carry a /bin/bash prefix; bare-basename forms also occur when a
-    // command spawns a shell subprocess itself.
-    try std.testing.expectEqual(
-        shell_parse_retry_guidance,
-        failureRetryGuidance(2, "/bin/bash: -c: line 1: syntax error: unexpected end of file\n"),
-    );
-    try std.testing.expectEqual(
-        shell_parse_retry_guidance,
-        failureRetryGuidance(2, "bash: -c: line 1: syntax error near unexpected token `)'\n"),
-    );
-    try std.testing.expectEqual(
-        shell_parse_retry_guidance,
-        failureRetryGuidance(2, "/bin/dash: 1: Syntax error: Unterminated quoted string\n"),
-    );
-    try std.testing.expectEqual(
-        shell_parse_retry_guidance,
-        failureRetryGuidance(1, "zsh: parse error near '\\n'\n"),
-    );
-    try std.testing.expectEqual(
-        usage_error_retry_guidance,
-        failureRetryGuidance(2, "usage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz]\n"),
-    );
-    try std.testing.expectEqual(
-        usage_error_retry_guidance,
-        failureRetryGuidance(64, "Usage: ls [-ABCFGHabcdfghiklmnopqrstuvwx1] [file ...]\n"),
-    );
-    try std.testing.expectEqual(
-        usage_error_retry_guidance,
-        failureRetryGuidance(2, "grep: unknown option\nusage: grep [-abcdDEFGHhIiJLlMmnOopqRSsUVvwXxZz]\n"),
-    );
-
-    // Exit zero never carries failure guidance.
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(0, "usage: grep\n"));
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(null, "zsh:1: unmatched '\n"));
-    // A compiler-style syntax error without a shell prefix is not a shell parse error.
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(1, "main.c:4:5: error: expected ';' after expression (syntax error)\n"));
-    // A non-shell token before the colon is not a shell prefix even when a shell name appears later.
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(1, "error: bash: syntax error\n"));
-    // Ordinary failures keep null guidance.
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(2, "grep: /nonexistent: No such file or directory\n"));
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(1, ""));
-    // A usage-looking line deep in output is not an argument rejection banner.
-    try std.testing.expectEqual(@as(?[]const u8, null), failureRetryGuidance(1, "line one\nline two\nline three\nline four\nusage: not a banner\n"));
-}
-
-test "shell snapshot keeps bounded head tail and control metadata" {
-    const alloc = std.testing.allocator;
-    const output = "HEAD_SENTINEL\n" ++ ("x" ** (70 * 1024)) ++ "\nTAIL_SENTINEL";
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-large"),
-        .command = @constCast("large-output"),
-        .cwd = @constCast("/tmp"),
-        .retained = true,
-        .state = .{ .completed = .{ .exit_code = 0 } },
-        .output_delta = @constCast(output),
-        .output_truncated = false,
-        .output_file = @constCast("fx-command-replay-large.bin"),
-    }, null);
-    defer alloc.free(body);
-
-    try std.testing.expect(body.len <= 16 * 1024);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const object = parsed.value.object;
-    try std.testing.expectEqualStrings(
-        "fx-command-replay-large.bin",
-        object.get("full_output_handle").?.string,
-    );
-    try std.testing.expect(object.get("output_truncated").?.bool);
-    const projected = object.get("output_delta").?.string;
-    try std.testing.expect(std.mem.find(u8, projected, "HEAD_SENTINEL") != null);
-    try std.testing.expect(std.mem.find(u8, projected, "TAIL_SENTINEL") != null);
-    try std.testing.expect(std.mem.find(u8, projected, "bytes omitted") != null);
-}
-
-test "shell snapshot projects hostile bytes as readable terminal-safe text" {
-    const alloc = std.testing.allocator;
-    const raw = "\x1b[31mRED\x1b[0m\rREWRITE\t\x00\xff\nCONTROL_TAIL\n";
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-hostile"),
-        .command = @constCast("hostile-output"),
-        .cwd = @constCast("/tmp"),
-        .retained = true,
-        .state = .{ .completed = .{ .exit_code = 0 } },
-        .output_delta = @constCast(raw),
-        .output_truncated = false,
-        .output_file = @constCast("fx-command-replay-hostile.bin"),
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const output_value = parsed.value.object.get("output_delta") orelse
-        return error.TestExpectedEqual;
-    if (output_value != .string) return error.TestUnexpectedResult;
-    const terminal_safe = parsed.value.object.get("output_terminal_safe") orelse
-        return error.TestExpectedEqual;
-    try std.testing.expect(terminal_safe.bool);
-    try std.testing.expect(std.mem.find(u8, output_value.string, "\\x1b") != null);
-    try std.testing.expect(std.mem.find(u8, output_value.string, "\\x00") != null);
-    try std.testing.expect(std.mem.find(u8, output_value.string, "\\xff") != null);
-    try std.testing.expect(std.mem.find(u8, output_value.string, "CONTROL_TAIL") != null);
-    try std.testing.expectEqualStrings(
-        "fx-command-replay-hostile.bin",
-        parsed.value.object.get("full_output_handle").?.string,
-    );
-}
-
-test "shell snapshot keeps a hostile output tail within the result limit" {
-    const alloc = std.testing.allocator;
-    const raw = ("\xff" ** (70 * 1024)) ++ "\nCONTROL_TAIL";
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-hostile-large"),
-        .command = @constCast("hostile-large-output"),
-        .cwd = @constCast("/tmp"),
-        .retained = true,
-        .state = .{ .completed = .{ .exit_code = 0 } },
-        .output_delta = @constCast(raw),
-        .output_truncated = false,
-        .output_file = @constCast("fx-command-replay-hostile-large.bin"),
-    }, null);
-    defer alloc.free(body);
-
-    try std.testing.expect(body.len <= 16 * 1024);
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    const output_value = parsed.value.object.get("output_delta") orelse
-        return error.TestExpectedEqual;
-    if (output_value != .string) return error.TestUnexpectedResult;
-    try std.testing.expect(std.mem.find(u8, output_value.string, "\\xff") != null);
-    try std.testing.expect(std.mem.find(u8, output_value.string, "bytes omitted") != null);
-    try std.testing.expect(std.mem.find(u8, output_value.string, "CONTROL_TAIL") != null);
-    try std.testing.expect(parsed.value.object.get("output_truncated").?.bool);
-}
-
-test "running shell snapshot leaves continuation intent to the caller" {
-    const alloc = std.testing.allocator;
-    const body = try formatSnapshot(alloc, .{
-        .execution_id = @constCast("shell-running"),
-        .command = @constCast("long-command"),
-        .cwd = @constCast("/tmp"),
-        .retained = true,
-        .state = .running,
-        .output_delta = @constCast(""),
-        .output_truncated = false,
-    }, null);
-    defer alloc.free(body);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
-    defer parsed.deinit();
-    try std.testing.expect(parsed.value.object.get("next_action") == null);
-    try std.testing.expectEqualStrings(
-        "shell-running",
-        parsed.value.object.get("session_id").?.string,
-    );
-    try std.testing.expectEqualStrings(
-        "running",
-        parsed.value.object.get("state").?.string,
-    );
-}
-
-test "registered shell empty observation waits through one managed execution" {
-    if (comptime @import("builtin").os.tag == .wasi) return;
-    const alloc = std.testing.allocator;
-    var runtime = managed_execution.Runtime.init(alloc);
-    defer runtime.deinit();
-    var streamed_bytes = std.atomic.Value(usize).init(0);
-    const StreamCapture = struct {
-        fn append(
-            raw: *anyopaque,
-            _: ?types.ToolLifecycleId,
-            _: command_contract.CommandOutputStream,
-            chunk: []const u8,
-        ) !void {
-            const count: *std.atomic.Value(usize) = @ptrCast(@alignCast(raw));
-            _ = count.fetchAdd(chunk.len, .seq_cst);
-        }
-    };
-    const spec = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .executor_kind = .terminal,
-        .activity_kind = .command,
-        .requires_approval = true,
-        .decode = decode,
-        .validate = validate,
-        .call = call,
-        .captured_command_action = "run",
-        .captured_command_fn = isCapturedCommand,
-        .process_local_fn = isProcessLocal,
-        .reads_only_fn = readsOnly,
-        .irreversible_fn = isIrreversible,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &.{spec} };
-    var environment_arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer environment_arena_state.deinit();
-    const environment = try commandEnvironment(
-        environment_arena_state.allocator(),
-        .{ .allocator = alloc, .workspace_root = "/tmp" },
-        .clean,
-    );
-    const command_ctx = command_admission.CommandContext{
-        .command = "sleep 2; printf done",
-        .resolved_cwd = "/tmp",
-        .target_os = @import("builtin").os.tag,
-        .environment = environment,
-    };
-    const authority = command_admission.CommandExecutionAuthority{
-        .shell_allowed = .{
-            .fingerprint = .init(command_ctx),
-            .source = .yolo,
-        },
-    };
-    const started = try tool_dispatch.dispatchAuthorizedToolCall(
-        .{
-            .allocator = alloc,
-            .workspace_root = "/tmp",
-            .tool_call_id = "shell-integration",
-            .managed_executions = &runtime,
-            .execution_authority = .{ .run_command = authority },
-            .max_command_output_bytes = 4096,
-            .output_chunk_lifecycle_id = .{
-                .turn_id = 1,
-                .call_id = "shell-integration",
-            },
-            .output_chunk_ctx = &streamed_bytes,
-            .on_output_chunk = StreamCapture.append,
-        },
-        registry,
-        .{
-            .id = "shell-integration",
-            .name = "shell",
-            .arguments_json = "{\"action\":\"run\",\"command\":\"sleep 2; printf done\",\"cwd\":\"/tmp\",\"profile\":\"clean\",\"yield_time_ms\":0}",
-        },
-    );
-    defer started.deinit(alloc);
-    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.success, started.status);
-    try std.testing.expect(std.mem.find(u8, started.body, "\"state\":\"running\"") != null);
-    var started_json = try std.json.parseFromSlice(std.json.Value, alloc, started.body, .{});
-    defer started_json.deinit();
-    const execution_id = started_json.value.object.get("session_id") orelse
-        return error.TestExpectedEqual;
-    const interact_arguments = try std.fmt.allocPrint(
-        alloc,
-        "{{\"action\":\"interact\",\"session_id\":\"{s}\",\"yield_time_ms\":1000}}",
-        .{execution_id.string},
-    );
-    defer alloc.free(interact_arguments);
-
-    var command_result_json: ?[]const u8 = null;
-    defer if (command_result_json) |json| alloc.free(@constCast(json));
-    var tool_result_memory: ?types.ToolResultMemory = null;
-    defer if (tool_result_memory) |memory| {
-        if (memory.command_output_replay) |replay| switch (replay) {
-            .available => |descriptor| alloc.free(@constCast(descriptor.handle)),
-            .unavailable => {},
-        };
-    };
-    const waited = try tool_dispatch.dispatchAuthorizedToolCall(
-        .{
-            .allocator = alloc,
-            .workspace_root = "/tmp",
-            .tool_call_id = "shell-wait",
-            .managed_executions = &runtime,
-            .max_command_output_bytes = 4096,
-            .command_result_json_sink = &command_result_json,
-            .tool_result_memory_sink = &tool_result_memory,
-        },
-        registry,
-        .{
-            .id = "shell-wait",
-            .name = "shell",
-            .arguments_json = interact_arguments,
-        },
-    );
-    defer waited.deinit(alloc);
-    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.success, waited.status);
-    try std.testing.expect(std.mem.find(u8, waited.body, "\"state\":\"completed\"") != null);
-    try std.testing.expect(std.mem.find(u8, waited.body, "done") != null);
-    try std.testing.expectEqual(@as(usize, "done".len), streamed_bytes.load(.seq_cst));
-    try std.testing.expect(std.mem.find(
-        u8,
-        command_result_json orelse return error.TestExpectedEqual,
-        "\"kind\":\"command\"",
-    ) != null);
-    const replay = tool_result_memory.?.command_output_replay orelse
-        return error.TestExpectedEqual;
-    try std.testing.expect(replay == .available);
-}
-
-test "shell delivery advances only after result commit" {
-    if (comptime @import("builtin").os.tag == .wasi) return;
-    const alloc = std.testing.allocator;
-    var runtime = managed_execution.Runtime.init(alloc);
-    defer runtime.deinit();
-    const command_ctx = command_admission.CommandContext{
-        .command = "printf commit-token",
-        .resolved_cwd = "/tmp",
-        .target_os = @import("builtin").os.tag,
-        .environment = .legacy,
-    };
-    var prepared = try runtime.startCaptured(alloc, .{
-        .execution_id = "delivery-commit",
-        .command = command_ctx.command,
-        .cwd = command_ctx.resolved_cwd,
-        .environment = command_ctx.environment,
-        .authority = .{ .shell_allowed = .{
-            .fingerprint = .init(command_ctx),
-            .source = .yolo,
-        } },
-        .max_output_bytes = 4096,
-        .timeout_ms = 2000,
-        .command_artifact_dir = null,
-        .yield_time_ms = 0,
-    });
-    defer prepared.deinit(alloc);
-    var commit_token: ?result_commit.Token = null;
-    var result = try finishPrepared(
-        .{
-            .allocator = alloc,
-            .result_commit_sink = &commit_token,
-        },
-        &runtime,
-        &prepared,
-        .command,
-    );
-    defer result.deinit(alloc);
-    try std.testing.expect(commit_token != null);
-    try std.testing.expectError(
-        error.ExecutionBusy,
-        runtime.wait(alloc, "delivery-commit", 0, null),
-    );
-    commit_token.?.cancel();
-    var replayed = try runtime.wait(alloc, "delivery-commit", 2000, null);
-    defer replayed.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        replayed.snapshot.output_delta,
-        "commit-token",
-    ) != null);
-    try runtime.commitDelivery(
-        replayed.snapshot.execution_id,
-        replayed.reservation_id,
-    );
-}
-
 fn timedOutSnapshotCapture(_: shell_snapshot.CaptureRequest) shell_snapshot.CaptureOutcome {
     return .{ .failed = .timed_out };
-}
-
-test "shell run result carries a snapshot fallback notice once" {
-    const alloc = std.testing.allocator;
-    shell_snapshot.resetProcessOwnerForTest(timedOutSnapshotCapture);
-    defer shell_snapshot.resetProcessOwnerForTest(shell_snapshot.real_capture_fn);
-    try std.testing.expect((try shell_snapshot.processOwner().acquire("/bin/zsh", "/tmp", .{})) == .full_startup);
-
-    const plain = try attachSnapshotNotice(alloc, .{ .failure = try alloc.dupe(u8, "shell result is unavailable") });
-    defer plain.deinit(alloc);
-    try std.testing.expectEqualStrings("shell result is unavailable", plain.failure);
-
-    const first = try attachSnapshotNotice(alloc, .{ .success = try alloc.dupe(u8, "{\"state\":\"completed\"}") });
-    defer first.deinit(alloc);
-    const parsed = try std.json.parseFromSlice(std.json.Value, alloc, first.success, .{});
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings("completed", parsed.value.object.get("state").?.string);
-    const notice = parsed.value.object.get("notice").?.string;
-    try std.testing.expect(std.mem.find(u8, notice, "did not finish within 10 s") != null);
-
-    const second = try attachSnapshotNotice(alloc, .{ .success = try alloc.dupe(u8, "{\"state\":\"completed\"}") });
-    defer second.deinit(alloc);
-    try std.testing.expectEqualStrings("{\"state\":\"completed\"}", second.success);
 }

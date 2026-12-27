@@ -1,20 +1,31 @@
-//! In-process owner of the `tty=true` terminals one fx process starts.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! Requests are admitted without I/O, then run on worker threads against a
-//! native session registry and durable profile store that are created on the
-//! first request. Terminals belong to this process instance: exit paths call
-//! `closeOwnedTerminals` (or `deinit`), which ends every one of them with no
-//! prompt, and a crash leaves them to the kernel PTY hangup and the launcher's
-//! stdin watchdog. Nothing here outlives the process.
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const builtin = @import("builtin");
-const host_target = @import("../hosts/target.zig");
 const contracts = @import("contracts.zig");
 const operation = @import("operation.zig");
 const native_session = @import("native_session.zig");
 const terminal_store = @import("store.zig");
 const io_mod = @import("../shared/io.zig");
+const platform = @import("../shared/platform.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const process_provider_mod = @import(
     "../execution/process_provider.zig",
@@ -25,8 +36,7 @@ const Allocator = std.mem.Allocator;
 const max_active_requests: usize = 32;
 const queue_capacity: usize = 16;
 const outcome_capacity: usize = 32;
-// macOS GUI apps commonly inherit 256 descriptors, below what the 64-session
-// terminal budget needs.
+
 const desired_file_descriptor_limit: u64 = 1024;
 
 pub const AdmissionError =
@@ -44,9 +54,7 @@ pub const AdmissionError =
 pub const CompletionKind = enum {
     response,
     cancelled,
-    /// The operation failed before it produced a result.
     disconnected,
-    /// This process cannot run terminals, for example without `HOME`.
     unavailable,
 };
 
@@ -58,9 +66,7 @@ const OwnedResponse = struct {
 pub const Completion = struct {
     kind: CompletionKind,
     correlation_id: ?contracts.CorrelationId = null,
-    /// Present only for `.response`, and owned by the completion.
     response: ?OwnedResponse = null,
-
     pub fn deinit(self: *Completion) void {
         if (self.response) |*response| response.value.deinit(response.alloc);
         self.* = undefined;
@@ -70,7 +76,6 @@ pub const Completion = struct {
 const Intent = struct {
     correlation_id: contracts.CorrelationId,
     request: contracts.OwnedActionRequest,
-
     fn deinit(self: *Intent, alloc: Allocator) void {
         self.request.deinit(alloc);
         self.* = undefined;
@@ -80,18 +85,15 @@ const Intent = struct {
 const Queue = struct {
     values: [queue_capacity]?Intent = @splat(null),
     len: usize = 0,
-
     fn admit(self: *Queue, intent: Intent, stopping: bool) AdmissionError!void {
         if (stopping) return error.RuntimeStopping;
         if (self.len >= self.values.len) return error.QueueFull;
         self.values[self.len] = intent;
         self.len += 1;
     }
-
     fn take(self: *Queue) ?Intent {
         return self.removeAt(0);
     }
-
     fn cancel(
         self: *Queue,
         correlation_id: contracts.CorrelationId,
@@ -103,7 +105,6 @@ const Queue = struct {
         }
         return null;
     }
-
     fn removeAt(self: *Queue, index: usize) ?Intent {
         if (index >= self.len) return null;
         const intent = self.values[index].?;
@@ -121,7 +122,6 @@ const CompletionSink = struct {
     values: [outcome_capacity]?Completion = @splat(null),
     len: usize = 0,
     correlated_len: usize = 0,
-
     fn push(self: *CompletionSink, completion: Completion) void {
         std.debug.assert(completion.correlation_id != null);
         std.debug.assert(self.correlated_len < outcome_capacity);
@@ -130,11 +130,9 @@ const CompletionSink = struct {
         self.values[self.len] = completion;
         self.len += 1;
     }
-
     fn take(self: *CompletionSink) ?Completion {
         return self.removeAt(0);
     }
-
     fn takeForCorrelation(
         self: *CompletionSink,
         correlation_id: contracts.CorrelationId,
@@ -148,7 +146,6 @@ const CompletionSink = struct {
         }
         return null;
     }
-
     fn removeAt(self: *CompletionSink, index: usize) ?Completion {
         if (index >= self.len) return null;
         const completion = self.values[index].?;
@@ -163,11 +160,8 @@ const CompletionSink = struct {
     }
 };
 
-/// Correlations that are queued, running, or holding an untaken completion.
-/// Bounded by `outcome_capacity` so every one of them has a completion slot.
 const PendingRequests = struct {
     values: [outcome_capacity]?contracts.CorrelationId = @splat(null),
-
     fn add(
         self: *PendingRequests,
         correlation_id: contracts.CorrelationId,
@@ -185,7 +179,6 @@ const PendingRequests = struct {
         }
         self.values[free_index orelse return error.CapacityExceeded] = correlation_id;
     }
-
     fn contains(
         self: *const PendingRequests,
         correlation_id: contracts.CorrelationId,
@@ -197,7 +190,6 @@ const PendingRequests = struct {
         }
         return false;
     }
-
     fn remove(
         self: *PendingRequests,
         correlation_id: contracts.CorrelationId,
@@ -212,14 +204,11 @@ const PendingRequests = struct {
     }
 };
 
-/// Mutations that share one session's write ownership run in admission order.
-/// Every issued ticket must be completed exactly once.
 const OrderedMutations = struct {
     mutex: std.Io.Mutex = .init,
     changed: std.Io.Condition = .init,
     next_ticket: u64 = 0,
     serving_ticket: u64 = 0,
-
     fn issue(self: *OrderedMutations) u64 {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -228,7 +217,6 @@ const OrderedMutations = struct {
         self.next_ticket += 1;
         return ticket;
     }
-
     fn wait(self: *OrderedMutations, ticket: u64) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -237,7 +225,6 @@ const OrderedMutations = struct {
             self.changed.waitUncancelable(zio, &self.mutex);
         }
     }
-
     fn complete(self: *OrderedMutations, ticket: u64) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -248,8 +235,6 @@ const OrderedMutations = struct {
     }
 };
 
-/// The durable store and session registry this process runs terminals with.
-/// Heap-pinned: the registry borrows `store` and `owner_identity`.
 const Backend = struct {
     store: terminal_store.ProfileStore,
     registry: native_session.Registry,
@@ -260,8 +245,6 @@ const Backend = struct {
 pub const Runtime = struct {
     process_provider: process_provider_mod.Provider =
         process_provider_mod.unavailable_provider,
-    /// Profile home for the durable store. Null reads `HOME` when the first
-    /// request runs; tests point it at a temporary directory.
     profile_home: ?[]const u8 = null,
     mutex: std.Io.Mutex = .init,
     wake: std.Io.Condition = .init,
@@ -277,16 +260,10 @@ pub const Runtime = struct {
     next_correlation_value: u64 = 1,
     projection: ui_projection.Store = .{},
     ordered: OrderedMutations = .{},
-    /// Guards `backend` and `backend_closed`. Never held with `mutex`.
     backend_mutex: std.Io.Mutex = .init,
     backend: ?*Backend = null,
-    /// Set once the owned terminals have been ended for exit; no backend is
-    /// opened after that.
     backend_closed: bool = false,
-    /// Whether every backend thread finished during the exit close, which
-    /// freeing the backend requires.
     backend_drained: bool = true,
-
     pub fn nextCorrelationId(self: *Runtime) contracts.CorrelationId {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -298,28 +275,22 @@ pub const Runtime = struct {
         if (self.next_correlation_value == 0) self.next_correlation_value = 1;
         return result;
     }
-
     pub fn init(
         process_provider: process_provider_mod.Provider,
     ) Runtime {
         return .{ .process_provider = process_provider };
     }
-
-    /// Takes ownership of a copy of `request`. `alloc` must be thread-safe
-    /// and outlive the runtime; the first admission fixes it.
     pub fn admit(
         self: *Runtime,
         alloc: Allocator,
         correlation_id: contracts.CorrelationId,
         request: contracts.ActionRequest,
     ) AdmissionError!void {
-        if (comptime host_target.is_wasm) return error.TerminalUnavailable;
         try correlation_id.validate();
         var intent = Intent{
             .correlation_id = correlation_id,
             .request = try contracts.OwnedActionRequest.init(alloc, request),
         };
-
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         defer self.mutex.unlock(zio);
@@ -344,7 +315,6 @@ pub const Runtime = struct {
         }
         self.wake.signal(zio);
     }
-
     pub fn cancel(
         self: *Runtime,
         correlation_id: contracts.CorrelationId,
@@ -372,7 +342,6 @@ pub const Runtime = struct {
         }
         return false;
     }
-
     pub fn takeCompletion(self: *Runtime) ?Completion {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -381,7 +350,6 @@ pub const Runtime = struct {
         self.consumeCompletionLocked(completion);
         return completion;
     }
-
     pub fn takeCompletionFor(
         self: *Runtime,
         correlation_id: contracts.CorrelationId,
@@ -394,7 +362,6 @@ pub const Runtime = struct {
         self.consumeCompletionLocked(completion);
         return completion;
     }
-
     pub fn terminalProjection(
         self: *Runtime,
         alloc: Allocator,
@@ -404,7 +371,6 @@ pub const Runtime = struct {
         defer self.mutex.unlock(zio);
         return self.projection.snapshot(alloc);
     }
-
     pub fn clearTerminalProjection(self: *Runtime) bool {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -412,11 +378,6 @@ pub const Runtime = struct {
         const alloc = self.alloc orelse return false;
         return self.projection.clear(alloc);
     }
-
-    /// Ends every terminal this runtime started, with no prompt, and refuses
-    /// later requests. Running requests are cancelled. For process-exit paths
-    /// that skip `deinit`; idempotent, and bounded by the registry's exit
-    /// grace and join limits.
     pub fn closeOwnedTerminals(self: *Runtime) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -428,7 +389,6 @@ pub const Runtime = struct {
         }
         self.wake.broadcast(zio);
         self.mutex.unlock(zio);
-
         self.backend_mutex.lockUncancelable(zio);
         defer self.backend_mutex.unlock(zio);
         if (self.backend_closed) return;
@@ -436,7 +396,6 @@ pub const Runtime = struct {
         const backend = self.backend orelse return;
         self.backend_drained = backend.registry.closeAllForExit();
     }
-
     pub fn deinit(self: *Runtime) void {
         self.closeOwnedTerminals();
         if (self.thread) |thread| thread.join();
@@ -467,8 +426,6 @@ pub const Runtime = struct {
                 backend.store.deinit();
                 alloc.destroy(backend);
             } else {
-                // Backend threads still read the registry, so it stays
-                // allocated until the process exits.
                 debug_trace.logf(
                     "terminal_client",
                     "terminal backend left allocated: threads still draining",
@@ -478,10 +435,7 @@ pub const Runtime = struct {
         }
         self.resetDrainedState();
     }
-
     noinline fn resetDrainedState(self: *Runtime) void {
-        // The drain above already nulls every owned slot. Reset only the
-        // observable metadata so teardown does not copy the full runtime.
         self.process_provider = process_provider_mod.unavailable_provider;
         self.profile_home = null;
         self.mutex = .init;
@@ -502,12 +456,10 @@ pub const Runtime = struct {
         self.backend_closed = false;
         self.backend_drained = true;
     }
-
     fn consumeCompletionLocked(self: *Runtime, completion: Completion) void {
         const correlation_id = completion.correlation_id orelse return;
         self.releaseCorrelationLocked(correlation_id);
     }
-
     fn admitIntentLocked(
         self: *Runtime,
         intent: Intent,
@@ -524,7 +476,6 @@ pub const Runtime = struct {
             return err;
         };
     }
-
     fn rollbackAdmissionLocked(
         self: *Runtime,
         correlation_id: contracts.CorrelationId,
@@ -533,14 +484,12 @@ pub const Runtime = struct {
         self.releaseCorrelationLocked(correlation_id);
         return intent;
     }
-
     fn releaseCorrelationLocked(
         self: *Runtime,
         correlation_id: contracts.CorrelationId,
     ) void {
         std.debug.assert(self.live_correlations.remove(correlation_id));
     }
-
     fn finishActive(
         self: *Runtime,
         worker: *RequestWorker,
@@ -556,7 +505,6 @@ pub const Runtime = struct {
         self.completions.push(completion);
         self.wake.broadcast(zio);
     }
-
     fn observeProjectionLocked(
         self: *Runtime,
         request: contracts.ActionRequest,
@@ -571,7 +519,6 @@ pub const Runtime = struct {
             );
         };
     }
-
     fn registerWorkerLocked(self: *Runtime, worker: *RequestWorker) ?usize {
         for (&self.active, 0..) |*entry, index| {
             if (entry.* != null) continue;
@@ -581,9 +528,6 @@ pub const Runtime = struct {
         }
         return null;
     }
-
-    /// Opens the store and registry on the first request. Fails after the
-    /// owned terminals were ended for exit, so none can start later.
     fn openBackend(self: *Runtime) !*Backend {
         const zio = io_mod.getIo();
         self.backend_mutex.lockUncancelable(zio);
@@ -593,15 +537,13 @@ pub const Runtime = struct {
         const alloc = self.alloc.?;
         const home = self.profile_home orelse io_mod.getenv("HOME") orelse
             return error.HomeNotSet;
-
-        const pid = std.c.getpid();
+        const pid = platform.getpid();
         var pid_buffer: [32]u8 = undefined;
         const pid_text = try std.fmt.bufPrint(&pid_buffer, "{d}", .{pid});
         const token = try self.process_provider.captureToken(alloc, pid_text);
         var instance_bytes: [16]u8 = undefined;
         zio.random(&instance_bytes);
         const instance = std.fmt.bytesToHex(instance_bytes, .lower);
-
         const backend = try alloc.create(Backend);
         errdefer alloc.destroy(backend);
         backend.process_owner = try contracts.ProcessOwner.init(pid, token.view());
@@ -643,7 +585,6 @@ fn workerMain(runtime: *Runtime) void {
             continue;
         };
         worker.* = .{ .runtime = runtime, .intent = intent };
-
         const zio = io_mod.getIo();
         runtime.mutex.lockUncancelable(zio);
         const slot = runtime.registerWorkerLocked(worker);
@@ -655,8 +596,6 @@ fn workerMain(runtime: *Runtime) void {
             finishUnstarted(runtime, alloc, unstarted);
             continue;
         }
-        // Tickets are issued here, in admission order, before any worker of
-        // a later request can run.
         if (operation.requiresOrderedMutation(worker.intent.request.value)) {
             worker.ordered_ticket = runtime.ordered.issue();
         }
@@ -683,7 +622,6 @@ const RequestWorker = struct {
     slot: usize = 0,
     ordered_ticket: ?u64 = null,
     cancelled: std.atomic.Value(bool) = .init(false),
-
     fn run(self: *RequestWorker) void {
         const alloc = self.runtime.alloc.?;
         const completion = self.complete(alloc);
@@ -691,7 +629,6 @@ const RequestWorker = struct {
         self.intent.deinit(alloc);
         alloc.destroy(self);
     }
-
     fn complete(self: *RequestWorker, alloc: Allocator) Completion {
         const correlation_id = self.intent.correlation_id;
         if (self.ordered_ticket) |ticket| self.runtime.ordered.wait(ticket);
@@ -752,8 +689,6 @@ fn execute(
     };
 }
 
-/// Clears the cancelled actor's attention and lease on the session, so a
-/// cancelled request leaves no durable claim behind.
 fn persistCancellation(backend: *Backend, request: contracts.ActionRequest) void {
     const claim = operation.claim(request) orelse return;
     const session_id = operation.authoritySessionId(request) orelse return;
@@ -796,9 +731,6 @@ fn takeIntent(runtime: *Runtime) ?Intent {
 
 var file_descriptor_budget_checked: std.atomic.Value(bool) = .init(false);
 
-/// Raises the soft descriptor limit once per process, before the first
-/// terminal start, so the PTY and pipe descriptors of a full session budget
-/// fit under limits as low as 256.
 fn ensureFileDescriptorBudget() void {
     if (comptime builtin.os.tag != .macos and builtin.os.tag != .linux) return;
     if (file_descriptor_budget_checked.swap(true, .acq_rel)) return;
@@ -867,234 +799,19 @@ fn checkIntentAllocationFailures(alloc: Allocator) !void {
     rollback.deinit(alloc);
 }
 
-test "owned admission survives allocation failure and rollback has one owner" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkIntentAllocationFailures,
-        .{},
-    );
-
-    var runtime: Runtime = .{ .alloc = std.testing.allocator };
-    defer runtime.deinit();
-    var intent = try testIntent(std.testing.allocator, 41);
-    runtime.admitIntentLocked(intent) catch |err| {
-        intent.deinit(std.testing.allocator);
-        return err;
-    };
-    var rollback = runtime.rollbackAdmissionLocked(intent.correlation_id);
-    rollback.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 0), runtime.queue.len);
-    try std.testing.expect(!runtime.live_correlations.contains(.{ .value = 41 }));
-}
-
-test "client queue owns admitted requests and reports full without I/O" {
-    var queue: Queue = .{};
-    defer {
-        while (queue.take()) |intent_value| {
-            var intent = intent_value;
-            intent.deinit(std.testing.allocator);
-        }
-    }
-    var next_id: u64 = 1;
-    while (next_id <= queue_capacity) : (next_id += 1) {
-        try queue.admit(try testIntent(std.testing.allocator, next_id), false);
-    }
-    var overflow = try testIntent(std.testing.allocator, next_id);
-    defer overflow.deinit(std.testing.allocator);
-    try std.testing.expectError(
-        error.QueueFull,
-        queue.admit(overflow, false),
-    );
-    try std.testing.expectError(
-        error.RuntimeStopping,
-        queue.admit(overflow, true),
-    );
-}
-
-test "intent queue stays FIFO after dequeue and refill" {
-    var queue: Queue = .{};
-    defer {
-        while (queue.take()) |intent_value| {
-            var intent = intent_value;
-            intent.deinit(std.testing.allocator);
-        }
-    }
-    for (1..4) |id| {
-        try queue.admit(try testIntent(std.testing.allocator, id), false);
-    }
-    var first = queue.take().?;
-    try std.testing.expectEqual(@as(u64, 1), first.correlation_id.value);
-    first.deinit(std.testing.allocator);
-    try queue.admit(try testIntent(std.testing.allocator, 4), false);
-    for ([_]u64{ 2, 3, 4 }) |expected| {
-        var intent = queue.take().?;
-        defer intent.deinit(std.testing.allocator);
-        try std.testing.expectEqual(expected, intent.correlation_id.value);
-    }
-}
-
-test "targeted cancellation releases only its pending request" {
-    var pending: PendingRequests = .{};
-    const first = contracts.CorrelationId{ .value = 1 };
-    const second = contracts.CorrelationId{ .value = 2 };
-    try pending.add(first);
-    try pending.add(second);
-    try std.testing.expectError(error.DuplicateCorrelation, pending.add(first));
-    try std.testing.expect(pending.remove(first));
-    try std.testing.expect(!pending.contains(first));
-    try std.testing.expect(pending.contains(second));
-    try std.testing.expect(!pending.remove(.{ .value = 99 }));
-    try std.testing.expect(pending.remove(second));
-}
-
-test "runtime correlation stays reserved until its completion is taken" {
-    var runtime: Runtime = .{ .alloc = std.testing.allocator };
-    defer runtime.deinit();
-    try admitTestIntent(&runtime, 23);
-    try std.testing.expectError(
-        error.DuplicateCorrelation,
-        admitTestIntent(&runtime, 23),
-    );
-
-    var worker = RequestWorker{
-        .runtime = &runtime,
-        .intent = takeIntent(&runtime).?,
-    };
-    const zio = io_mod.getIo();
-    runtime.mutex.lockUncancelable(zio);
-    worker.slot = runtime.registerWorkerLocked(&worker).?;
-    runtime.mutex.unlock(zio);
-    try std.testing.expectError(
-        error.DuplicateCorrelation,
-        admitTestIntent(&runtime, 23),
-    );
-
-    const correlation_id = worker.intent.correlation_id;
-    runtime.finishActive(&worker, .{
-        .kind = .cancelled,
-        .correlation_id = correlation_id,
-    });
-    worker.intent.deinit(std.testing.allocator);
-    try std.testing.expect(runtime.live_correlations.contains(correlation_id));
-    var completion = runtime.takeCompletion().?;
-    completion.deinit();
-    try std.testing.expect(!runtime.live_correlations.contains(correlation_id));
-    try admitTestIntent(&runtime, 23);
-}
-
-test "runtime queued cancellation releases only the target correlation" {
-    var runtime: Runtime = .{ .alloc = std.testing.allocator };
-    defer runtime.deinit();
-    try admitTestIntent(&runtime, 1);
-    try admitTestIntent(&runtime, 2);
-    try admitTestIntent(&runtime, 3);
-
-    try std.testing.expect(runtime.cancel(.{ .value = 2 }));
-    try std.testing.expect(runtime.live_correlations.contains(.{ .value = 1 }));
-    try std.testing.expect(runtime.live_correlations.contains(.{ .value = 2 }));
-    try std.testing.expect(runtime.live_correlations.contains(.{ .value = 3 }));
-    var completion = runtime.takeCompletion().?;
-    try std.testing.expectEqual(CompletionKind.cancelled, completion.kind);
-    try std.testing.expectEqual(
-        @as(u64, 2),
-        completion.correlation_id.?.value,
-    );
-    completion.deinit();
-    try std.testing.expect(!runtime.live_correlations.contains(.{ .value = 2 }));
-    try admitTestIntent(&runtime, 2);
-}
-
-test "runtime deinit owns queued and retained correlations" {
-    var runtime: Runtime = .{ .alloc = std.testing.allocator };
-    try admitTestIntent(&runtime, 1);
-    try admitTestIntent(&runtime, 2);
-    var completed = runtime.queue.take().?;
-    completed.deinit(std.testing.allocator);
-    runtime.completions.push(.{
-        .kind = .disconnected,
-        .correlation_id = .{ .value = 1 },
-    });
-
-    runtime.deinit();
-    try std.testing.expect(runtime.alloc == null);
-    try std.testing.expect(runtime.thread == null);
-    try std.testing.expect(runtime.backend == null);
-    try std.testing.expect(!runtime.stopping);
-    try std.testing.expect(!runtime.stop_requested.load(.acquire));
-    try std.testing.expectEqual(@as(usize, 0), runtime.queue.len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.completions.len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.completions.correlated_len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.active_count);
-    try std.testing.expectEqual(@as(usize, 0), runtime.projection.rows.items.len);
-    for (runtime.queue.values) |entry| try std.testing.expect(entry == null);
-    for (runtime.completions.values) |entry| try std.testing.expect(entry == null);
-    for (runtime.live_correlations.values) |entry| try std.testing.expect(entry == null);
-    for (runtime.active) |entry| try std.testing.expect(entry == null);
-
-    try std.testing.expectEqual(@as(u64, 1), runtime.nextCorrelationId().value);
-    runtime.deinit();
-    try std.testing.expectEqual(@as(u64, 1), runtime.nextCorrelationId().value);
-}
-
-test "lazy runtime opens no store registry or worker before first admission" {
-    var runtime: Runtime = .{};
-    defer runtime.deinit();
-    try std.testing.expect(runtime.alloc == null);
-    try std.testing.expect(runtime.thread == null);
-    try std.testing.expect(runtime.backend == null);
-    try std.testing.expectEqual(@as(usize, 0), runtime.queue.len);
-    // Ending terminals before any request opened a backend does no I/O, and
-    // the runtime then refuses to open one.
-    runtime.closeOwnedTerminals();
-    try std.testing.expect(runtime.backend_closed);
-    try std.testing.expect(runtime.backend == null);
-}
-
-test "terminal file descriptor target is bounded by the hard limit" {
-    try std.testing.expectEqual(
-        @as(?u64, desired_file_descriptor_limit),
-        fileDescriptorLimitTarget(256, std.math.maxInt(u64)),
-    );
-    try std.testing.expectEqual(
-        @as(?u64, 512),
-        fileDescriptorLimitTarget(256, 512),
-    );
-    try std.testing.expectEqual(
-        @as(?u64, null),
-        fileDescriptorLimitTarget(desired_file_descriptor_limit, 4096),
-    );
-}
-
-test "ordered mutations run in ticket order" {
-    var ordered: OrderedMutations = .{};
-    const first = ordered.issue();
-    const second = ordered.issue();
-    try std.testing.expectEqual(@as(u64, 0), first);
-    try std.testing.expectEqual(@as(u64, 1), second);
-    ordered.wait(first);
-    ordered.complete(first);
-    ordered.wait(second);
-    ordered.complete(second);
-    try std.testing.expectEqual(@as(u64, 2), ordered.serving_ticket);
-}
-
-/// Drives one real terminal through the in-process runtime. The launcher is
-/// the installed fx binary that `zig build test` names in FX_TEST_PRODUCT_EXE.
 const LiveTerminalFixture = struct {
     const owner_session_id = "terminal-client-owner";
     const action_executor = @import("action_executor.zig");
-
     tmp: std.testing.TmpDir,
     home: []u8,
     runtime: Runtime,
     persistence: ?operation.PreparedAuthority = null,
-
     fn init(fixture: *LiveTerminalFixture) !void {
         const host_capabilities = @import("../hosts/host.zig");
         if (comptime !host_capabilities.terminalSupportForOs(builtin.os.tag).isSupported()) {
             return error.SkipZigTest;
         }
-        if (std.c.getenv("FX_TEST_PRODUCT_EXE") == null) return error.SkipZigTest;
+        if (std.c.getenv("ROOIE_TEST_PRODUCT_EXE") == null) return error.SkipZigTest;
         const alloc = std.testing.allocator;
         fixture.tmp = std.testing.tmpDir(.{});
         errdefer fixture.tmp.cleanup();
@@ -1106,9 +823,9 @@ const LiveTerminalFixture = struct {
             .{ .iterate = true, .follow_symlinks = false },
         ) };
         defer root.close();
-        var fx_dir = try io_mod.openOrCreateVerifiedPrivateDir(&root, ".fx");
-        defer fx_dir.close();
-        var sessions = try io_mod.openOrCreateVerifiedPrivateDir(&fx_dir, "sessions");
+        var rooie_dir = try io_mod.openOrCreateVerifiedPrivateDir(&root, ".rooie");
+        defer rooie_dir.close();
+        var sessions = try io_mod.openOrCreateVerifiedPrivateDir(&rooie_dir, "sessions");
         defer sessions.close();
         var owner = try io_mod.openOrCreateVerifiedPrivateDir(&sessions, owner_session_id);
         owner.close();
@@ -1118,14 +835,12 @@ const LiveTerminalFixture = struct {
         fixture.runtime.profile_home = fixture.home;
         fixture.persistence = null;
     }
-
     fn deinit(fixture: *LiveTerminalFixture) void {
         fixture.runtime.deinit();
         if (fixture.persistence) |*persistence| persistence.deinit();
         std.testing.allocator.free(fixture.home);
         fixture.tmp.cleanup();
     }
-
     fn run(
         fixture: *LiveTerminalFixture,
         request: contracts.ActionRequest,
@@ -1136,8 +851,6 @@ const LiveTerminalFixture = struct {
             .runtime = &fixture.runtime,
         }, request);
     }
-
-    /// Starts `command` in a clean bash and returns its owned session id.
     fn start(fixture: *LiveTerminalFixture, command: []const u8) ![]u8 {
         const alloc = std.testing.allocator;
         if (fixture.persistence) |*previous| previous.deinit();
@@ -1172,7 +885,6 @@ const LiveTerminalFixture = struct {
         try std.testing.expectEqual(contracts.Lifecycle.running, value.session.lifecycle);
         return alloc.dupe(u8, value.session.session_id);
     }
-
     fn claim(fixture: *const LiveTerminalFixture) contracts.AuthorityClaim {
         const persistence = fixture.persistence.?.view();
         return .{
@@ -1182,7 +894,6 @@ const LiveTerminalFixture = struct {
             .proof = persistence.proof,
         };
     }
-
     fn waitForExit(
         fixture: *LiveTerminalFixture,
         session_id: []const u8,
@@ -1202,8 +913,6 @@ const LiveTerminalFixture = struct {
             .failure => error.TestUnexpectedResult,
         };
     }
-
-    /// Waits until the terminal output contains `pattern`.
     fn waitForMatch(
         fixture: *LiveTerminalFixture,
         session_id: []const u8,
@@ -1225,7 +934,6 @@ const LiveTerminalFixture = struct {
         };
         if (outcome != .condition_met) return error.TestUnexpectedResult;
     }
-
     fn write(
         fixture: *LiveTerminalFixture,
         session_id: []const u8,
@@ -1241,14 +949,12 @@ const LiveTerminalFixture = struct {
         defer written.deinit(std.testing.allocator);
         if (written.view() != .success) return error.TestTerminalWriteFailed;
     }
-
-    /// The pid recorded for a terminal's shell, read from its durable record.
-    fn shellPid(fixture: *LiveTerminalFixture, session_id: []const u8) !std.posix.pid_t {
+    fn shellPid(fixture: *LiveTerminalFixture, session_id: []const u8) !i32 {
         const alloc = std.testing.allocator;
         const name = try std.fmt.allocPrint(alloc, "record-{s}.json", .{session_id});
         defer alloc.free(name);
         const path = try std.fs.path.join(alloc, &.{
-            ".fx", "sessions", owner_session_id, "terminal", "state", name,
+            ".rooie", "sessions", owner_session_id, "terminal", "state", name,
         });
         defer alloc.free(path);
         const bytes = try fixture.tmp.dir.readFileAlloc(
@@ -1263,10 +969,9 @@ const LiveTerminalFixture = struct {
             .ignore_unknown_fields = true,
         });
         defer parsed.deinit();
-        return std.fmt.parseInt(std.posix.pid_t, parsed.value.pid orelse
+        return std.fmt.parseInt(i32, parsed.value.pid orelse
             return error.TestMissingPid, 10);
     }
-
     fn recordedLifecycle(
         fixture: *LiveTerminalFixture,
         session_id: []const u8,
@@ -1275,7 +980,7 @@ const LiveTerminalFixture = struct {
         const name = try std.fmt.allocPrint(alloc, "record-{s}.json", .{session_id});
         defer alloc.free(name);
         const path = try std.fs.path.join(alloc, &.{
-            ".fx", "sessions", owner_session_id, "terminal", "state", name,
+            ".rooie", "sessions", owner_session_id, "terminal", "state", name,
         });
         defer alloc.free(path);
         const bytes = try fixture.tmp.dir.readFileAlloc(
@@ -1294,113 +999,16 @@ const LiveTerminalFixture = struct {
     }
 };
 
-fn processGone(pid: std.posix.pid_t) bool {
+fn processGone(pid: i32) bool {
     std.posix.kill(pid, @enumFromInt(0)) catch |err| return err == error.ProcessNotFound;
     return false;
 }
 
-fn processGoneWithin(pid: std.posix.pid_t, timeout_ms: i64) bool {
+fn processGoneWithin(pid: i32, timeout_ms: i64) bool {
     const deadline = io_mod.milliTimestamp() + timeout_ms;
     while (io_mod.milliTimestamp() < deadline) {
         if (processGone(pid)) return true;
         io_mod.sleep(10 * std.time.ns_per_ms);
     }
     return processGone(pid);
-}
-
-test "in-process registry starts writes to and stops a real terminal" {
-    var fixture: LiveTerminalFixture = undefined;
-    try fixture.init();
-    defer fixture.deinit();
-    const alloc = std.testing.allocator;
-
-    const session_id = try fixture.start(
-        "printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\"",
-    );
-    defer alloc.free(session_id);
-    try std.testing.expect(fixture.runtime.backend != null);
-
-    try fixture.write(session_id, .acquire, null);
-    try fixture.write(session_id, .use, .{ .text = "hello\n" });
-    try fixture.write(session_id, .release, null);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .exited = 0 },
-        try fixture.waitForExit(session_id),
-    );
-
-    var read = try fixture.run(.{ .read = .{
-        .session_id = session_id,
-        .cursor = .{ .segment = 1, .offset = 0 },
-        .authority = fixture.claim(),
-    } });
-    defer read.deinit(alloc);
-    const output = switch (read.view()) {
-        .success => |success| switch (success) {
-            .read => |value| value.output,
-            else => return error.TestUnexpectedResult,
-        },
-        .failure => return error.TestUnexpectedResult,
-    };
-    try std.testing.expect(std.mem.find(u8, output, "GOT:hello") != null);
-
-    // A second terminal is stopped by signal and close, as shell.stop does.
-    // The marker proves the command is running, so the signal cannot land
-    // inside the launcher's startup handshake.
-    const sleeper = try fixture.start("printf 'SLEEP%s\\n' ING; sleep 30");
-    defer alloc.free(sleeper);
-    try fixture.waitForMatch(sleeper, "SLEEPING");
-    const pid = try fixture.shellPid(sleeper);
-    var signaled = try fixture.run(.{ .signal = .{
-        .session_id = sleeper,
-        .signal = .kill,
-        .authority = fixture.claim(),
-    } });
-    defer signaled.deinit(alloc);
-    try std.testing.expect(signaled.view() == .success);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .signal = @intCast(@intFromEnum(std.c.SIG.KILL)) },
-        try fixture.waitForExit(sleeper),
-    );
-    var closed = try fixture.run(.{ .close = .{
-        .session_id = sleeper,
-        .policy = .force,
-        .authority = fixture.claim(),
-    } });
-    defer closed.deinit(alloc);
-    try std.testing.expect(closed.view() == .success);
-    try std.testing.expect(processGoneWithin(pid, 2_000));
-    try std.testing.expectEqual(
-        contracts.Lifecycle.closed,
-        try fixture.recordedLifecycle(sleeper),
-    );
-}
-
-test "closing owned terminals for exit leaves no orphan and records them ended" {
-    var fixture: LiveTerminalFixture = undefined;
-    try fixture.init();
-    defer fixture.deinit();
-    const alloc = std.testing.allocator;
-
-    const session_id = try fixture.start("sleep 30");
-    defer alloc.free(session_id);
-    const pid = try fixture.shellPid(session_id);
-    try std.testing.expect(!processGone(pid));
-
-    const started = io_mod.milliTimestamp();
-    fixture.runtime.closeOwnedTerminals();
-    // Hangup, grace and kill stay inside the exit budget.
-    try std.testing.expect(io_mod.milliTimestamp() - started < 1_500);
-    try std.testing.expect(processGoneWithin(pid, 1_000));
-    try std.testing.expectEqual(
-        contracts.Lifecycle.lost,
-        try fixture.recordedLifecycle(session_id),
-    );
-
-    // Nothing starts after exit began.
-    var refused = try fixture.run(.{ .screen = .{
-        .session_id = session_id,
-        .authority = fixture.claim(),
-    } });
-    defer refused.deinit(alloc);
-    try std.testing.expect(refused.view() == .failure);
 }

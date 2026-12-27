@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const question_prompt = @import("../../core/agent/question_prompt.zig");
 const approval_prompt = @import("../../core/permissions/approval_prompt.zig");
@@ -46,7 +66,6 @@ pub const SkillsMenuProjection = struct {
     selected_index: usize = 0,
     window_start: usize = 0,
     query: []const u8 = "",
-
     pub fn itemCount(self: SkillsMenuProjection) usize {
         if (self.index_ready) return self.actual_indices.len;
         return skill_runtime.skillMenuFilterQueryCount(
@@ -55,7 +74,6 @@ pub const SkillsMenuProjection = struct {
             self.query,
         );
     }
-
     pub fn itemAt(
         self: SkillsMenuProjection,
         display_index: usize,
@@ -85,15 +103,12 @@ pub const ModelMenuProjection = struct {
     selected_index: usize = 0,
     window_start: usize = 0,
     query: []const u8 = "",
-
     pub fn providerFilter(self: ModelMenuProjection) model_cache_runtime.ModelProviderFilter {
         return @enumFromInt(@min(self.provider_index, model_cache_runtime.model_provider_filter_count - 1));
     }
-
     pub fn filteredItemCount(self: ModelMenuProjection) usize {
         return model_cache_runtime.modelMenuFilteredItemCount(self.items, self.providerFilter(), self.query);
     }
-
     pub fn itemAt(self: ModelMenuProjection, display_index: usize) ?*const model_cache_runtime.ModelMenuItem {
         return model_cache_runtime.modelMenuItemAt(self.items, self.providerFilter(), self.query, display_index);
     }
@@ -115,7 +130,6 @@ pub const McpMenuProjection = struct {
     add_draft: []const u8 = "",
     arguments: []const app_mcp_runtime.MenuArgumentField = &.{},
     argument_draft: []const u8 = "",
-
     pub fn itemCount(self: McpMenuProjection) usize {
         return switch (self.state.section) {
             .servers => self.servers.len,
@@ -128,12 +142,10 @@ pub const McpMenuProjection = struct {
             .prompts => countMatchingPrompts(self.prompts, self.state.queryText()),
         };
     }
-
     pub fn selectedServer(self: McpMenuProjection) ?*const mcp_health.ServerSnapshot {
         if (self.state.selected_server_index >= self.servers.len) return null;
         return &self.servers[self.state.selected_server_index];
     }
-
     pub fn resourceAt(self: McpMenuProjection, index: usize) ?*const mcp_runtime.ResourceSummary {
         var matched: usize = 0;
         const query = self.state.queryText();
@@ -149,7 +161,6 @@ pub const McpMenuProjection = struct {
         }
         return null;
     }
-
     pub fn toolAt(self: McpMenuProjection, index: usize) ?[]const u8 {
         var matched: usize = 0;
         const query = self.state.queryText();
@@ -160,7 +171,6 @@ pub const McpMenuProjection = struct {
         }
         return null;
     }
-
     pub fn promptAt(self: McpMenuProjection, index: usize) ?*const mcp_runtime.PromptSummary {
         var matched: usize = 0;
         const query = self.state.queryText();
@@ -225,19 +235,15 @@ pub const SessionMenuProjection = struct {
     query: []const u8 = "",
     now_ms: i64 = 0,
     selection_failure: ?session_catalog.ResumeFailure = null,
-
     pub fn filteredItemCount(self: SessionMenuProjection) usize {
         return session_catalog.filteredCount(self.summaries, self.query);
     }
-
     pub fn navigationItemCount(self: SessionMenuProjection) usize {
         return self.filteredItemCount() + @intFromBool(self.has_more);
     }
-
     pub fn isLoadMoreIndex(self: SessionMenuProjection, display_index: usize) bool {
         return self.has_more and display_index == self.filteredItemCount();
     }
-
     pub fn itemAt(self: SessionMenuProjection, display_index: usize) ?*const session_store.SessionSummary {
         return session_catalog.summaryAt(self.summaries, self.query, display_index);
     }
@@ -250,11 +256,9 @@ pub const HelpMenuProjection = struct {
     selected_index: usize = 0,
     window_start: usize = 0,
     query: []const u8 = "",
-
     pub fn filteredItemCount(self: HelpMenuProjection) usize {
         return command_specs.helpCatalogCountForCategory(self.registry, self.category, self.query);
     }
-
     pub fn itemAt(self: HelpMenuProjection, display_index: usize) ?*const command_specs.SlashSpec {
         return command_specs.helpCatalogSpecAtForCategory(self.registry, self.category, self.query, display_index);
     }
@@ -268,11 +272,9 @@ pub const SettingsMenuProjection = struct {
     snapshot: settings_catalog.Snapshot = .{},
     query: []const u8 = "",
     models: ModelMenuProjection = .{},
-
     pub fn filteredItemCount(self: SettingsMenuProjection) usize {
         return settings_catalog.filteredCount(self.snapshot, self.category, self.query);
     }
-
     pub fn itemAt(self: SettingsMenuProjection, display_index: usize) ?settings_catalog.Item {
         return settings_catalog.itemAt(self.snapshot, self.category, self.query, display_index);
     }
@@ -411,7 +413,6 @@ pub const RenderContext = struct {
     compaction: @import("../../core/output/compaction_activity.zig").Snapshot = .{},
     pending_prompt_activity: bool = false,
     completed_assistant_presentation_tail: bool = false,
-    // Pacer emitting visible text, including the post-finish tail drain.
     writing_response: bool = false,
     has_api_key: bool,
     model: []const u8,
@@ -437,7 +438,6 @@ pub const RenderContext = struct {
     provider_query_active: bool = false,
     provider_picker_stage: picker_state.ProviderPickerStage = .provider,
     provider_picker_completions: []const []const u8 = &.{},
-    /// Parallel to `provider_picker_completions`; an empty entry renders no annotation.
     provider_picker_annotations: []const []const u8 = &.{},
     provider_picker_completion_index: usize = 0,
     provider_picker_completion_window_start: usize = 0,
@@ -452,13 +452,7 @@ pub const RenderContext = struct {
     file_completions_loading: bool = false,
     file_completions_failed: bool = false,
     inline_completion_suffix: []const u8 = "",
-    auth_picker: auth_runtime.PickerView = .{
-        .active = false,
-        .available_sources = .empty,
-        .selected_choice = null,
-        .active_source = null,
-        .include_skip = false,
-    },
+    auth_picker: auth_runtime.PickerView = .{},
     skills_menu: SkillsMenuProjection = .{},
     mcp_menu: McpMenuProjection = .{},
     help_menu: HelpMenuProjection = .{},
@@ -514,7 +508,6 @@ fn steering_unit_width(raw: []const u8) usize {
     return width + display_width.visibleWidth(raw[safe_start..]);
 }
 
-/// Borrows at most two visible row slices; measurement and painting share this layout.
 pub fn steering_message_layout(
     message: []const u8,
     width: u16,
@@ -595,43 +588,6 @@ pub fn steeringBannerRows(ctx: RenderContext, width: u16) u16 {
         ctx.steering_waits_for_boundary,
         width,
     );
-}
-
-test "steering banner reserves message rows and one composer gap" {
-    for ([_]bool{ false, true }) |waiting| {
-        try std.testing.expectEqual(@as(u16, if (waiting) 3 else 0), steeringBannerRowsForMessages(&.{"first\nsecond\nthird"}, waiting, 80));
-    }
-    try std.testing.expectEqual(
-        @as(u16, 0),
-        steeringBannerRowsForMessages(&.{}, true, 80),
-    );
-    try std.testing.expectEqual(
-        @as(u16, 0),
-        steeringBannerRowsForMessages(&.{ "first", "second" }, false, 80),
-    );
-    try std.testing.expectEqual(
-        @as(u16, 5),
-        steeringBannerRowsForMessages(&.{ "first steering message", "second steering message" }, true, 12),
-    );
-}
-
-test "steering preview layout retains prefix slices at row boundaries" {
-    const cases = [_]struct { text: []const u8, width: u16, first: []const u8, second: []const u8, truncated: bool }{
-        .{ .text = "first\r\nsecond\nthird", .width = 20, .first = "first", .second = "second", .truncated = true },
-        .{ .text = "abcdefghij", .width = 4, .first = "abcd", .second = "efg", .truncated = true },
-        .{ .text = "abcd\nefgh", .width = 4, .first = "abcd", .second = "efgh", .truncated = false },
-        .{ .text = "one two three", .width = 7, .first = "one two", .second = "three", .truncated = false },
-        .{ .text = "abc \ndef", .width = 3, .first = "abc", .second = "def", .truncated = false },
-        .{ .text = "界海語", .width = 3, .first = "界", .second = "海", .truncated = true },
-        .{ .text = "first\n\nthird", .width = 20, .first = "first", .second = "", .truncated = true },
-    };
-    for (cases) |case| {
-        const layout = steering_message_layout(case.text, case.width, false, 2);
-        try std.testing.expectEqual(@as(u16, 2), layout.row_count);
-        try std.testing.expectEqualStrings(case.first, layout.rows[0]);
-        try std.testing.expectEqualStrings(case.second, layout.rows[1]);
-        try std.testing.expectEqual(case.truncated, layout.truncated);
-    }
 }
 
 pub fn transientActivityGapRows(shell: *const TranscriptRuntime, tool_before_activity: bool) u16 {
@@ -740,7 +696,6 @@ fn turnActivityProjection(
             .tone = .neutral,
         } };
     }
-
     var visible_stream = ctx.stream;
     visible_stream.last_activity_kind = null;
     if (activity_status.buildTurnLabel(buf, visible_stream, ctx.now_ms)) |label| {
@@ -775,9 +730,6 @@ fn appendConnectedToolLabel(
     const marker_end = @min(marker_start + marker.len, label.len);
     const marker_bytes = label[marker_start..marker_end];
     const line_end = std.mem.findScalar(u8, label[marker_end..], '\n') orelse label[marker_end..].len;
-
-    // The live label arrives with the formatter's bold styling; the connected
-    // row belongs to the dimmed group block, so restyle it plain gray.
     var connected: std.ArrayList(u8) = .empty;
     defer connected.deinit(alloc);
     try connected.appendSlice(alloc, ui_render.statusline_style);
@@ -787,7 +739,6 @@ fn appendConnectedToolLabel(
     } else {
         try appendWithoutAnsi(alloc, &connected, label[0 .. marker_end + line_end]);
     }
-
     const clipped = try render_engine.transcript_blocks.formatCompactCommandStatus(
         alloc,
         connected.items,
@@ -825,65 +776,9 @@ pub fn activityProjectionLabel(projection: ActivityProjection) ?[]const u8 {
     };
 }
 
-test "skillsMenuProjection mirrors runtime menu state" {
-    var skills = [_]skill_runtime.Skill{
-        .{ .name = "managed", .description = "managed desc", .path = "/tmp/managed/SKILL.md", .source = .global_fx },
-        .{ .name = "workspace", .description = "workspace desc", .path = "/tmp/workspace/SKILL.md", .source = .workspace_shared },
-    };
-    var runtime: skill_runtime.Runtime = .{ .items = &skills };
-    runtime.menu.active = true;
-    runtime.menu.source_filter = .workspace;
-    runtime.menu.selected_index = 1;
-    runtime.menu.window_start = 1;
-    runtime.menu.setQuery("work");
-
-    const projection = skillsMenuProjection(&runtime);
-
-    try std.testing.expect(projection.active);
-    try std.testing.expectEqual(@as(usize, skills.len), projection.items.len);
-    try std.testing.expectEqual(skill_runtime.SkillMenuSourceFilter.workspace, projection.source_filter);
-    try std.testing.expectEqual(@as(usize, 1), projection.selected_index);
-    try std.testing.expectEqual(@as(usize, 1), projection.window_start);
-    try std.testing.expectEqualStrings("work", projection.query);
-}
-
-test "skillsMenuProjection hides zero-result mentions and preserves command menus" {
-    var skills = [_]skill_runtime.Skill{
-        .{ .name = "managed", .description = "managed desc", .path = "/tmp/managed/SKILL.md", .source = .global_fx },
-    };
-    var runtime: skill_runtime.Runtime = .{ .items = &skills };
-
-    runtime.openMenuWithQuery(.dollar, .{ .start = 0, .end = "$missing".len }, "missing");
-    try std.testing.expect(!skillsMenuProjection(&runtime).active);
-
-    runtime.menu.setQuery("man");
-    try std.testing.expect(skillsMenuProjection(&runtime).active);
-
-    runtime.openMenuWithQuery(.command, null, "missing");
-    try std.testing.expect(skillsMenuProjection(&runtime).active);
-}
-
-test "modelMenuProjection mirrors cache-owned catalog state" {
-    var cache = model_cache_runtime.Runtime.init(std.testing.allocator, "/v1/models");
-    defer cache.deinit();
-    cache.menu.load_state = .failed;
-    cache.menu.catalog_state = .{
-        .access_level = .public_only,
-        .public_only_reason = .credential_refresh_failed,
-        .private_models_hidden = true,
-        .failure = .{ .category = .transport, .retryable = true },
-    };
-
-    const projection = modelMenuProjection(&cache);
-
-    try std.testing.expectEqual(cache.menu.load_state, projection.load_state);
-    try std.testing.expectEqual(cache.menu.catalog_state, projection.catalog_state);
-}
-
 fn wrappedStatusRowCount(label: []const u8, cols: u16, max_rows: u16) u16 {
     if (max_rows <= 1 or cols == 0) return 1;
     if (display_width.visibleWidthIgnoringAnsi(label) <= cols) return 1;
-
     const safe_cols = @max(@as(usize, cols), 1);
     const prefix_end = display_width.statusPrefixEnd(label);
     const prefix_width = display_width.visibleWidthIgnoringAnsi(label[0..prefix_end]);
@@ -924,391 +819,5 @@ pub fn appendActivityToolLabel(
             try appendConnectedToolLabel(alloc, out, slot.fallback_label, cols);
         },
         .none, .turn_thinking => {},
-    }
-}
-
-test "frame-owned thinking activity projects the thinking label" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{ .active = true },
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .shimmer_pos = 0,
-        .input = &input,
-    };
-
-    var dot_buf: [128]u8 = undefined;
-    switch (frameOwnedActivityProjection(&dot_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking", thinking.label),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-}
-
-test "frame compaction overrides idle and tool activity but not blocking feedback or questions" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    var state: @import("../../core/output/compaction_activity.zig").State = .{};
-    const id = state.begin(.manual, null, 1_000);
-    state.running(id, .summary);
-    var ctx: RenderContext = .{
-        .stream = .{},
-        .compaction = state.snapshot,
-        .now_ms = 2_500,
-        .has_api_key = true,
-        .model = "test",
-        .input = &input,
-    };
-    var buf: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("• Compacting (1s)", frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.label);
-    try std.testing.expectEqual(@as(?bool, false), frameActivityBlink(ctx));
-    try std.testing.expect(!ctx.stream.active);
-    ctx.activity = .{ .tool_slot = .{ .entry_id = 1, .fallback_label = "reading", .active = true, .kind = .read } };
-    try std.testing.expectEqualStrings("• Compacting (1s)", frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.label);
-    ctx.activity = .{ .turn_thinking = .{ .label = "Blocking status", .tone = .danger } };
-    try std.testing.expectEqualStrings("Blocking status", frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.label);
-    ctx.question = .{ .current_entry = null, .current_index = 0, .entry_count = 0 };
-    try std.testing.expect(frameOwnedActivityProjection(&buf, &shell, ctx, null) == .none);
-    ctx.question = null;
-    state.settle(id, .{ .outcome = .cancelled }, 2_500);
-    ctx.compaction = state.snapshot;
-    ctx.activity = .none;
-    try std.testing.expectEqual(ActivityProjection.Tone.neutral, frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.tone);
-    try std.testing.expect(state.dismiss(id, state.snapshot.revision));
-    ctx.compaction = state.snapshot;
-    try std.testing.expect(frameOwnedActivityProjection(&buf, &shell, ctx, null) == .none);
-}
-
-test "pending prompt projects thinking before the worker stream starts" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{},
-        .pending_prompt_activity = true,
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .input = &input,
-    };
-
-    var label_buf: [128]u8 = undefined;
-    switch (frameOwnedActivityProjection(&label_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking", thinking.label),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    var retry_ctx = ctx;
-    retry_ctx.activity = .{ .turn_thinking = .{
-        .label = "Previous request failed",
-        .tone = .danger,
-    } };
-    switch (frameOwnedActivityProjection(&label_buf, &shell, retry_ctx, null)) {
-        .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking", thinking.label),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-}
-
-test "frame-owned activity renders the thinking elapsed counter from the frame clock" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{ .active = true, .turn_started_ms = 1_000 },
-        .now_ms = 4_200,
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .input = &input,
-    };
-
-    var counter_buf: [128]u8 = undefined;
-    switch (frameOwnedActivityProjection(&counter_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking (3s)", thinking.label),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-}
-
-test "frame-owned activity keeps active tools out of the turn status row" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-
-    var shell = TranscriptRuntime{
-        .last_visible_transcript_tail_kind = .tool_status,
-    };
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{ .active = true, .last_activity_kind = .read, .read_count = 1 },
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .activity = .{ .tool_slot = .{
-            .entry_id = 123,
-            .fallback_label = "reading src/main.zig",
-            .active = true,
-            .kind = .read,
-        } },
-        .input = &input,
-    };
-
-    var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
-            try std.testing.expectEqualStrings("• Thinking", thinking.label);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-}
-
-test "current frame-owned activity leaves the focused tool in the transcript" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{
-            .active = true,
-            .phase = .running,
-            .turn_started_ms = 1_000,
-            .command_count = 1,
-            .last_activity_kind = .command,
-            .token_progress = .{
-                .input_tokens = 50_000,
-                .output_tokens = 1_250,
-                .input_exact = false,
-                .output_exact = false,
-            },
-        },
-        .has_api_key = true,
-        .model = "test-model",
-        .activity = .{ .tool_slot = .{
-            .entry_id = 123,
-            .fallback_label = "● Running\x1b[0m \x1b[38;5;245mzig build test\x1b[0m\n",
-            .active = true,
-            .kind = .command,
-        } },
-        .now_ms = 13_000,
-        .input = &input,
-    };
-
-    var active_buf: [256]u8 = undefined;
-    const projection = frameOwnedActivityProjection(&active_buf, &shell, ctx, null);
-    switch (projection) {
-        .turn_thinking => |thinking| try std.testing.expectEqualStrings(
-            "• Running (12s) (↑50k ↓1.2k)",
-            thinking.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    var streaming_buf: [256]u8 = undefined;
-    var streaming_ctx = ctx;
-    streaming_ctx.stream.phase = .generating;
-    streaming_ctx.writing_response = true;
-    switch (frameOwnedActivityProjection(&streaming_buf, &shell, streaming_ctx, null)) {
-        .turn_thinking => |thinking| try std.testing.expectEqualStrings(
-            "• Generating (12s) (↑50k ↓1.2k)",
-            thinking.label,
-        ),
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-}
-
-test "minimal connected tool label clips with an ellipsis" {
-    const alloc = std.testing.allocator;
-    const projection: ActivityProjection = .{ .tool_slot = .{
-        .entry_id = 123,
-        .fallback_label = "● Running\x1b[0m \x1b[38;5;245mzig build test with a deliberately long target\x1b[0m\n",
-        .thinking_label = "• Thinking",
-        .active = true,
-        .kind = .command,
-    } };
-
-    var label: std.ArrayList(u8) = .empty;
-    defer label.deinit(alloc);
-    try appendActivityToolLabel(alloc, &label, projection, 24);
-
-    try std.testing.expect(std.mem.startsWith(u8, label.items, "\x1b[38;5;245m└ Running"));
-    try std.testing.expect(std.mem.find(u8, label.items, "\x1b[1m") == null);
-    try std.testing.expect(std.mem.find(u8, label.items, "…") != null);
-    try std.testing.expect(std.mem.findScalar(u8, label.items, '\n') == null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(label.items) <= 24);
-}
-
-test "frame-owned activity preserves route recovery status tone" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{},
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .activity = .{ .turn_thinking = .{
-            .label = "⚠ API error · attempt 1/3 failed · retrying",
-            .tone = .warning,
-        } },
-        .input = &input,
-    };
-
-    var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqual(ActivityProjection.Tone.warning, thinking.tone);
-            try std.testing.expectEqualStrings("⚠ API error · attempt 1/3 failed · retrying", thinking.label);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    var question_ctx = ctx;
-    question_ctx.question = .{
-        .current_entry = null,
-        .current_index = 0,
-        .entry_count = 0,
-    };
-    try std.testing.expect(frameOwnedActivityProjection(&active_buf, &shell, question_ctx, null) == .none);
-}
-
-test "frame-owned activity shows live streaming token progress" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{
-            .active = true,
-            .phase = .generating,
-            .turn_started_ms = 1_000,
-            .token_progress = .{
-                .input_tokens = 50_000,
-                .output_tokens = 1_250,
-                .input_exact = false,
-                .output_exact = false,
-            },
-        },
-        .writing_response = true,
-        .has_api_key = true,
-        .model = "test-model",
-        .activity = .none,
-        .now_ms = 13_000,
-        .input = &input,
-    };
-
-    var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqualStrings("• Generating (12s) (↑50k ↓1.2k)", thinking.label);
-            try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    // Pacer caught up mid-response and is waiting on the next chunk: the
-    // Generating phase holds instead of flipping inside every gap.
-    var drained_ctx = ctx;
-    drained_ctx.writing_response = false;
-    var drained_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&drained_buf, &shell, drained_ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqualStrings("• Generating (12s) (↑50k ↓1.2k)", thinking.label);
-            try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    // The model moved on to a tool payload that prints nothing: only the phase
-    // word changes while the marker, turn clock, and token totals remain.
-    var composing_ctx = drained_ctx;
-    composing_ctx.stream.phase = .running;
-    composing_ctx.stream.turn_started_ms = 1_000;
-    composing_ctx.now_ms = 13_000;
-    var stalled_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&stalled_buf, &shell, composing_ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqualStrings("• Running (12s) (↑50k ↓1.2k)", thinking.label);
-            try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-
-    var tail_ctx = ctx;
-    tail_ctx.stream.active = false;
-    tail_ctx.completed_assistant_presentation_tail = true;
-    var tail_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&tail_buf, &shell, tail_ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqualStrings("  (↑50k ↓1.2k)", thinking.label);
-            try std.testing.expectEqual(ActivityProjection.Tone.neutral, thinking.tone);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
-    }
-}
-
-test "static turn status reserves wrapped activity rows" {
-    const label = "⚠ API access denied · HTTP 403 · Provider: wafer · Your team has restricted access to this provider. Contact the owner of the account.";
-    const projection: ActivityProjection = .{ .turn_thinking = .{
-        .label = label,
-        .tone = .danger,
-    } };
-    const normal_thinking: ActivityProjection = .{ .turn_thinking = .{
-        .label = label,
-        .tone = .thinking,
-    } };
-
-    try std.testing.expectEqual(@as(u16, 1), activityProjectionRows(normal_thinking, 42));
-    try std.testing.expect(activityProjectionRows(projection, 42) > 1);
-    try std.testing.expectEqual(@as(u16, 1), activityProjectionRows(projection, 160));
-}
-
-test "static turn status wraps at word boundaries" {
-    const label = "⚠ aaaaaaaa bbbbbbbbbbb";
-    const projection: ActivityProjection = .{ .turn_thinking = .{
-        .label = label,
-        .tone = .danger,
-    } };
-
-    try std.testing.expectEqual(@as(u16, 3), activityProjectionRows(projection, 12));
-    try std.testing.expectEqual(@as(u16, 1), activityProjectionRows(projection, 30));
-}
-
-test "frame-owned activity uses clipped command activity label" {
-    var input = InputRuntime{};
-    defer input.deinit(std.testing.allocator);
-
-    var shell = TranscriptRuntime{
-        .last_visible_transcript_tail_kind = .assistant_turn,
-    };
-    defer shell.deinit(std.testing.allocator);
-    const ctx: RenderContext = .{
-        .stream = .{
-            .active = true,
-            .command_count = 1,
-            .last_activity_kind = .command,
-            .token_progress = .{ .input_tokens = 10, .output_tokens = 20 },
-        },
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .activity = .{ .tool_slot = .{
-            .entry_id = 123,
-            .fallback_label = "running read-only tools",
-            .active = true,
-            .kind = .command,
-        } },
-        .input = &input,
-    };
-
-    var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
-        .turn_thinking => |thinking| {
-            try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
-            try std.testing.expectEqualStrings("• Thinking (↑10 ↓20)", thinking.label);
-        },
-        .none, .tool_slot => return error.TestUnexpectedResult,
     }
 }

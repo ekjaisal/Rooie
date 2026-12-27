@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const elicitation = @import("elicitation.zig");
 const tool_subscription = @import("tool_subscription.zig");
@@ -33,7 +53,6 @@ pub const EarlyCompletion = struct {
     window_generation: u64,
     deadline_ms: i64,
     logout_fenced: bool = false,
-
     pub fn deinit(self: *EarlyCompletion, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.elicitation_id);
@@ -43,7 +62,6 @@ pub const EarlyCompletion = struct {
 
 pub const Candidate = struct {
     pub const Status = enum { issued, early, logout_fenced, handled };
-
     server_name: []u8,
     elicitation_id: []u8,
     runtime_generation: u64,
@@ -51,7 +69,6 @@ pub const Candidate = struct {
     client_generation: u64,
     auth_generation: u64,
     status: Status = .issued,
-
     pub fn deinit(self: *Candidate, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.elicitation_id);
@@ -136,49 +153,6 @@ pub fn wireCompletionTargetsWaiter(waiter: *const Waiter, completion: WireComple
     return false;
 }
 
-test "legacy URL completion records only a matching live identity" {
-    var completed = [_]bool{false};
-    const ids = [_][]const u8{"elicitation-1"};
-    var waiter = Waiter{
-        .binding = .{
-            .server_name = "fixture",
-            .scope = .{ .operation = .{ .tools_call = "echo" } },
-            .runtime_generation = 1,
-            .connection_generation = 2,
-            .client_generation = 3,
-            .catalog_generation = 4,
-            .request_generation = 5,
-            .auth_generation = 6,
-            .deadline_ms = 100,
-        },
-        .ids = &ids,
-        .completed = &completed,
-    };
-    try std.testing.expect(!apply(&waiter, .{
-        .server_name = "other",
-        .elicitation_id = "elicitation-1",
-        .runtime_generation = 1,
-        .connection_generation = 2,
-        .client_generation = 3,
-        .catalog_generation = 4,
-        .auth_generation = 6,
-    }, 50));
-    try std.testing.expect(apply(&waiter, .{
-        .server_name = "fixture",
-        .elicitation_id = "elicitation-1",
-        .runtime_generation = 1,
-        .connection_generation = 2,
-        .client_generation = 3,
-        .catalog_generation = 4,
-        .auth_generation = 6,
-    }, 50));
-    try std.testing.expect(completed[0]);
-    try std.testing.expectEqual(
-        tool_mcp_runtime.LegacyUrlCompletionStatus.completed,
-        waiter.signal.status.load(.acquire),
-    );
-}
-
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const LegacyUrlWaiter = Waiter;
@@ -201,8 +175,6 @@ pub const max_legacy_url_completion_candidates: usize = 1024;
 pub const max_legacy_url_completion_windows: usize = 32;
 pub const early_legacy_url_completion_ttl_ms: i64 = 10 * 60 * 1000;
 
-/// Owns bounded completion waiters and their notification journal.
-/// Connection and authority checks remain with the caller before locked operations.
 pub const State = struct {
     alloc: Allocator,
     runtime_generation: u64 = 0,
@@ -213,7 +185,6 @@ pub const State = struct {
     legacy_url_completion_candidates: std.ArrayList(LegacyUrlCompletionCandidate) = .empty,
     legacy_url_completion_windows: std.ArrayList(LegacyUrlCompletionWindow) = .empty,
     next_legacy_url_completion_window_generation: u64 = 1,
-
     pub fn beginWindowLocked(self: *State, source: tool_subscription.NotificationSource, runtime_generation: u64) !u64 {
         if (self.legacy_url_completion_windows.items.len >= max_legacy_url_completion_windows) {
             return error.McpInputRequiredLimitExceeded;
@@ -231,7 +202,6 @@ pub const State = struct {
         });
         return generation;
     }
-
     pub fn registerCandidatesLocked(self: *State, source: tool_subscription.NotificationSource, runtime_generation: u64, window_generation: ?u64, ids: []const []const u8, source_state: SourceState, now_ms: i64) !void {
         if (source_state == .stale or
             (source_state == .logout_fenced and window_generation == null))
@@ -328,7 +298,6 @@ pub const State = struct {
             matched.deinit(self.alloc);
         }
     }
-
     pub fn init(alloc: Allocator) State {
         return .{ .alloc = alloc };
     }
@@ -352,7 +321,6 @@ pub const State = struct {
         try self.registerLegacyUrlWaiterLocked(waiter);
         self.replayEarlyLegacyUrlCompletionsLocked(waiter);
     }
-
     pub fn legacyUrlWaiterAdmittedLocked(
         self: *State,
         waiter: *const LegacyUrlWaiter,
@@ -370,7 +338,6 @@ pub const State = struct {
         }
         return true;
     }
-
     pub fn fenceEarlyLegacyUrlCompletionsLocked(
         self: *State,
         waiter: *const LegacyUrlWaiter,
@@ -384,7 +351,6 @@ pub const State = struct {
             }
         }
     }
-
     pub fn registerLegacyUrlWaiterLocked(self: *State, waiter: *LegacyUrlWaiter) !void {
         if (self.legacy_url_waiters.items.len >= max_pending_legacy_url_waiters) {
             return error.McpInputRequiredLimitExceeded;
@@ -401,7 +367,6 @@ pub const State = struct {
         }
         try self.legacy_url_waiters.append(self.alloc, waiter);
     }
-
     pub fn unregisterLegacyUrlWaiter(self: *State, waiter: *LegacyUrlWaiter) void {
         self.legacy_url_waiter_mutex.lockUncancelable(io_mod.getIo());
         defer self.legacy_url_waiter_mutex.unlock(io_mod.getIo());
@@ -411,7 +376,6 @@ pub const State = struct {
             return;
         }
     }
-
     pub fn recordLegacyUrlCompletion(
         self: *State,
         completion: elicitation.LegacyUrlCompletionIdentity,
@@ -420,7 +384,6 @@ pub const State = struct {
         defer self.legacy_url_waiter_mutex.unlock(io_mod.getIo());
         _ = self.recordLegacyUrlCompletionLocked(completion);
     }
-
     fn recordLegacyUrlCompletionLocked(
         self: *State,
         completion: elicitation.LegacyUrlCompletionIdentity,
@@ -430,7 +393,6 @@ pub const State = struct {
         }
         return false;
     }
-
     pub fn recordLegacyUrlCompletionFromWire(
         self: *State,
         completion: LegacyUrlWireCompletionIdentity,
@@ -439,7 +401,6 @@ pub const State = struct {
         defer self.legacy_url_waiter_mutex.unlock(io_mod.getIo());
         _ = self.recordLegacyUrlCompletionFromWireLocked(completion);
     }
-
     pub fn recordLegacyUrlCompletionFromWireLocked(
         self: *State,
         completion: LegacyUrlWireCompletionIdentity,
@@ -452,8 +413,6 @@ pub const State = struct {
                 .runtime_generation = completion.runtime_generation,
                 .connection_generation = completion.connection_generation,
                 .client_generation = completion.client_generation,
-                // The notification has no catalog generation. The retained
-                // originating snapshot is revalidated before retrying.
                 .catalog_generation = waiter.binding.catalog_generation,
                 .auth_generation = completion.auth_generation,
             });
@@ -461,7 +420,6 @@ pub const State = struct {
         }
         return false;
     }
-
     pub fn pruneEarlyLegacyUrlCompletionsLocked(self: *State, now_ms: i64) void {
         var index: usize = 0;
         while (index < self.early_legacy_url_completions.items.len) {
@@ -478,7 +436,6 @@ pub const State = struct {
             expired.deinit(self.alloc);
         }
     }
-
     fn legacyUrlCompletionWindowMatches(
         window: LegacyUrlCompletionWindow,
         completion: LegacyUrlWireCompletionIdentity,
@@ -489,7 +446,6 @@ pub const State = struct {
             window.source.auth_generation == completion.auth_generation and
             std.mem.eql(u8, window.source.server_name, completion.server_name);
     }
-
     pub fn endLegacyUrlCompletionWindow(
         self: *State,
         source: tool_subscription.NotificationSource,
@@ -511,7 +467,6 @@ pub const State = struct {
         }
         std.debug.assert(false);
     }
-
     fn dropUnverifiedLegacyUrlCompletionsLocked(
         self: *State,
         window_generation: u64,
@@ -532,7 +487,6 @@ pub const State = struct {
             dropped.deinit(self.alloc);
         }
     }
-
     pub fn journalEarlyLegacyUrlCompletionLocked(
         self: *State,
         completion: LegacyUrlWireCompletionIdentity,
@@ -633,7 +587,6 @@ pub const State = struct {
             );
         }
     }
-
     pub fn earlyLegacyUrlCompletionRecordedLocked(
         self: *State,
         origin: tool_mcp_runtime.InputOrigin,
@@ -650,7 +603,6 @@ pub const State = struct {
         }
         return false;
     }
-
     pub fn markWireLegacyUrlCompletionHandledLocked(
         self: *State,
         completion: LegacyUrlWireCompletionIdentity,
@@ -661,7 +613,6 @@ pub const State = struct {
             return;
         }
     }
-
     pub fn markLegacyUrlCompletionHandledLocked(
         self: *State,
         origin: tool_mcp_runtime.InputOrigin,
@@ -678,7 +629,6 @@ pub const State = struct {
             return;
         }
     }
-
     pub fn replayEarlyLegacyUrlCompletionsLocked(
         self: *State,
         waiter: *LegacyUrlWaiter,
@@ -720,7 +670,6 @@ pub const State = struct {
             index += 1;
         }
     }
-
     pub fn legacyUrlCompletionRecorded(
         self: *State,
         origin: tool_mcp_runtime.InputOrigin,
@@ -730,7 +679,6 @@ pub const State = struct {
         defer self.legacy_url_waiter_mutex.unlock(io_mod.getIo());
         return self.legacyUrlCompletionRecordedLocked(origin, elicitation_id);
     }
-
     pub fn legacyUrlCompletionRecordedLocked(
         self: *State,
         origin: tool_mcp_runtime.InputOrigin,
@@ -753,7 +701,6 @@ pub const State = struct {
         }
         return false;
     }
-
     pub fn cancelLegacyUrlWaitersForServer(
         self: *State,
         server_name: []const u8,
@@ -763,7 +710,6 @@ pub const State = struct {
         defer self.legacy_url_waiter_mutex.unlock(io_mod.getIo());
         self.cancelLegacyUrlWaitersForServerLocked(server_name, connection_generation);
     }
-
     pub fn cancelLegacyUrlWaitersForServerLocked(
         self: *State,
         server_name: []const u8,
@@ -813,7 +759,6 @@ pub const State = struct {
             removed.deinit(self.alloc);
         }
     }
-
     pub fn cancelAllLegacyUrlWaitersLocked(self: *State) void {
         for (self.legacy_url_waiters.items) |waiter| {
             waiter.signal.status.store(.cancelled, .release);

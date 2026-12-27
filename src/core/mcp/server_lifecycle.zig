@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
 const ServerAccessPrecommit = @import("operation_authority.zig").SendGuard;
 const std = @import("std");
@@ -29,7 +49,6 @@ pub const Operations = struct {
     catalog_mutex: *std.Io.RwLock,
     tool_aliases: *tool_names.Registry,
     tool_registry: tool_dispatch.Registry,
-
     pub fn ensureFeatureServerRunning(
         self: Operations,
         server: *McpServer,
@@ -39,7 +58,6 @@ pub const Operations = struct {
         access: tool_mcp_runtime.Access,
     ) !bool {
         if (server.config.transport != .stdio) return false;
-
         try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
         const dispatcher = server.dispatcher orelse {
             server.connection_lock.unlockShared(io_mod.getIo());
@@ -49,7 +67,6 @@ pub const Operations = struct {
         const running = dispatcher.isRunning();
         server.connection_lock.unlockShared(io_mod.getIo());
         if (running) return false;
-
         var guard = ServerAccessPrecommit{
             .authority = .{ .alloc = self.alloc, .runtime_generation = runtime_generation, .access = access, .target = .{ .feature_server = server.config.name } },
             .cancel_flag = server.cancellation(),
@@ -64,7 +81,6 @@ pub const Operations = struct {
         );
         return true;
     }
-
     pub fn recoverServer(
         self: Operations,
         server: *McpServer,
@@ -75,19 +91,14 @@ pub const Operations = struct {
     ) !void {
         try lockMutexUntil(&server.recovery_lock, deadline, cancel_flag);
         defer server.recovery_lock.unlock(io_mod.getIo());
-
         if (precommit) |guard| {
             try guard.acquire();
             defer guard.release();
         }
-
         if (failed_generation <= server.last_recovery_generation) return;
-
         try lockRwUntil(&server.connection_lock, deadline, cancel_flag);
         defer server.connection_lock.unlock(io_mod.getIo());
-
         try lockRwUntil(self.catalog_mutex, deadline, cancel_flag);
-
         if (server.dispatcher) |dispatcher| {
             if (dispatcher.connectionGeneration() != failed_generation and
                 dispatcher.isRunning())
@@ -112,20 +123,16 @@ pub const Operations = struct {
             retired.deinit(self.alloc);
             return error.McpRestartLimitReached;
         }
-
         const used_tool_names = self.tool_aliases;
-
         server.restart_attempts += 1;
         const next_request_id = server.next_request_id;
         self.catalog_mutex.unlock(io_mod.getIo());
-
         try checkOperationControl(io_mod.getIo(), deadline, cancel_flag);
         debug_trace.logf(
             "mcp",
             "restarting stdio server server={s} generation={d} attempt={d}",
             .{ server.config.name, failed_generation, server.restart_attempts },
         );
-
         var connected = McpServer{
             .config = server.config,
             .session_generation = server.session_generation,
@@ -161,7 +168,6 @@ pub const Operations = struct {
             self.catalog_mutex.unlock(io_mod.getIo());
             return err;
         };
-
         try checkOperationControl(io_mod.getIo(), deadline, cancel_flag);
         try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
         var commit_locked = true;
@@ -176,7 +182,6 @@ pub const Operations = struct {
         commit_locked = false;
         retired.deinit(self.alloc);
     }
-
     pub fn reconnectRemote(
         self: Operations,
         server: *McpServer,
@@ -186,21 +191,17 @@ pub const Operations = struct {
     ) !void {
         try lockMutexUntil(&server.recovery_lock, deadline, cancel_flag);
         defer server.recovery_lock.unlock(io_mod.getIo());
-        // Keep a resource watch from replacing the listener while it is being stopped.
         try lockMutexUntil(&server.subscription_lifecycle_lock, deadline, cancel_flag);
         defer server.subscription_lifecycle_lock.unlock(io_mod.getIo());
-
         try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
         const has_legacy_transport = server.legacy_http != null or server.legacy_sse != null;
         server.connection_lock.unlockShared(io_mod.getIo());
         if (!has_legacy_transport and mode != .negotiate) return;
-
         _ = try server_auth.refreshSharedCredentials(self.alloc, server, .{
             .deadline = deadline,
             .cancel_flag = cancel_flag,
             .lifecycle_cancel_flag = server.cancellation(),
         });
-
         if (mode == .negotiate) {
             try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
             defer server.connection_lock.unlockShared(io_mod.getIo());
@@ -220,7 +221,6 @@ pub const Operations = struct {
             .sse
         else
             return;
-
         const connection_credentials = credentials: {
             try lockMutexUntil(&server.auth_lock, deadline, cancel_flag);
             defer server.auth_lock.unlock(io_mod.getIo());
@@ -235,15 +235,12 @@ pub const Operations = struct {
             else
                 null;
         };
-
         const used_tool_names = self.tool_aliases;
         try lockRwUntil(self.catalog_mutex, deadline, cancel_flag);
         var catalog_locked = true;
         errdefer if (catalog_locked) self.catalog_mutex.unlock(io_mod.getIo());
-
         self.catalog_mutex.unlock(io_mod.getIo());
         catalog_locked = false;
-
         var next_request_id = server.http_next_request_id.load(.seq_cst);
         var connected = McpServer{
             .config = server.config,
@@ -302,7 +299,6 @@ pub const Operations = struct {
                 },
             ),
         }
-
         try checkOperationControl(io_mod.getIo(), deadline, cancel_flag);
         try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
         var commit_locked = true;
@@ -328,7 +324,6 @@ pub const Operations = struct {
             },
         );
     }
-
     pub fn recoverLegacyHttpSession(
         self: Operations,
         server: *McpServer,
@@ -339,19 +334,15 @@ pub const Operations = struct {
     ) !void {
         try lockMutexUntil(&server.recovery_lock, deadline, cancel_flag);
         defer server.recovery_lock.unlock(io_mod.getIo());
-
         try lockRwUntil(&server.connection_lock, deadline, cancel_flag);
         defer server.connection_lock.unlock(io_mod.getIo());
         if (server.legacy_http != expired_client) return;
-
         const used_tool_names = self.tool_aliases;
         try lockRwUntil(self.catalog_mutex, deadline, cancel_flag);
         var catalog_locked = true;
         errdefer if (catalog_locked) self.catalog_mutex.unlock(io_mod.getIo());
-
         self.catalog_mutex.unlock(io_mod.getIo());
         catalog_locked = false;
-
         var next_request_id = server.http_next_request_id.load(.seq_cst);
         const recovery_credentials = credentials: {
             try lockMutexUntil(&server.auth_lock, deadline, cancel_flag);
@@ -397,7 +388,6 @@ pub const Operations = struct {
             &next_request_id,
             version,
         );
-
         try checkOperationControl(io_mod.getIo(), deadline, cancel_flag);
         try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
         var commit_locked = true;

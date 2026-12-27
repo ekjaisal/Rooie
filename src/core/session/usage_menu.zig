@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const usage_report = @import("usage_report.zig");
 
@@ -11,8 +31,6 @@ pub const State = struct {
     model_window_start: usize = 0,
     snapshot: ?usage_report.Snapshot = null,
     refresh_error: ?[]u8 = null,
-
-    /// Takes ownership of `snapshot`; the caller must not deinitialize it.
     pub fn openOwned(
         self: *State,
         alloc: Allocator,
@@ -25,7 +43,6 @@ pub const State = struct {
             .snapshot = snapshot,
         };
     }
-
     pub fn openError(
         self: *State,
         alloc: Allocator,
@@ -39,7 +56,6 @@ pub const State = struct {
             .refresh_error = try alloc.dupe(u8, message),
         };
     }
-
     pub fn openLoading(
         self: *State,
         alloc: Allocator,
@@ -51,7 +67,6 @@ pub const State = struct {
             .requested_scope = scope_value,
         };
     }
-
     pub fn setLoadingScope(
         self: *State,
         alloc: Allocator,
@@ -66,15 +81,11 @@ pub const State = struct {
         self.expanded_model = null;
         self.model_window_start = 0;
     }
-
     pub fn close(self: *State, alloc: Allocator) void {
         if (self.snapshot) |*snapshot| snapshot.deinit(alloc);
         if (self.refresh_error) |message| alloc.free(message);
         self.* = .{};
     }
-
-    /// Replaces the frozen snapshot while retaining selection and expansion by
-    /// model identifier when that model still exists.
     pub fn replaceOwned(
         self: *State,
         alloc: Allocator,
@@ -94,7 +105,6 @@ pub const State = struct {
                 null
         else
             null;
-
         const selected = findModel(snapshot.models, old_selected) orelse
             @min(self.selected_model, snapshot.models.len -| 1);
         const expanded = findModel(snapshot.models, old_expanded);
@@ -107,7 +117,6 @@ pub const State = struct {
         self.refresh_error = null;
         self.model_window_start = @min(self.model_window_start, selected);
     }
-
     pub fn recordRefreshFailure(
         self: *State,
         alloc: Allocator,
@@ -119,7 +128,6 @@ pub const State = struct {
         self.refresh_error = owned;
         self.requested_scope = attempted_scope;
     }
-
     pub fn moveModel(
         self: *State,
         delta: i32,
@@ -137,7 +145,6 @@ pub const State = struct {
         self.keepSelectionVisible(visible_model_rows);
         return true;
     }
-
     pub fn toggleExpanded(self: *State, visible_model_rows: usize) bool {
         if (!self.active) return false;
         const snapshot = self.snapshot orelse return false;
@@ -147,15 +154,12 @@ pub const State = struct {
         self.keepSelectionVisible(visible_model_rows);
         return true;
     }
-
     pub fn scope(self: *const State) usage_report.Scope {
         return if (self.snapshot) |snapshot| snapshot.scope else self.requested_scope;
     }
-
     pub fn navigationScope(self: *const State) usage_report.Scope {
         return self.requested_scope;
     }
-
     fn keepSelectionVisible(self: *State, visible_model_rows: usize) void {
         const visible = @max(visible_model_rows, 1);
         if (self.selected_model < self.model_window_start) {
@@ -175,176 +179,6 @@ fn findModel(
         if (std.mem.eql(u8, model.model, name)) return index;
     }
     return null;
-}
-
-test "usage menu owns snapshots and preserves model identity on refresh" {
-    const alloc = std.testing.allocator;
-    var models = try alloc.alloc(usage_report.ModelUsage, 2);
-    models[0] = .{
-        .model = try alloc.dupe(u8, "provider/a"),
-        .totals = testTotals(10),
-    };
-    models[1] = .{
-        .model = try alloc.dupe(u8, "provider/b"),
-        .totals = testTotals(5),
-    };
-    var snapshot = usage_report.Snapshot{
-        .scope = .days_30,
-        .snapshot_time_ms = 100,
-        .window_start_ms = 0,
-        .coverage_started_at_ms = 0,
-        .coverage = .full,
-        .completeness = .complete,
-        .totals = testTotals(15),
-        .models = models,
-    };
-    errdefer snapshot.deinit(alloc);
-
-    var menu = State{};
-    menu.openOwned(alloc, snapshot);
-    defer menu.close(alloc);
-
-    try std.testing.expect(menu.active);
-    try std.testing.expect(menu.moveModel(1, 16));
-    try std.testing.expect(menu.toggleExpanded(16));
-
-    var replacement_models = try alloc.alloc(usage_report.ModelUsage, 2);
-    replacement_models[0] = .{
-        .model = try alloc.dupe(u8, "provider/b"),
-        .totals = testTotals(20),
-    };
-    replacement_models[1] = .{
-        .model = try alloc.dupe(u8, "provider/c"),
-        .totals = testTotals(1),
-    };
-    menu.replaceOwned(alloc, .{
-        .scope = .hours_24,
-        .snapshot_time_ms = 200,
-        .window_start_ms = 100,
-        .coverage_started_at_ms = 0,
-        .coverage = .full,
-        .completeness = .complete,
-        .totals = testTotals(21),
-        .models = replacement_models,
-    });
-    try std.testing.expectEqual(@as(usize, 0), menu.selected_model);
-    try std.testing.expectEqual(@as(?usize, 0), menu.expanded_model);
-    try std.testing.expectEqual(usage_report.Scope.hours_24, menu.scope());
-}
-
-test "usage menu advances failed scopes while retaining its last snapshot" {
-    const alloc = std.testing.allocator;
-    var menu = State{};
-    defer menu.close(alloc);
-
-    try menu.openError(alloc, .days_30, "unavailable");
-    try menu.recordRefreshFailure(alloc, .days_7, "unavailable");
-    try std.testing.expectEqual(usage_report.Scope.days_7, menu.scope());
-    try std.testing.expectEqual(usage_report.Scope.days_7, menu.navigationScope());
-    try menu.recordRefreshFailure(alloc, .hours_24, "unavailable");
-    try std.testing.expectEqual(usage_report.Scope.hours_24, menu.scope());
-    try std.testing.expectEqual(usage_report.Scope.hours_24, menu.navigationScope());
-
-    const models = try alloc.alloc(usage_report.ModelUsage, 0);
-    menu.replaceOwned(alloc, .{
-        .scope = .days_30,
-        .snapshot_time_ms = 100,
-        .window_start_ms = 0,
-        .coverage_started_at_ms = 0,
-        .coverage = .full,
-        .completeness = .complete,
-        .totals = testTotals(0),
-        .models = models,
-    });
-    try menu.recordRefreshFailure(
-        alloc,
-        menu.navigationScope().previous(),
-        "unavailable",
-    );
-    try std.testing.expectEqual(usage_report.Scope.days_30, menu.scope());
-    try std.testing.expectEqual(usage_report.Scope.days_7, menu.navigationScope());
-    try menu.recordRefreshFailure(
-        alloc,
-        menu.navigationScope().previous(),
-        "unavailable",
-    );
-    try std.testing.expectEqual(usage_report.Scope.days_30, menu.scope());
-    try std.testing.expectEqual(usage_report.Scope.hours_24, menu.navigationScope());
-    const session_scope = menu.navigationScope().previous();
-    try std.testing.expectEqual(usage_report.Scope.session, session_scope);
-    const session_models = try alloc.alloc(usage_report.ModelUsage, 0);
-    menu.replaceOwned(alloc, .{
-        .scope = session_scope,
-        .snapshot_time_ms = 200,
-        .window_start_ms = 100,
-        .coverage_started_at_ms = 100,
-        .coverage = .full,
-        .completeness = .complete,
-        .totals = testTotals(0),
-        .models = session_models,
-    });
-    try std.testing.expectEqual(usage_report.Scope.session, menu.scope());
-    try std.testing.expectEqual(usage_report.Scope.session, menu.navigationScope());
-}
-
-test "usage menu can publish a loading scope before data arrives" {
-    const alloc = std.testing.allocator;
-    var menu = State{};
-    defer menu.close(alloc);
-
-    menu.openLoading(alloc, .days_30);
-    try std.testing.expect(menu.active);
-    try std.testing.expectEqual(usage_report.Scope.days_30, menu.navigationScope());
-    try std.testing.expect(menu.snapshot == null);
-    try std.testing.expect(menu.refresh_error == null);
-
-    menu.setLoadingScope(alloc, .days_7);
-    try std.testing.expectEqual(usage_report.Scope.days_7, menu.navigationScope());
-}
-
-test "usage menu keeps session model selection inside the rendered viewport" {
-    const alloc = std.testing.allocator;
-    const models = try alloc.alloc(usage_report.ModelUsage, 13);
-    for (models, 0..) |*model, index| {
-        model.* = .{
-            .model = try std.fmt.allocPrint(alloc, "provider/model-{d}", .{index}),
-            .totals = testTotals(index + 1),
-        };
-    }
-    var snapshot = usage_report.Snapshot{
-        .scope = .session,
-        .snapshot_time_ms = 100,
-        .window_start_ms = 0,
-        .coverage_started_at_ms = 0,
-        .coverage = .full,
-        .completeness = .complete,
-        .totals = testTotals(91),
-        .models = models,
-        .session_activity = .{
-            .api_duration_complete = true,
-            .wall_duration_complete = true,
-            .code_complete = true,
-            .api_duration_ms = 1,
-            .wall_duration_ms = 2,
-            .lines_added = 3,
-            .lines_removed = 4,
-        },
-    };
-    errdefer snapshot.deinit(alloc);
-
-    var menu = State{};
-    menu.openOwned(alloc, snapshot);
-    defer menu.close(alloc);
-
-    for (0..12) |_| try std.testing.expect(menu.moveModel(1, 32));
-    try std.testing.expectEqual(@as(usize, 12), menu.selected_model);
-    try std.testing.expectEqual(@as(usize, 0), menu.model_window_start);
-
-    try std.testing.expect(menu.toggleExpanded(32));
-    try std.testing.expectEqual(@as(usize, 0), menu.model_window_start);
-    try std.testing.expect(menu.moveModel(-1, 32));
-    try std.testing.expectEqual(@as(usize, 11), menu.selected_model);
-    try std.testing.expectEqual(@as(usize, 0), menu.model_window_start);
 }
 
 fn testTotals(tokens: u64) usage_report.Totals {

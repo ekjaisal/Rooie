@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -11,14 +31,12 @@ pub const TablePayload = struct {
     rows: []TableRow,
     alignments: []TableColumnAlign,
     column_count: usize,
-
     pub fn deinit(self: *TablePayload, alloc: Allocator) void {
         deinitTableRows(alloc, self.rows);
         alloc.free(self.rows);
         alloc.free(self.alignments);
         self.* = undefined;
     }
-
     pub fn clone(self: TablePayload, alloc: Allocator) !TablePayload {
         const rows = try alloc.alloc(TableRow, self.rows.len);
         var copied_rows: usize = 0;
@@ -26,7 +44,6 @@ pub const TablePayload = struct {
             deinitTableRows(alloc, rows[0..copied_rows]);
             alloc.free(rows);
         }
-
         for (self.rows, 0..) |row, row_index| {
             const cells = try alloc.alloc([]u8, row.cells.len);
             var copied_cells: usize = 0;
@@ -41,7 +58,6 @@ pub const TablePayload = struct {
             rows[row_index] = .{ .cells = cells };
             copied_rows += 1;
         }
-
         const alignments = try alloc.dupe(TableColumnAlign, self.alignments);
         errdefer alloc.free(alignments);
         return .{
@@ -55,13 +71,11 @@ pub const TablePayload = struct {
 pub const CodeBlockPayload = struct {
     language: []u8,
     code: []u8,
-
     pub fn deinit(self: *CodeBlockPayload, alloc: Allocator) void {
         alloc.free(self.language);
         alloc.free(self.code);
         self.* = undefined;
     }
-
     pub fn clone(self: CodeBlockPayload, alloc: Allocator) !CodeBlockPayload {
         const language = try alloc.dupe(u8, self.language);
         errdefer alloc.free(language);
@@ -74,13 +88,11 @@ pub const CodeBlockPayload = struct {
 
 pub const TableCompletion = struct {
     ctx: *anyopaque,
-    /// Takes ownership of `table` only when it returns successfully.
     deliver: *const fn (ctx: *anyopaque, table: TablePayload, out: *std.ArrayList(u8)) anyerror!void,
 };
 
 pub const CodeBlockCompletion = struct {
     ctx: *anyopaque,
-    /// Takes ownership of `block` only when it returns successfully.
     deliver: *const fn (ctx: *anyopaque, block: CodeBlockPayload, out: *std.ArrayList(u8)) anyerror!void,
 };
 

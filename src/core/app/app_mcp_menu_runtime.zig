@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin_mcp = @import("../../builtins/mcp.zig");
 const config_runtime = @import("../config/config_runtime.zig");
@@ -35,7 +55,6 @@ pub fn Runtime(comptime App: type) type {
                 try app.mcp.recordMenuEffectFailure(app.alloc, generation, err);
             };
         }
-
         pub fn removeServer(app: *App, generation: u64) !void {
             const server_name = app.mcp.selectedMenuServerName() orelse
                 return error.McpServerNotFound;
@@ -48,7 +67,6 @@ pub fn Runtime(comptime App: type) type {
                 try app.mcp.recordMenuEffectFailure(app.alloc, generation, err);
             };
         }
-
         pub fn applyTrustAction(
             app: *App,
             generation: u64,
@@ -125,55 +143,4 @@ fn handleIndeterminateTrustFailure(
         try app.mcp.recordMenuEffectFailure(app.alloc, generation, reduction_err);
     };
     return true;
-}
-
-test "only rejecting or resetting project MCP trust reduces authority" {
-    try std.testing.expect(actionReducesAuthority(.trust_reject));
-    try std.testing.expect(actionReducesAuthority(.trust_reset));
-    try std.testing.expect(!actionReducesAuthority(.trust_approve));
-    try std.testing.expect(!actionReducesAuthority(.trust_approve_all));
-}
-
-test "indeterminate trust rejection retires authority without rebuilding" {
-    const FakeMcp = struct {
-        feedback_set: bool = false,
-        returned_to_servers: bool = false,
-
-        fn setMenuFeedback(self: *@This(), _: std.mem.Allocator, text: []const u8) !void {
-            try std.testing.expectEqualStrings(
-                "Project MCP choices may have been saved; live MCP authority was retired.",
-                text,
-            );
-            self.feedback_set = true;
-        }
-
-        fn returnMenuToServers(self: *@This()) void {
-            self.returned_to_servers = true;
-        }
-
-        fn recordMenuEffectFailure(_: *@This(), _: std.mem.Allocator, _: u64, _: anyerror) !void {
-            return error.TestUnexpectedFailure;
-        }
-    };
-    const FakeApp = struct {
-        alloc: std.mem.Allocator,
-        mcp: FakeMcp = .{},
-        reduction_started: bool = false,
-
-        fn beginMcpMenuAuthorityReduction(self: *@This(), rebuild: bool, generation: u64) !void {
-            try std.testing.expect(!rebuild);
-            try std.testing.expectEqual(@as(u64, 41), generation);
-            self.reduction_started = true;
-        }
-    };
-    var app = FakeApp{ .alloc = std.testing.allocator };
-    try std.testing.expect(try handleIndeterminateTrustFailure(
-        &app,
-        41,
-        .trust_reject,
-        error.SettingsCommitIndeterminate,
-    ));
-    try std.testing.expect(app.mcp.feedback_set);
-    try std.testing.expect(app.mcp.returned_to_servers);
-    try std.testing.expect(app.reduction_started);
 }

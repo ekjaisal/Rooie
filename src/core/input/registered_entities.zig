@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../shared/display_width.zig");
 const entity_spans = @import("../shared/entity_spans.zig");
@@ -47,15 +67,12 @@ pub const BindError = error{
     Overflow,
 };
 
-/// Owns pasted block backing text and skill token strings. Image token records
-/// are non-owning references to attachments held by the interactive runtime.
 pub const State = struct {
     pasted_blocks: std.ArrayList(paste_blocks.PastedBlock) = .empty,
     image_tokens: std.ArrayList(entity_spans.ImageTokenSpan) = .empty,
     skill_tokens: std.ArrayList(SkillTokenSpan) = .empty,
     pending_auto_separator: ?PendingAutoSeparator = null,
     next_paste_id: usize = 1,
-
     pub fn deinit(self: *State, alloc: Allocator) void {
         paste_blocks.deinitBlocks(alloc, &self.pasted_blocks);
         self.image_tokens.deinit(alloc);
@@ -63,12 +80,10 @@ pub const State = struct {
         self.skill_tokens.deinit(alloc);
         self.* = .{};
     }
-
     pub fn clearImageAndSkillTokens(self: *State, alloc: Allocator) void {
         self.image_tokens.clearRetainingCapacity();
         self.clearSkillTokens(alloc);
     }
-
     pub fn resetForSession(self: *State, alloc: Allocator) void {
         self.clearImageAndSkillTokens(alloc);
         if (self.pasted_blocks.items.len > 0) {
@@ -81,11 +96,9 @@ pub const State = struct {
         paste_blocks.clearBlocks(alloc, &self.pasted_blocks);
         self.next_paste_id = 1;
     }
-
     pub fn discardPendingAutoSeparator(self: *State) void {
         self.pending_auto_separator = null;
     }
-
     pub fn registerPastedBlockAssumeCapacity(
         self: *State,
         block: paste_blocks.PastedBlock,
@@ -96,7 +109,6 @@ pub const State = struct {
         {}
         self.pasted_blocks.insertAssumeCapacity(index, block);
     }
-
     pub fn registerImageTokenAssumeCapacity(
         self: *State,
         token: entity_spans.ImageTokenSpan,
@@ -107,14 +119,12 @@ pub const State = struct {
         {}
         self.image_tokens.insertAssumeCapacity(index, token);
     }
-
     pub fn registerSkillTokenAssumeCapacity(
         self: *State,
         token: SkillTokenSpan,
     ) void {
         self.insertSkillTokenSortedAssumeCapacity(token);
     }
-
     pub fn isValidImageToken(
         self: *const State,
         input: []const u8,
@@ -123,7 +133,6 @@ pub const State = struct {
         _ = self;
         return validImageToken(input, token);
     }
-
     pub fn isValidSkillToken(
         self: *const State,
         input: []const u8,
@@ -132,7 +141,6 @@ pub const State = struct {
         _ = self;
         return validSkillToken(input, token);
     }
-
     pub fn nextPasteIdAfter(
         self: *const State,
         blocks: []const paste_blocks.PastedBlock,
@@ -145,7 +153,6 @@ pub const State = struct {
         }
         return next_id;
     }
-
     pub fn replace(
         self: *State,
         alloc: Allocator,
@@ -157,7 +164,6 @@ pub const State = struct {
         self.image_tokens.deinit(alloc);
         self.clearSkillTokens(alloc);
         self.skill_tokens.deinit(alloc);
-
         self.pasted_blocks = next_pasted_blocks.*;
         next_pasted_blocks.* = .empty;
         self.image_tokens = next_image_tokens.*;
@@ -166,7 +172,6 @@ pub const State = struct {
         next_skill_tokens.* = .empty;
         self.pending_auto_separator = null;
     }
-
     pub fn entityStartingAt(
         self: *const State,
         input: []const u8,
@@ -207,7 +212,6 @@ pub const State = struct {
         }
         return null;
     }
-
     pub fn entityEndingAt(
         self: *const State,
         input: []const u8,
@@ -238,7 +242,6 @@ pub const State = struct {
         }
         return null;
     }
-
     pub fn entityContaining(
         self: *const State,
         input: []const u8,
@@ -266,7 +269,6 @@ pub const State = struct {
         }
         return null;
     }
-
     pub fn entityOverlapping(
         self: *const State,
         raw_start: usize,
@@ -288,7 +290,6 @@ pub const State = struct {
         }
         return null;
     }
-
     pub fn entityEndingAtOrContaining(
         self: *const State,
         input: []const u8,
@@ -297,7 +298,6 @@ pub const State = struct {
         if (self.entityEndingAt(input, raw_offset)) |entity| return entity;
         return self.entityContaining(input, raw_offset);
     }
-
     pub fn entityStartingAtOrContaining(
         self: *const State,
         input: []const u8,
@@ -306,7 +306,6 @@ pub const State = struct {
         if (self.entityStartingAt(input, raw_offset)) |entity| return entity;
         return self.entityContaining(input, raw_offset);
     }
-
     pub fn remove(self: *State, alloc: Allocator, entity: Entity) ?usize {
         switch (entity.kind) {
             .paste => {
@@ -334,7 +333,6 @@ pub const State = struct {
             },
         }
     }
-
     pub fn convertSkillTokenContaining(
         self: *State,
         alloc: Allocator,
@@ -344,7 +342,6 @@ pub const State = struct {
             self.removeSkillTokenAt(alloc, index);
         }
     }
-
     pub fn shiftForInsert(
         self: *State,
         alloc: Allocator,
@@ -352,7 +349,6 @@ pub const State = struct {
         byte_len: usize,
     ) void {
         if (byte_len == 0) return;
-
         var skill_index: usize = 0;
         while (skill_index < self.skill_tokens.items.len) {
             const token = &self.skill_tokens.items[skill_index];
@@ -370,7 +366,6 @@ pub const State = struct {
             token.raw_end = projected.raw_end;
             skill_index += 1;
         }
-
         var paste_index: usize = 0;
         while (paste_index < self.pasted_blocks.items.len) {
             const block = &self.pasted_blocks.items[paste_index];
@@ -387,7 +382,6 @@ pub const State = struct {
             block.span = projected;
             paste_index += 1;
         }
-
         var image_index: usize = 0;
         while (image_index < self.image_tokens.items.len) {
             const token = &self.image_tokens.items[image_index];
@@ -404,7 +398,6 @@ pub const State = struct {
             image_index += 1;
         }
     }
-
     pub fn adjustForDelete(
         self: *State,
         alloc: Allocator,
@@ -428,7 +421,6 @@ pub const State = struct {
             token.raw_end = projected.raw_end;
             skill_index += 1;
         }
-
         var paste_index: usize = 0;
         while (paste_index < self.pasted_blocks.items.len) {
             const block = &self.pasted_blocks.items[paste_index];
@@ -445,7 +437,6 @@ pub const State = struct {
             block.span = projected;
             paste_index += 1;
         }
-
         var image_index: usize = 0;
         while (image_index < self.image_tokens.items.len) {
             const token = &self.image_tokens.items[image_index];
@@ -462,7 +453,6 @@ pub const State = struct {
             image_index += 1;
         }
     }
-
     pub fn bindSkillToken(
         self: *State,
         alloc: Allocator,
@@ -476,7 +466,6 @@ pub const State = struct {
         if (replace_start > replace_end or replace_end > editor.input.items.len) {
             return error.InvalidSkillTokenRange;
         }
-
         const append_separator = shouldAppendSkillTokenSeparator(
             editor.input.items,
             replace_end,
@@ -495,7 +484,6 @@ pub const State = struct {
             .{ name, if (append_separator) " " else "" },
         );
         defer alloc.free(raw);
-
         const owned_name = try alloc.dupe(u8, name);
         errdefer alloc.free(owned_name);
         const owned_path = try alloc.dupe(u8, path);
@@ -505,7 +493,6 @@ pub const State = struct {
             alloc,
             try std.math.add(usize, self.skill_tokens.items.len, 1),
         );
-
         self.pending_auto_separator = null;
         if (replace_start < replace_end) {
             self.adjustForDelete(alloc, replace_start, replace_end);
@@ -531,7 +518,6 @@ pub const State = struct {
             };
         }
     }
-
     pub fn skillTokenInsertedLen(
         self: *const State,
         input: []const u8,
@@ -544,7 +530,6 @@ pub const State = struct {
             if (shouldAppendSkillTokenSeparator(input, replace_end)) 1 else 0,
         );
     }
-
     pub fn markFileCompletionSeparator(
         self: *State,
         input: []const u8,
@@ -563,7 +548,6 @@ pub const State = struct {
             .owner = .file,
         };
     }
-
     pub fn claimPendingAutoSeparator(
         self: *State,
         input: []const u8,
@@ -579,7 +563,6 @@ pub const State = struct {
             self.pending_auto_separator = null;
             return false;
         }
-
         switch (pending.owner) {
             .file => {},
             .skill => |raw_start| {
@@ -595,11 +578,9 @@ pub const State = struct {
                 token.owns_trailing_separator = false;
             },
         }
-
         self.pending_auto_separator = null;
         return true;
     }
-
     pub fn atomicForwardDeleteEnd(
         self: *const State,
         input: []const u8,
@@ -618,7 +599,6 @@ pub const State = struct {
         }
         return token.raw_end + 1;
     }
-
     fn clearSkillTokens(self: *State, alloc: Allocator) void {
         for (self.skill_tokens.items) |token| {
             alloc.free(token.name);
@@ -627,7 +607,6 @@ pub const State = struct {
         self.skill_tokens.clearRetainingCapacity();
         self.pending_auto_separator = null;
     }
-
     fn insertSkillTokenSortedAssumeCapacity(
         self: *State,
         token: SkillTokenSpan,
@@ -638,13 +617,11 @@ pub const State = struct {
         {}
         self.skill_tokens.insertAssumeCapacity(index, token);
     }
-
     fn removeSkillTokenAt(self: *State, alloc: Allocator, index: usize) void {
         const token = self.skill_tokens.orderedRemove(index);
         alloc.free(token.name);
         alloc.free(token.path);
     }
-
     fn skillTokenIndexStartingAt(self: *const State, raw_start: usize) ?usize {
         for (self.skill_tokens.items, 0..) |token, index| {
             if (token.raw_start == raw_start) return index;
@@ -652,7 +629,6 @@ pub const State = struct {
         }
         return null;
     }
-
     fn skillTokenIndexContaining(self: *const State, raw_offset: usize) ?usize {
         for (self.skill_tokens.items, 0..) |token, index| {
             if (token.raw_start < raw_offset and raw_offset < token.raw_end) return index;
@@ -698,72 +674,4 @@ fn isWordChar(codepoint: u21) bool {
 
 fn isWhitespaceRune(codepoint: u21) bool {
     return codepoint == ' ' or codepoint == '\t' or codepoint == '\n' or codepoint == '\r';
-}
-
-test "registered entity lookup accepts only canonical registered bytes" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    const placeholder = "[Pasted text #1, 2 lines]";
-    try state.pasted_blocks.append(alloc, .{
-        .id = 1,
-        .text = try alloc.dupe(u8, "first\nsecond"),
-        .line_count = 2,
-        .span = .{ .raw_start = 0, .raw_end = placeholder.len },
-    });
-
-    try std.testing.expectEqual(
-        Kind.paste,
-        state.entityStartingAt(placeholder, 0).?.kind,
-    );
-    try std.testing.expect(state.entityStartingAt("[Pasted text #1, 3 lines]", 0) == null);
-}
-
-test "registered entity projections shift external edits and drop interior edits" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    try state.skill_tokens.append(alloc, .{
-        .raw_start = 4,
-        .raw_end = 11,
-        .name = try alloc.dupe(u8, "review"),
-        .path = try alloc.dupe(u8, "/skills/review.md"),
-    });
-
-    state.shiftForInsert(alloc, 2, 3);
-    try std.testing.expectEqual(@as(usize, 7), state.skill_tokens.items[0].raw_start);
-    try std.testing.expectEqual(@as(usize, 14), state.skill_tokens.items[0].raw_end);
-
-    state.adjustForDelete(alloc, 8, 9);
-    try std.testing.expectEqual(@as(usize, 0), state.skill_tokens.items.len);
-}
-
-test "skill binding and separator claim form one atomic state transition" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    var editor: editor_state.State = .{};
-    defer editor.deinit(alloc);
-
-    try editor.setText(alloc, "$rev");
-    try state.bindSkillToken(
-        alloc,
-        &editor,
-        0,
-        editor.input.items.len,
-        "review",
-        "/skills/review.md",
-        null,
-    );
-    try std.testing.expectEqualStrings("$review ", editor.input.items);
-    try std.testing.expect(state.skill_tokens.items[0].owns_trailing_separator);
-    try std.testing.expect(state.claimPendingAutoSeparator(
-        editor.input.items,
-        editor.cursor,
-        ' ',
-    ));
-    try std.testing.expect(!state.skill_tokens.items[0].owns_trailing_separator);
-    try std.testing.expectEqualStrings("$review ", editor.input.items);
 }

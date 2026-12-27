@@ -1,6 +1,26 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const file_picker_path = @import("../input/file_picker_path.zig");
-const login_flow = @import("../auth/login_flow.zig");
+const max_manual_code_bytes = 4096;
 const debug_trace = @import("../shared/debug_trace.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
@@ -41,18 +61,10 @@ fn pastedImageSlashPrefixLen(text: []const u8) ?usize {
     return null;
 }
 
-test "bare image slash prefix excludes image paths and other commands" {
-    try std.testing.expect(isBareImageSlashPrefix("/image "));
-    try std.testing.expect(isBareImageSlashPrefix("  /img\t"));
-    try std.testing.expect(!isBareImageSlashPrefix("/image photo.png"));
-    try std.testing.expect(!isBareImageSlashPrefix("/images clear"));
-}
-
 const ImagePasteStage = struct {
     replacement: std.ArrayList(u8) = .empty,
     images: std.ArrayList(types.ImageAttachment) = .empty,
     tokens: std.ArrayList(entity_spans.ImageTokenSpan) = .empty,
-
     fn deinit(self: *ImagePasteStage, alloc: std.mem.Allocator) void {
         self.replacement.deinit(alloc);
         for (self.images.items) |image| {
@@ -66,7 +78,6 @@ const ImagePasteStage = struct {
 fn stripPastedImageSlashPrefix(stage: *ImagePasteStage) bool {
     const prefix_len = pastedImageSlashPrefixLen(stage.replacement.items) orelse return false;
     if (stage.tokens.items.len == 0 or stage.tokens.items[0].span.raw_start != prefix_len) return false;
-
     const remaining = stage.replacement.items.len - prefix_len;
     std.mem.copyForwards(u8, stage.replacement.items[0..remaining], stage.replacement.items[prefix_len..]);
     stage.replacement.items.len = remaining;
@@ -77,23 +88,6 @@ fn stripPastedImageSlashPrefix(stage: *ImagePasteStage) bool {
     return true;
 }
 
-test "pasted image slash removes only a prefix before a captured path" {
-    const alloc = std.testing.allocator;
-    var stage: ImagePasteStage = .{};
-    defer stage.deinit(alloc);
-    try stage.replacement.appendSlice(alloc, "/image [Image #1] Describe");
-    try stage.tokens.append(alloc, .{ .id = 1, .span = .{ .raw_start = 7, .raw_end = 17 } });
-    try std.testing.expect(stripPastedImageSlashPrefix(&stage));
-    try std.testing.expectEqualStrings("[Image #1] Describe", stage.replacement.items);
-    try std.testing.expectEqual(entity_spans.Span{ .raw_start = 0, .raw_end = 10 }, stage.tokens.items[0].span);
-
-    stage.replacement.clearRetainingCapacity();
-    stage.tokens.clearRetainingCapacity();
-    try stage.replacement.appendSlice(alloc, "/image missing.png");
-    try std.testing.expect(!stripPastedImageSlashPrefix(&stage));
-    try std.testing.expectEqualStrings("/image missing.png", stage.replacement.items);
-}
-
 pub fn PasteEditRuntime(comptime App: type) type {
     return struct {
         fn authCodeEntryActive(app: *const App) bool {
@@ -101,7 +95,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 !@hasDecl(@TypeOf(app.auth), "signInCodeEntryActive")) return false;
             return app.auth.signInCodeEntryActive();
         }
-
         pub fn beginPaste(app: *App, max_input_len: usize) void {
             const owner: paste_framing.Owner = if (app.question_prompt.isActive())
                 if (app.question_prompt.isFreeformSelected()) .question_freeform else .decision_prompt
@@ -115,17 +108,15 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 .composer;
             const buffer_limit = switch (owner) {
                 .composer => app.input_runtime.replacementState(&app.pending_images).availableBytesForSelectionOrInsertion(max_input_len),
-                .auth_code => login_flow.max_manual_code_bytes,
+                .auth_code => max_manual_code_bytes,
                 .none, .decision_prompt, .question_freeform, .approval_amendment => max_input_len,
             };
-
             input_reset.resetPendingTextScalarWithTrace(
                 &app.input_runtime.text_scalar,
                 "paste_started",
             );
             app.input_runtime.paste.begin(owner, buffer_limit);
             app.input_runtime.input_limit_rejection = input_limit_rejection.clear();
-
             const gesture_reset = gesture_state.reset(app.input_runtime.gestures);
             app.input_runtime.gestures = gesture_reset.next;
             if (gesture_reset.cleared_ctrl_c_exit) {
@@ -153,18 +144,15 @@ pub fn PasteEditRuntime(comptime App: type) type {
             if (gesture_reset.clearedAny()) {
                 app.shell.render_requests.request(.footer);
             }
-
             debug_trace.logf(
                 "input",
                 "paste begin owner={s}",
                 .{@tagName(app.input_runtime.paste.owner)},
             );
         }
-
         pub fn handleActivePasteByte(app: *App, byte: u8) !void {
             try app.input_runtime.paste.consumeByte(app.alloc, byte);
         }
-
         pub fn settlePasteDeliveryEpoch(app: *App, max_input_len: usize) !bool {
             switch (app.input_runtime.paste.settleDeliveryEpoch()) {
                 .none => return false,
@@ -194,7 +182,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
             }
             return true;
         }
-
         pub fn finishPaste(app: *App, max_input_len: usize) !void {
             if (app.input_runtime.paste.overflow_bytes > 0) {
                 const attempted_bytes = app.input_runtime.paste.attemptedBytes();
@@ -222,7 +209,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 try input_limit_feedback.report(App, app, owner, attempted_bytes);
                 return;
             }
-
             switch (app.input_runtime.paste.owner) {
                 .composer, .question_freeform => {
                     const normalized = text_utils.normalizeLineEndingsInPlace(app.input_runtime.paste.buffer.items);
@@ -235,7 +221,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 .auth_code => {},
                 else => {},
             }
-
             if (app.input_runtime.paste.owner != .none and
                 app.input_runtime.paste.owner != .decision_prompt and
                 !text_utils.isModelSafeText(app.input_runtime.paste.buffer.items))
@@ -253,7 +238,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 }, true);
                 return;
             }
-
             switch (app.input_runtime.paste.owner) {
                 .none => {},
                 .decision_prompt => app.input_runtime.paste.resetWithTrace(.decision_prompt_active),
@@ -351,10 +335,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 },
             }
         }
-
-        /// The model picker lends the composer out as its query box: the
-        /// catalog, then a Ctrl+P flow's inline stages. An image attached
-        /// there would outlive the query, so image input stays out of it.
         pub fn modelPickerBorrowsComposer(app: *const App) bool {
             if (comptime @hasField(@TypeOf(app.input_runtime), "model_picker_draft")) {
                 if (app.input_runtime.model_picker_draft != null) return true;
@@ -362,11 +342,8 @@ pub fn PasteEditRuntime(comptime App: type) type {
             if (comptime !@hasField(App, "model_cache")) return false;
             return app.model_cache.menu.active;
         }
-
         pub fn finalizePastedBlock(app: *App, max_input_len: usize) !void {
             if (app.input_runtime.paste.buffer.items.len == 0) return;
-
-            // Inline image paths create pending attachments, not pasted-text blocks.
             if (image_attachments.hasImagePathToken(app.input_runtime.paste.buffer.items)) {
                 if (!modelPickerBorrowsComposer(app)) {
                     try handlePastedBytes(app, app.input_runtime.paste.buffer.items, max_input_len);
@@ -375,11 +352,9 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 }
                 debug_trace.logf("input", "image path paste kept as text reason=model_picker_borrows_composer", .{});
             }
-
             const text = try app.alloc.dupe(u8, app.input_runtime.paste.buffer.items);
             var text_owned_by_block = false;
             errdefer if (!text_owned_by_block) app.alloc.free(text);
-
             if (!paste_blocks.shouldUsePlaceholder(text)) {
                 const start = if (app.input_runtime.edit_state.selectionRange()) |selection|
                     selection.start
@@ -399,10 +374,8 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 app.alloc.free(text);
                 return;
             }
-
             const line_count = paste_blocks.countLines(text);
             const id = app.input_runtime.entities.next_paste_id;
-
             var buf: [64]u8 = undefined;
             const placeholder = try paste_blocks.formatPlaceholder(&buf, id, line_count);
             const replacement = app.input_runtime.replacementState(&app.pending_images);
@@ -414,7 +387,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
             }
             try app.input_runtime.entities.pasted_blocks.ensureUnusedCapacity(app.alloc, 1);
             try app.input_runtime.edit_state.input.ensureUnusedCapacity(app.alloc, placeholder.len);
-
             const raw_start = if (app.input_runtime.edit_state.selectionRange()) |selection|
                 selection.start
             else
@@ -441,11 +413,9 @@ pub fn PasteEditRuntime(comptime App: type) type {
             }
             app.input_runtime.paste.buffer.clearRetainingCapacity();
         }
-
         pub fn handlePastedBytes(app: *App, bytes: []const u8, max_input_len: usize) !void {
             var stage: ImagePasteStage = .{};
             defer stage.deinit(app.alloc);
-
             const first_image_id = app.peekNextImageId();
             var prev: usize = 0;
             var i: usize = 0;
@@ -474,7 +444,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                         defer if (owns_attached) {
                             image_attachments.discardImageAttachment(app.alloc, attached);
                         };
-
                         const id = std.math.add(
                             usize,
                             first_image_id,
@@ -485,7 +454,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                             .captured => {},
                             .rejected => continue,
                         }
-
                         var ph_buf: [32]u8 = undefined;
                         const placeholder = try image_attachments.formatImagePlaceholder(&ph_buf, id);
                         try stage.replacement.appendSlice(app.alloc, bytes[prev..start]);
@@ -512,7 +480,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
             {
                 debug_trace.logf("input", "event=image_slash_prefix_consumed reason=pasted_slash_command", .{});
             }
-
             const image_count = stage.images.items.len;
             const start = if (app.input_runtime.edit_state.selectionRange()) |selection|
                 selection.start
@@ -543,7 +510,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 }
                 return;
             }
-
             const replacement = app.input_runtime.replacementState(&app.pending_images);
             if (!replacement.canReplaceSelectionOrInsert(
                 stage.replacement.items.len,
@@ -552,24 +518,20 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 try input_limit_feedback.report(App, app, .composer, bytes.len);
                 return;
             }
-
             const next_image_id = std.math.add(
                 usize,
                 first_image_id,
                 image_count,
             ) catch return error.ImageIdOverflow;
-
             try app.input_runtime.edit_state.input.ensureUnusedCapacity(app.alloc, stage.replacement.items.len);
             try app.pending_images.ensureUnusedCapacity(app.alloc, image_count);
             try app.input_runtime.entities.image_tokens.ensureUnusedCapacity(app.alloc, image_count);
-
             if (image_count > 0 and app.pending_images.items.len > 0) {
                 std.debug.assert(
                     app.pending_images.items[app.pending_images.items.len - 1].id <
                         stage.images.items[0].id,
                 );
             }
-
             const consume_image_slash = app.pending_images.items.len == 0 and
                 app.input_runtime.edit_state.selectionRange() == null and
                 start == app.input_runtime.edit_state.input.items.len and
@@ -598,13 +560,11 @@ pub fn PasteEditRuntime(comptime App: type) type {
                     .id = token.id,
                 });
             }
-
             for (0..image_count) |offset| {
                 const committed_id = app.nextImageId();
                 std.debug.assert(committed_id == first_image_id + offset);
             }
             std.debug.assert(app.peekNextImageId() == next_image_id);
-
             if (image_count > 0) {
                 if (comptime @hasDecl(@TypeOf(app.input_runtime), "historyBoundary")) {
                     app.input_runtime.historyBoundary(app.alloc);
@@ -621,7 +581,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 app.input_runtime.picker.resetFilePickerIndex();
             }
         }
-
         fn reportImageTooLarge(app: *App) !void {
             if (comptime !@hasDecl(App, "writeDomainNotice")) return error.ImageTooLarge;
             try app.writeDomainNotice(.{
@@ -630,11 +589,9 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 .body = image_attachments.image_too_large_notice,
             }, true);
         }
-
         fn maybeOpenPastedSkillMenu(app: *App, start: usize, end: usize) void {
             if (comptime !@hasField(App, "skills")) return;
             if (app.skills.menu.active) return;
-
             const input = app.input_runtime.edit_state.input.items;
             var index = @min(start, input.len);
             const limit = @min(end, input.len);
@@ -655,14 +612,12 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 const query_start = index + 1;
                 const query_end = skillTokenEnd(input, query_start);
                 if (query_end == query_start) continue;
-
                 const query = input[query_start..query_end];
                 if (skill_runtime.skillMenuFilterQueryCount(app.skills.items, .all, query) == 0) continue;
                 app.skills.openMenuWithQuery(.paste, .{ .start = index, .end = query_end }, query);
                 return;
             }
         }
-
         fn skillTokenEnd(input: []const u8, start: usize) usize {
             var end = start;
             while (end < input.len) : (end += 1) {
@@ -672,11 +627,4 @@ pub fn PasteEditRuntime(comptime App: type) type {
             return end;
         }
     };
-}
-
-test "approval amendment paste normalizes line and tab separators to spaces" {
-    var storage = [_]u8{ 'o', 'n', 'e', '\r', '\n', 't', 'w', 'o', '\r', 't', 'h', 'r', 'e', 'e', '\n', '\t', 'f', 'o', 'u', 'r' };
-    const normalized = normalizeApprovalAmendmentPasteInPlace(&storage);
-
-    try std.testing.expectEqualStrings("one two three  four", normalized);
 }

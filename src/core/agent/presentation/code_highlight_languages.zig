@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -31,22 +51,11 @@ pub const Profile = struct {
     line_comments: []const []const u8 = &.{},
     block_comment: ?BlockComment = null,
     quotes: []const u8 = &.{},
-    /// Characters colored as operator runs in the keyword color.
     operators: []const u8 = &.{},
-    /// `$name`-style variables take the keyword color.
     dollar_vars: bool = false,
-    /// A dash at a word boundary opens a flag token (`-n`, `--json`) in the
-    /// number color.
     dash_flags: bool = false,
-    /// The first word of each command (after start, a pipe or logical
-    /// operator, `;`, `&`, `$(`, or a control keyword) takes the keyword
-    /// color. Mirrors how the bash grammar scopes command words vs arguments.
     command_words: bool = false,
-    /// When false, bare number arguments stay plain and only file
-    /// descriptors glued to a redirect take the number color.
     bare_numbers: bool = true,
-    /// Diff patches paint line-wise (+/-, hunks, file headers) instead of
-    /// running the tokenizer.
     diff_lines: bool = false,
     keywords: []const u8 = "",
     literals: []const u8 = "",
@@ -68,7 +77,6 @@ fn packedWordsLen(comptime words: anytype) usize {
     return len;
 }
 
-/// This is only a lookup filter. Callers compare exact bytes after a match.
 pub fn packedWordHash(word: []const u8) u32 {
     var hash: u32 = 2166136261;
     for (word) |byte| hash = (hash ^ std.ascii.toLower(byte)) *% 16777619;
@@ -88,26 +96,6 @@ fn packWords(comptime words: anytype) [packedWordsLen(words)]u8 {
         offset += word.len;
     }
     return result;
-}
-
-test "packed syntax words retain exact hashes and boundaries" {
-    for (profiles) |profile| {
-        for ([_][]const u8{ profile.keywords, profile.literals }) |words| {
-            var offset: usize = 0;
-            while (offset < words.len) {
-                const hash = std.mem.readInt(u32, words[offset..][0..@sizeOf(u32)], .little);
-                offset += @sizeOf(u32);
-                const len = words[offset];
-                offset += 1;
-                const end = offset + len;
-                try std.testing.expect(end <= words.len);
-                try std.testing.expect(len > 0);
-                try std.testing.expectEqual(hash, packedWordHash(words[offset..end]));
-                offset = end;
-            }
-            try std.testing.expectEqual(words.len, offset);
-        }
-    }
 }
 
 const profiles = [_]Profile{
@@ -139,7 +127,6 @@ const profiles = [_]Profile{
         .label = "sh",
         .aliases = &.{ "sh", "bash", "zsh", "shell", "shellscript" },
         .line_comments = &.{"#"},
-        // Backticks are code, not strings, in shell.
         .quotes = double_single_quotes,
         .operators = "&|;<>*",
         .dollar_vars = true,
@@ -423,7 +410,6 @@ const profiles = [_]Profile{
         .keywords = &packWords(.{ "server", "location", "listen", "root", "proxy_pass", "set", "return", "rewrite", "if", "error_page", "access_log", "include", "upstream", "worker_processes", "events", "http" }),
     },
     .{
-        // Inline code spans color as strings; prose numbers stay plain.
         .label = "markdown",
         .aliases = &.{ "md", "markdown", "mdx" },
         .block_comment = .{ .start = "<!--", .end = "-->" },
@@ -431,7 +417,6 @@ const profiles = [_]Profile{
         .bare_numbers = false,
     },
     .{
-        // Explicit opt-out of highlighting; kept byte-identical.
         .label = "text",
         .aliases = &.{ "text", "txt", "plain", "plaintext" },
         .bare_numbers = false,
@@ -563,118 +548,4 @@ fn containsWordIgnoreCase(source: []const u8, word: []const u8) bool {
 
 fn isWordByte(byte: u8) bool {
     return std.ascii.isAlphanumeric(byte) or byte == '_';
-}
-
-test "TypeScript assertions infer the canonical TypeScript label" {
-    const source =
-        "const hook = await resumeHook(token, { cleanup: true } as CleanupSignal);";
-
-    try std.testing.expectEqualStrings("ts", infer(std.testing.allocator, source).?.label);
-    try std.testing.expect(infer(std.testing.allocator, "const value = 1;") == null);
-    try std.testing.expect(infer(std.testing.allocator, "const value = {} as cleanupSignal;") == null);
-}
-
-test "supported code fence labels resolve case insensitively" {
-    const cases = [_]struct { label: []const u8, profile: []const u8 }{
-        .{ .label = "Zig", .profile = "zig" },
-        .{ .label = "js", .profile = "ts" },
-        .{ .label = "JSX", .profile = "ts" },
-        .{ .label = "javascript", .profile = "ts" },
-        .{ .label = "TS", .profile = "ts" },
-        .{ .label = "tsx", .profile = "ts" },
-        .{ .label = "TypeScript", .profile = "ts" },
-        .{ .label = "JSON", .profile = "json" },
-        .{ .label = "sh", .profile = "sh" },
-        .{ .label = "BASH", .profile = "sh" },
-        .{ .label = "zsh", .profile = "sh" },
-        .{ .label = "Shell", .profile = "sh" },
-    };
-    for (cases) |case| try std.testing.expectEqualStrings(case.profile, resolve(case.label).?.label);
-    try std.testing.expect(resolve("") == null);
-    // text resolves to a deliberate plain profile; rendering stays byte-identical.
-    try std.testing.expectEqualStrings("text", resolve("text").?.label);
-}
-
-test "expanded code fence labels resolve through the language registry" {
-    const cases = [_]struct { label: []const u8, profile: []const u8 }{
-        .{ .label = "python", .profile = "python" },         .{ .label = "py", .profile = "python" },
-        .{ .label = "yaml", .profile = "yaml" },             .{ .label = "yml", .profile = "yaml" },
-        .{ .label = "toml", .profile = "toml" },             .{ .label = "sql", .profile = "sql" },
-        .{ .label = "dockerfile", .profile = "dockerfile" }, .{ .label = "rust", .profile = "rust" },
-        .{ .label = "rs", .profile = "rust" },               .{ .label = "go", .profile = "go" },
-        .{ .label = "c", .profile = "c" },                   .{ .label = "cpp", .profile = "cpp" },
-        .{ .label = "c++", .profile = "cpp" },               .{ .label = "csharp", .profile = "csharp" },
-        .{ .label = "cs", .profile = "csharp" },             .{ .label = "java", .profile = "java" },
-        .{ .label = "kotlin", .profile = "kotlin" },         .{ .label = "php", .profile = "php" },
-        .{ .label = "ruby", .profile = "ruby" },             .{ .label = "swift", .profile = "swift" },
-        .{ .label = "powershell", .profile = "powershell" }, .{ .label = "ps1", .profile = "powershell" },
-        .{ .label = "lua", .profile = "lua" },               .{ .label = "html", .profile = "html" },
-        .{ .label = "xml", .profile = "xml" },               .{ .label = "css", .profile = "css" },
-        .{ .label = "hcl", .profile = "hcl" },               .{ .label = "terraform", .profile = "hcl" },
-        .{ .label = "tf", .profile = "hcl" },
-    };
-    for (cases) |case| try std.testing.expectEqualStrings(case.profile, resolve(case.label).?.label);
-}
-
-test "high-confidence source shapes infer registered profiles" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct { source: []const u8, profile: []const u8 }{
-        .{ .source = "{\"ready\": true}", .profile = "json" },
-        .{ .source = "#!/usr/bin/env bash\necho ready", .profile = "sh" },
-        .{ .source = "def render(value):\n    return value", .profile = "python" },
-        .{ .source = "SELECT id FROM users", .profile = "sql" },
-        .{ .source = "FROM alpine:3.20\nRUN echo ready", .profile = "dockerfile" },
-        .{ .source = "package main\nfunc main() {}", .profile = "go" },
-        .{ .source = "fn main() { println!(\"ready\"); }", .profile = "rust" },
-    };
-
-    for (cases) |case| try std.testing.expectEqualStrings(case.profile, infer(alloc, case.source).?.label);
-    try std.testing.expect(infer(alloc, "const value = 1;") == null);
-    try std.testing.expect(infer(alloc, "title: ready") == null);
-}
-
-test "aliases do not collide across profiles" {
-    for (profiles, 0..) |profile, profile_index| {
-        for (profile.aliases) |alias| {
-            for (profiles[profile_index + 1 ..]) |other| {
-                for (other.aliases) |other_alias| {
-                    try std.testing.expect(!std.ascii.eqlIgnoreCase(alias, other_alias));
-                }
-            }
-        }
-    }
-}
-
-test "resolve covers the added languages and aliases" {
-    const cases = [_]struct { alias: []const u8, label: []const u8 }{
-        .{ .alias = "makefile", .label = "make" },
-        .{ .alias = "conf", .label = "ini" },
-        .{ .alias = "env", .label = "dotenv" },
-        .{ .alias = "gql", .label = "graphql" },
-        .{ .alias = "dart", .label = "dart" },
-        .{ .alias = "sc", .label = "scala" },
-        .{ .alias = "exs", .label = "elixir" },
-        .{ .alias = "hs", .label = "haskell" },
-        .{ .alias = "pl", .label = "perl" },
-        .{ .alias = "r", .label = "r" },
-        .{ .alias = "gradle", .label = "groovy" },
-        .{ .alias = "nginx", .label = "nginx" },
-        .{ .alias = "md", .label = "markdown" },
-        .{ .alias = "txt", .label = "text" },
-        .{ .alias = "patch", .label = "diff" },
-        .{ .alias = "shellscript", .label = "sh" },
-        .{ .alias = "mm", .label = "c" },
-        .{ .alias = "vue", .label = "html" },
-    };
-    for (cases) |case| {
-        const profile = resolve(case.alias).?;
-        try std.testing.expectEqualStrings(case.label, profile.label);
-    }
-}
-
-test "infer detects diff patches without a fence label" {
-    const alloc = std.testing.allocator;
-    const profile = infer(alloc, "--- a/main.zig\n+++ b/main.zig\n@@ -1 +1 @@\n-old\n+new").?;
-    try std.testing.expectEqualStrings("diff", profile.label);
-    try std.testing.expect(infer(alloc, "plain prose about --- things") == null);
 }

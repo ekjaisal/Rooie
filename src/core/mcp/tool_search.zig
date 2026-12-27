@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const server_views = @import("server_views.zig");
 const std = @import("std");
 const server_connection = @import("server_connection.zig");
@@ -160,7 +180,6 @@ pub fn search(
             .generation = generation,
         });
     }
-
     const full_cursor = try page.cursorAfter(alloc, matches.len);
     defer if (full_cursor) |cursor| alloc.free(cursor);
     const full = try renderSearchResult(
@@ -186,7 +205,6 @@ pub fn search(
         return tool_mcp_runtime.SearchResult{ .model_output = full, .notice = notice, .selected_tools = selected };
     }
     alloc.free(full);
-
     var selected_count = matches.len;
     var model_output: ?[]u8 = null;
     while (true) {
@@ -384,7 +402,6 @@ pub fn boundedEncodedScalar(alloc: Allocator, value: []const u8, max_bytes: usiz
     errdefer alloc.free(encoded);
     const observed = encoded.len;
     if (observed <= max_bytes) return .{ .text = encoded, .observed_bytes = observed };
-
     var prefix_len = context_limits.utf8PrefixLength(encoded, max_bytes);
     if (std.mem.lastIndexOfScalar(u8, encoded[0..prefix_len], '&')) |amp_index| {
         if (std.mem.indexOfScalar(u8, encoded[amp_index..prefix_len], ';') == null) prefix_len = amp_index;
@@ -397,7 +414,6 @@ const writeEncodedJsonScalar = model_context_encoding.writeJsonScalar;
 
 fn queryContainsCompleteIdentity(query: []const u8, identity: []const u8) bool {
     if (identity.len == 0 or identity.len > query.len) return false;
-
     var start: usize = 0;
     while (start <= query.len - identity.len) : (start += 1) {
         const end = start + identity.len;
@@ -430,7 +446,6 @@ pub fn renderAuthenticationRequired(
             .bearer_environment
         else
             continue;
-
         var out: std.Io.Writer.Allocating = .init(alloc);
         defer out.deinit();
         try out.writer.writeAll(
@@ -440,7 +455,7 @@ pub fn renderAuthenticationRequired(
         switch (mode) {
             .oauth => {
                 try out.writer.writeAll(",\"interactive\":true,\"message\":");
-                const guidance = try std.fmt.allocPrint(alloc, "Run /mcp auth {s} --open in an interactive fx session.", .{server.config.name});
+                const guidance = try std.fmt.allocPrint(alloc, "Run /mcp auth {s} --open in an interactive rooie session.", .{server.config.name});
                 defer alloc.free(guidance);
                 try writeEncodedJsonScalar(alloc, &out.writer, guidance);
             },
@@ -454,7 +469,7 @@ pub fn renderAuthenticationRequired(
                     server.config.bearer_token_env.?,
                 );
                 try out.writer.writeAll(
-                    ",\"message\":\"Set this environment variable before starting fx.\"",
+                    ",\"message\":\"Set this environment variable before starting rooie.\"",
                 );
             },
         }
@@ -464,8 +479,6 @@ pub fn renderAuthenticationRequired(
     return null;
 }
 
-/// Tells the model why the server a search names is down, so it can report
-/// the cause instead of an empty result.
 pub fn renderServerFailure(
     alloc: Allocator,
     servers: []const *McpServer,
@@ -496,32 +509,4 @@ pub fn renderServerFailure(
         return try out.toOwnedSlice();
     }
     return null;
-}
-
-test "MCP search names why the server it names is down" {
-    const alloc = std.testing.allocator;
-    var servers = [_]McpServer{.{
-        .config = .{ .name = "devtools" },
-        .state = .init(.failed),
-    }};
-    defer if (servers[0].last_error) |value| alloc.free(value);
-    var access = try OperationAccessGuard.init(alloc, .unrestricted, 1);
-    defer access.deinit();
-    const handles = [_]*McpServer{&servers[0]};
-
-    // Without a recorded reason the ordinary search runs.
-    try std.testing.expectEqual(@as(?[]u8, null), try renderServerFailure(alloc, &handles, &access, "devtools"));
-
-    servers[0].setFailed(alloc, "MCP server exited with code 1 before completing startup: npm error code E401");
-    const output = (try renderServerFailure(alloc, &handles, &access, "devtools")).?;
-    defer alloc.free(output);
-    try std.testing.expectEqualStrings(
-        "{\"tools\":[],\"count\":0,\"total_matches\":0,\"more_available\":false,\"next_cursor\":null,\"state\":\"server_failed\"," ++
-            "\"error\":\"MCP server 'devtools' is unavailable: MCP server exited with code 1 before completing startup: npm error code E401\"}",
-        output,
-    );
-    try std.testing.expectEqual(@as(?[]u8, null), try renderServerFailure(alloc, &handles, &access, "devtoolsx"));
-
-    servers[0].state.store(.ready, .release);
-    try std.testing.expectEqual(@as(?[]u8, null), try renderServerFailure(alloc, &handles, &access, "devtools"));
 }

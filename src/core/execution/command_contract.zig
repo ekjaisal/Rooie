@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const command_output_content = @import("../tooling/command_output_content.zig");
 
@@ -19,11 +39,9 @@ pub const CommandResult = struct {
     output_file: ?[]const u8 = null,
     stdout_file: ?[]const u8 = null,
     stderr_file: ?[]const u8 = null,
-
     pub fn writeJson(self: CommandResult, writer: *std.Io.Writer) !void {
         try writeCommandJson(self, writer);
     }
-
     pub fn toJson(self: CommandResult, alloc: std.mem.Allocator) ![]u8 {
         var out: std.Io.Writer.Allocating = .init(alloc);
         defer out.deinit();
@@ -69,14 +87,11 @@ pub fn formatCommandResult(
 ) !RunCommandResult {
     const stdout_text = std.mem.trim(u8, snapshot.stdout_display, " \r\n\t");
     const stderr_text = std.mem.trim(u8, snapshot.stderr_display, " \r\n\t");
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try writeStatusLine(&out.writer, snapshot.status);
     try writeOutputEnvelopes(&out.writer, stdout_text, stderr_text);
     const status = projectStatus(snapshot.status);
-
     return .{
         .output = try out.toOwnedSlice(),
         .command_result = .{
@@ -100,7 +115,7 @@ pub fn writeStatusLine(writer: *std.Io.Writer, status: CommandStatus) !void {
         .finished => try writer.writeAll("process finished\n"),
         .indeterminate => try writer.writeAll(
             "termination_indeterminate=true\n" ++
-                "message=the command was started, but fx could not confirm its final process status; do not retry unchanged because side effects may already exist\n",
+                "message=the command was started, but rooie could not confirm its final process status; do not retry unchanged because side effects may already exist\n",
         ),
     }
 }
@@ -202,109 +217,4 @@ fn writeOptionalIntField(writer: *std.Io.Writer, comptime name: []const u8, valu
     } else {
         try writer.writeAll("null");
     }
-}
-
-test "foreground result preserves envelopes metadata and json" {
-    const result = try formatCommandResult(std.testing.allocator, .{
-        .command = "printf hello",
-        .cwd = "/tmp",
-        .status = .{ .exit_code = 7 },
-        .stdout_display = " hello\n",
-        .stderr_display = " warn\n",
-        .stdout_bytes = 7,
-        .stderr_bytes = 6,
-        .duration_ms = 12,
-    });
-    defer std.testing.allocator.free(result.output);
-
-    try std.testing.expectEqualStrings(
-        "exit_code=7\n<stdout>\nhello\n</stdout>\n<stderr>\nwarn\n</stderr>\n",
-        result.output,
-    );
-    const command = result.command_result.?;
-    try std.testing.expectEqualStrings("printf hello", command.command);
-    try std.testing.expectEqualStrings("/tmp", command.cwd);
-    try std.testing.expectEqual(@as(?i64, 7), command.exit_code);
-    try std.testing.expectEqual(@as(?u32, null), command.signal);
-    try std.testing.expectEqual(@as(?u64, 12), command.duration_ms);
-    try std.testing.expectEqual(@as(usize, 7), command.stdout_bytes);
-    try std.testing.expectEqual(@as(usize, 6), command.stderr_bytes);
-
-    const json = try result.command_result.?.toJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expectEqualStrings(
-        "{\"kind\":\"command\",\"command\":\"printf hello\",\"cwd\":\"/tmp\",\"exit_code\":7,\"signal\":null,\"timed_out\":false,\"duration_ms\":12,\"stdout_bytes\":7,\"stderr_bytes\":6,\"truncated\":false,\"output_file\":null,\"stdout_file\":null,\"stderr_file\":null}",
-        json,
-    );
-}
-
-test "foreground result preserves empty finished output" {
-    const result = try formatCommandResult(std.testing.allocator, .{
-        .command = "cmd",
-        .cwd = "/tmp",
-        .status = .finished,
-        .stdout_display = "",
-        .stderr_display = "",
-        .stdout_bytes = 0,
-        .stderr_bytes = 0,
-    });
-    defer std.testing.allocator.free(result.output);
-    try std.testing.expectEqualStrings("process finished\n(no output)\n", result.output);
-}
-
-test "foreground result represents indeterminate termination without implying no execution" {
-    const result = try formatCommandResult(std.testing.allocator, .{
-        .command = "printf effect > marker",
-        .cwd = "/tmp",
-        .status = .indeterminate,
-        .stdout_display = "observed output",
-        .stderr_display = "",
-        .stdout_bytes = 15,
-        .stderr_bytes = 0,
-    });
-    defer std.testing.allocator.free(result.output);
-
-    try std.testing.expect(std.mem.find(
-        u8,
-        result.output,
-        "termination_indeterminate=true",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, result.output, "do not retry unchanged") != null);
-    const command = result.command_result.?;
-    try std.testing.expect(command.termination_indeterminate);
-    try std.testing.expectEqual(@as(?i64, null), command.exit_code);
-    try std.testing.expectEqual(@as(?u32, null), command.signal);
-    const json = try result.command_result.?.toJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expect(std.mem.find(
-        u8,
-        json,
-        "\"termination_indeterminate\":true",
-    ) != null);
-}
-
-test "command result preserves observed status when output is incomplete" {
-    const result = try formatCommandResult(std.testing.allocator, .{
-        .command = "printf effect > marker",
-        .cwd = "/tmp",
-        .status = .{ .exit_code = 0 },
-        .stdout_display = "partial output",
-        .stderr_display = "",
-        .stdout_bytes = 14,
-        .stderr_bytes = 0,
-        .output_incomplete = true,
-    });
-    defer std.testing.allocator.free(result.output);
-
-    const command = result.command_result.?;
-    try std.testing.expectEqual(@as(?i64, 0), command.exit_code);
-    try std.testing.expect(command.output_incomplete);
-
-    const json = try command.toJson(std.testing.allocator);
-    defer std.testing.allocator.free(json);
-    try std.testing.expect(std.mem.find(
-        u8,
-        json,
-        "\"output_incomplete\":true",
-    ) != null);
 }

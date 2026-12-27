@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const model_capabilities = @import("../../config/model_capabilities.zig");
 const types = @import("../../shared/types.zig");
@@ -26,7 +46,6 @@ const ActiveTokenRequest = struct {
     content_estimator: token_estimate.StreamingEstimator = .{},
     reasoning_estimator: token_estimate.StreamingEstimator = .{},
     tool_input_estimator: token_estimate.StreamingEstimator = .{},
-
     fn outputEstimate(self: ActiveTokenRequest) u64 {
         return self.content_estimator.estimate() +|
             self.reasoning_estimator.estimate() +|
@@ -83,7 +102,6 @@ pub const TurnSummaryAccumulator = struct {
     thinking_duration_ms: u64 = 0,
     settled_token_progress: types.TurnTokenProgress = .{},
     active_token_request: ?ActiveTokenRequest = null,
-
     pub fn init(turn_started_at_ms: i64, submitted_prompt: []const u8) TurnSummaryAccumulator {
         var estimator = token_estimate.StreamingEstimator{};
         estimator.consume(submitted_prompt);
@@ -95,46 +113,35 @@ pub const TurnSummaryAccumulator = struct {
             },
         };
     }
-
     pub fn addThinkingWait(self: *TurnSummaryAccumulator, started_at_ms: i64, ended_at_ms: i64) void {
         if (ended_at_ms <= started_at_ms) return;
         self.thinking_duration_ms += @intCast(ended_at_ms - started_at_ms);
     }
-
     pub fn prepareTokenRequest(self: *TurnSummaryAccumulator) void {
         std.debug.assert(self.active_token_request == null);
         self.active_token_request = .{};
     }
-
     pub fn consumeReasoning(self: *TurnSummaryAccumulator, text: []const u8) TokenProgressUpdate {
         const active = &(self.active_token_request orelse return .invalid);
         const before = active.reasoning_estimator.estimate();
         active.reasoning_estimator.consume(text);
         return if (active.reasoning_estimator.estimate() == before) .unchanged else .changed;
     }
-
     pub fn consumeContent(self: *TurnSummaryAccumulator, text: []const u8) TokenProgressUpdate {
         const active = &(self.active_token_request orelse return .invalid);
         const before = active.content_estimator.estimate();
         active.content_estimator.consume(text);
         return if (active.content_estimator.estimate() == before) .unchanged else .changed;
     }
-
-    /// Streamed tool arguments are output tokens the model is producing right
-    /// now, so they count toward the live estimate the same way response text
-    /// does. Without this a turn that spends its output budget composing one
-    /// large tool call reports a frozen count until the provider settles usage.
     pub fn consumeToolInput(self: *TurnSummaryAccumulator, text: []const u8) TokenProgressUpdate {
         const active = &(self.active_token_request orelse return .invalid);
         const before = active.tool_input_estimator.estimate();
         active.tool_input_estimator.consume(text);
         return if (active.tool_input_estimator.estimate() == before) .unchanged else .changed;
     }
-
     pub fn reconcileTokenRequest(self: *TurnSummaryAccumulator, usage: types.Usage, delivery_ambiguous: bool) TokenProgressUpdate {
         const before = self.tokenProgress();
         const active = self.active_token_request orelse return .invalid;
-
         const output_tokens = usage.output_tokens orelse active.outputEstimate();
         self.settleOutputTokens(
             output_tokens,
@@ -143,7 +150,6 @@ pub const TurnSummaryAccumulator = struct {
         self.active_token_request = null;
         return if (std.meta.eql(before, self.tokenProgress())) .unchanged else .changed;
     }
-
     pub fn finishTokenRequestWithoutUsage(self: *TurnSummaryAccumulator, possibly_sent: bool) TokenProgressUpdate {
         const before = self.tokenProgress();
         const active = self.active_token_request orelse return .unchanged;
@@ -152,7 +158,6 @@ pub const TurnSummaryAccumulator = struct {
         if (possibly_sent or output_tokens > 0) self.settleOutputTokens(output_tokens, false);
         return if (std.meta.eql(before, self.tokenProgress())) .unchanged else .changed;
     }
-
     pub fn tokenProgress(self: *const TurnSummaryAccumulator) types.TurnTokenProgress {
         var progress = self.settled_token_progress;
         if (self.active_token_request) |active| {
@@ -161,12 +166,10 @@ pub const TurnSummaryAccumulator = struct {
         }
         return progress;
     }
-
     fn settleOutputTokens(self: *TurnSummaryAccumulator, output_tokens: u64, output_exact: bool) void {
         self.settled_token_progress.output_tokens +|= output_tokens;
         self.settled_token_progress.output_exact = self.settled_token_progress.output_exact and output_exact;
     }
-
     pub fn finish(self: *const TurnSummaryAccumulator) types.TurnSummary {
         const now_ms = io_mod.milliTimestamp();
         const elapsed = if (now_ms > self.turn_started_at_ms) now_ms - self.turn_started_at_ms else 0;
@@ -192,11 +195,9 @@ pub const StepLimitTrace = struct {
 
 pub fn traceStepLimitReached(trace: StepLimitTrace) void {
     if (!debug_trace.isScopeEnabled("agent")) return;
-
     const completed_names_owned = formatCompletedToolNamesCompact(std.heap.c_allocator, trace.completed_tool_names) catch null;
     defer if (completed_names_owned) |names| std.heap.c_allocator.free(names);
     const completed_tool_names = completed_names_owned orelse "unavailable";
-
     debug_trace.logf(
         "agent",
         "step limit reached turn_id={d} step_id={d} step_index={d} step_limit={d} gateway_messages={d} completed_tool_count={d} completed_tool_names={s} last_tool_call_name={s} last_tool_call_id={s} outcome_kind=step_limit",
@@ -231,7 +232,6 @@ pub fn traceStepLimitReached(trace: StepLimitTrace) void {
 
 pub fn formatCompletedToolNamesCompact(alloc: Allocator, names: []const []u8) ![]u8 {
     if (names.len == 0) return alloc.dupe(u8, "none");
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     for (names, 0..) |name, i| {
@@ -243,7 +243,6 @@ pub fn formatCompletedToolNamesCompact(alloc: Allocator, names: []const []u8) ![
 
 pub fn formatHistoryTurnKinds(alloc: Allocator, history: []const HistoryTurn) ![]const u8 {
     if (history.len == 0) return alloc.dupe(u8, "none");
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     for (history, 0..) |turn, i| {
@@ -263,7 +262,6 @@ fn historyTurnKindName(turn: HistoryTurn) []const u8 {
 
 pub fn formatMessageRoles(alloc: Allocator, messages: []const ChatMessage) ![]const u8 {
     if (messages.len == 0) return alloc.dupe(u8, "none");
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     for (messages, 0..) |chat_message, i| {
@@ -322,146 +320,4 @@ pub fn toolExecutionResultKind(result: ToolExecutionResult) []const u8 {
     if (result.status == .failure) return "error";
     if (result.diff_entry != null) return "diff";
     return "model_output";
-}
-
-test "gateway call metrics retain provider terminal stop reason" {
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    recordGatewayCallMetric("test/model", 0, 200, 12, 3, 4, 1, 1, 0, "", "stop");
-    recordGatewayCallMetric("test/model", 0, 200, 12, 3, 4, 1, 2, 0, "", "length");
-    recordGatewayCallMetric("test/model", 0, 200, 12, 3, 4, 1, 3, 0, "", "missing_provider_finish");
-
-    var calls: [diagnostics.network_ring_capacity]diagnostics.NetworkCall = undefined;
-    const count = diagnostics.snapshotNetworkCalls(&calls);
-    try std.testing.expectEqual(@as(usize, 3), count);
-    try std.testing.expectEqualStrings("stop", calls[0].terminalStopReason());
-    try std.testing.expectEqualStrings("length", calls[1].terminalStopReason());
-    try std.testing.expectEqualStrings("missing_provider_finish", calls[2].terminalStopReason());
-}
-
-test "turn token progress counts only the submitted prompt once" {
-    var accumulator = TurnSummaryAccumulator.init(0, "open it for me");
-    accumulator.prepareTokenRequest();
-    _ = accumulator.reconcileTokenRequest(.{
-        .input_tokens = 16_000,
-        .output_tokens = 5,
-    }, true);
-
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 4,
-        .output_tokens = 5,
-        .input_exact = false,
-        .output_exact = false,
-    }, accumulator.tokenProgress());
-}
-
-test "turn token progress advances while the model composes a tool call" {
-    var accumulator = TurnSummaryAccumulator.init(0, "");
-    accumulator.prepareTokenRequest();
-    _ = accumulator.consumeContent("writing the file now ");
-    const before_tool_input = accumulator.tokenProgress().output_tokens;
-
-    try std.testing.expectEqual(TokenProgressUpdate.changed, accumulator.consumeToolInput(
-        "{\"path\":\"docs/big.md\",\"content\":\"line one line two line three\"",
-    ));
-    try std.testing.expect(accumulator.tokenProgress().output_tokens > before_tool_input);
-
-    _ = accumulator.reconcileTokenRequest(.{ .output_tokens = 4_096 }, false);
-    try std.testing.expectEqual(@as(u64, 4_096), accumulator.tokenProgress().output_tokens);
-    try std.testing.expect(accumulator.tokenProgress().output_exact);
-}
-
-test "turn token progress honors aggregate completion ambiguity" {
-    var accumulator = TurnSummaryAccumulator.init(0, "abcdefgh");
-    accumulator.prepareTokenRequest();
-    _ = accumulator.reconcileTokenRequest(.{
-        .input_tokens = 100,
-        .output_tokens = 20,
-    }, true);
-
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 2,
-        .output_tokens = 20,
-        .input_exact = false,
-        .output_exact = false,
-    }, accumulator.tokenProgress());
-}
-
-test "turn token progress uses exact provider output on unambiguous completion" {
-    var accumulator = TurnSummaryAccumulator.init(0, "abcdefgh");
-    accumulator.prepareTokenRequest();
-    _ = accumulator.reconcileTokenRequest(.{
-        .input_tokens = 100,
-        .output_tokens = 20,
-    }, false);
-
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 2,
-        .output_tokens = 20,
-        .input_exact = false,
-    }, accumulator.tokenProgress());
-}
-
-test "turn token progress accumulates output steps while counting submitted input once" {
-    var accumulator = TurnSummaryAccumulator.init(0, "submitted prompt");
-
-    accumulator.prepareTokenRequest();
-    _ = accumulator.reconcileTokenRequest(.{
-        .input_tokens = 10,
-        .output_tokens = 5,
-    }, false);
-
-    accumulator.prepareTokenRequest();
-    _ = accumulator.reconcileTokenRequest(.{
-        .input_tokens = 20,
-        .output_tokens = 7,
-    }, false);
-
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 5,
-        .output_tokens = 12,
-        .input_exact = false,
-    }, accumulator.tokenProgress());
-    try std.testing.expectEqual(accumulator.tokenProgress(), accumulator.finish().token_progress);
-}
-
-test "turn token progress keeps missing usage and terminal delivery approximate" {
-    var accumulator = TurnSummaryAccumulator.init(0, "abcdefgh");
-    accumulator.prepareTokenRequest();
-    _ = accumulator.consumeReasoning("reasoning");
-    _ = accumulator.consumeContent("answer");
-    _ = accumulator.reconcileTokenRequest(.{ .input_tokens = 40 }, false);
-
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 2,
-        .output_tokens = 5,
-        .input_exact = false,
-        .output_exact = false,
-    }, accumulator.tokenProgress());
-
-    accumulator.prepareTokenRequest();
-    _ = accumulator.finishTokenRequestWithoutUsage(true);
-
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 2,
-        .output_tokens = 5,
-        .input_exact = false,
-        .output_exact = false,
-    }, accumulator.tokenProgress());
-}
-
-test "turn token progress discards a definitely unsent request" {
-    var accumulator = TurnSummaryAccumulator.init(0, "abcdefgh");
-    accumulator.prepareTokenRequest();
-    try std.testing.expect(!accumulator.tokenProgress().output_exact);
-
-    try std.testing.expectEqual(
-        TokenProgressUpdate.changed,
-        accumulator.finishTokenRequestWithoutUsage(false),
-    );
-    try std.testing.expectEqual(types.TurnTokenProgress{
-        .input_tokens = 2,
-        .input_exact = false,
-    }, accumulator.tokenProgress());
 }

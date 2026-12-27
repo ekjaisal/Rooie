@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const feature_transport = @import("feature_transport.zig");
 const std = @import("std");
 const server_connection = @import("server_connection.zig");
@@ -39,12 +59,10 @@ const currentAuthPartition = server_auth.currentAuthPartition;
 pub const Operations = struct {
     transport: feature_transport.Operations,
     lifecycle: server_lifecycle.Operations,
-
     const FetchedFeatureCatalog = union(feature_catalog.FeatureCatalogKind) {
         resources: FetchedResources,
         resource_templates: FetchedResourceTemplates,
         prompts: FetchedPrompts,
-
         fn deinit(self: *FetchedFeatureCatalog, alloc: Allocator) void {
             switch (self.*) {
                 .resources => |*value| value.catalog.deinit(alloc),
@@ -53,7 +71,6 @@ pub const Operations = struct {
             }
             self.* = undefined;
         }
-
         fn scope(self: FetchedFeatureCatalog) catalog_freshness.CacheScope {
             return switch (self) {
                 .resources => |value| switch (value.catalog.cache_scope) {
@@ -70,7 +87,6 @@ pub const Operations = struct {
                 },
             };
         }
-
         fn authIdentity(self: FetchedFeatureCatalog) ?catalog_freshness.Digest {
             return switch (self) {
                 .resources => |value| value.auth_identity,
@@ -78,7 +94,6 @@ pub const Operations = struct {
                 .prompts => |value| value.auth_identity,
             };
         }
-
         fn fetchedAt(self: FetchedFeatureCatalog) u64 {
             return switch (self) {
                 .resources => |value| value.catalog.fetched_at_ms,
@@ -86,7 +101,6 @@ pub const Operations = struct {
                 .prompts => |value| value.catalog.fetched_at_ms,
             };
         }
-
         fn expiresAt(self: FetchedFeatureCatalog) u64 {
             return switch (self) {
                 .resources => |value| value.catalog.expires_at_ms,
@@ -94,7 +108,6 @@ pub const Operations = struct {
                 .prompts => |value| value.catalog.expires_at_ms,
             };
         }
-
         fn digest(self: FetchedFeatureCatalog) catalog_freshness.Digest {
             return switch (self) {
                 .resources => |value| digestResources(value.catalog.items),
@@ -103,7 +116,6 @@ pub const Operations = struct {
             };
         }
     };
-
     pub fn ensureResourceCatalog(
         self: Operations,
         server: *McpServer,
@@ -121,7 +133,6 @@ pub const Operations = struct {
             access,
         );
     }
-
     pub fn ensurePromptCatalog(
         self: Operations,
         server: *McpServer,
@@ -131,7 +142,6 @@ pub const Operations = struct {
     ) !bool {
         return ensureFeatureCatalog(self, server, .prompts, deadline, cancel_flag, access);
     }
-
     fn ensureFeatureCatalog(
         self: Operations,
         server: *McpServer,
@@ -198,7 +208,6 @@ pub const Operations = struct {
                 }
             }
         }
-
         const recovered = self.lifecycle.ensureFeatureServerRunning(
             server,
             self.transport.generation,
@@ -231,12 +240,10 @@ pub const Operations = struct {
                 access,
             );
         }
-
         const invalidation_generation = if (server.tool_subscription) |subscription|
             subscription.invalidationGenerationFor(kind.invalidation())
         else
             0;
-
         const source_connection_generation = server.connection_generation;
         var fetched = fetchFeatureCatalogWithAuthRetry(self, server, kind, deadline, cancel_flag, access) catch |err| {
             if (err == error.McpAccessDenied) return error.McpAccessDenied;
@@ -260,7 +267,6 @@ pub const Operations = struct {
         else
             try currentAuthPartition(self.transport.alloc, server, scope, deadline, cancel_flag, .{ .alloc = self.transport.alloc, .runtime_generation = self.transport.generation, .access = access, .target = access_target });
         const digest = fetched.digest();
-
         try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
         defer server.connection_lock.unlockShared(io_mod.getIo());
         if (server.connection_generation != source_connection_generation) return feature_catalog.featureCatalogState(server, kind).available;
@@ -274,7 +280,6 @@ pub const Operations = struct {
             break :active catalog_freshness.authPartition(scope, try server_auth.currentAuthIdentity(self.transport.alloc, server));
         } else replacement_key;
         if (!active_key.eql(replacement_key)) return error.McpAuthIdentityChangedDuringPagination;
-
         try lockRwUntil(self.transport.catalog_mutex, deadline, cancel_flag);
         var catalog_locked = true;
         defer if (catalog_locked) self.transport.catalog_mutex.unlock(io_mod.getIo());
@@ -359,12 +364,10 @@ pub const Operations = struct {
         );
         return true;
     }
-
     const RetiredFeatureCatalog = union(feature_catalog.FeatureCatalogKind) {
         resources: ResourceCatalogSnapshot,
         resource_templates: ResourceTemplateCatalogSnapshot,
         prompts: PromptCatalogSnapshot,
-
         fn deinit(self: *RetiredFeatureCatalog, alloc: Allocator) void {
             switch (self.*) {
                 .resources => |*value| value.deinit(alloc),
@@ -374,7 +377,6 @@ pub const Operations = struct {
             self.* = undefined;
         }
     };
-
     fn publishFeatureCatalog(
         server: *McpServer,
         kind: feature_catalog.FeatureCatalogKind,
@@ -418,7 +420,6 @@ pub const Operations = struct {
             },
         };
     }
-
     fn recordFeatureRefreshFailure(
         self: Operations,
         server: *McpServer,
@@ -431,7 +432,6 @@ pub const Operations = struct {
         defer self.transport.catalog_mutex.unlock(io_mod.getIo());
         recordFeatureRefreshFailureLocked(server, kind, source, may_serve_snapshot, err);
     }
-
     fn recordFeatureRefreshFailureLocked(
         server: *McpServer,
         kind: feature_catalog.FeatureCatalogKind,
@@ -460,7 +460,6 @@ pub const Operations = struct {
             .{ server.config.name, @tagName(kind), may_serve_snapshot, @errorName(err) },
         );
     }
-
     fn fetchFeatureCatalog(
         self: Operations,
         server: *McpServer,
@@ -475,7 +474,6 @@ pub const Operations = struct {
             .prompts => .{ .prompts = try fetchPrompts(self, server, deadline, cancel_flag, access) },
         };
     }
-
     fn fetchFeatureCatalogWithAuthRetry(
         self: Operations,
         server: *McpServer,
@@ -503,11 +501,9 @@ pub const Operations = struct {
             };
         }
     }
-
     const FetchedResources = struct { catalog: resources_feature.ResourceCatalog, auth_identity: ?catalog_freshness.Digest = null };
     const FetchedResourceTemplates = struct { catalog: resources_feature.TemplateCatalog, auth_identity: ?catalog_freshness.Digest = null };
     const FetchedPrompts = struct { catalog: prompts_feature.Catalog, auth_identity: ?catalog_freshness.Digest = null };
-
     fn fetchResources(self: Operations, server: *McpServer, deadline: std.Io.Clock.Timestamp, cancel_flag: ?*std.atomic.Value(bool), access: tool_mcp_runtime.Access) !FetchedResources {
         var builder = resources_feature.ResourceCatalogBuilder.init(self.transport.alloc, serverFeatureProtocol(server));
         defer builder.deinit(self.transport.alloc);
@@ -533,7 +529,6 @@ pub const Operations = struct {
             if (cursor == null) return .{ .catalog = try builder.finish(self.transport.alloc), .auth_identity = producing_identity };
         }
     }
-
     fn fetchResourceTemplates(self: Operations, server: *McpServer, deadline: std.Io.Clock.Timestamp, cancel_flag: ?*std.atomic.Value(bool), access: tool_mcp_runtime.Access) !FetchedResourceTemplates {
         var builder = resources_feature.TemplateCatalogBuilder.init(self.transport.alloc, serverFeatureProtocol(server));
         defer builder.deinit(self.transport.alloc);
@@ -559,7 +554,6 @@ pub const Operations = struct {
             if (cursor == null) return .{ .catalog = try builder.finish(self.transport.alloc), .auth_identity = producing_identity };
         }
     }
-
     fn fetchPrompts(self: Operations, server: *McpServer, deadline: std.Io.Clock.Timestamp, cancel_flag: ?*std.atomic.Value(bool), access: tool_mcp_runtime.Access) !FetchedPrompts {
         var builder = prompts_feature.CatalogBuilder.init(self.transport.alloc, serverFeatureProtocol(server));
         defer builder.deinit(self.transport.alloc);
@@ -585,19 +579,16 @@ pub const Operations = struct {
             if (cursor == null) return .{ .catalog = try builder.finish(self.transport.alloc), .auth_identity = producing_identity };
         }
     }
-
     fn acceptPageIdentity(producing: *?catalog_freshness.Digest, incoming: ?catalog_freshness.Digest) !void {
         const page = incoming orelse return;
         if (producing.*) |identity| {
             if (!std.mem.eql(u8, &identity, &page)) return error.McpAuthIdentityChangedDuringPagination;
         } else producing.* = page;
     }
-
     const FeatureCatalogPageResponse = struct {
         response: FeatureResponse,
         received_at_ms: u64,
     };
-
     fn request_feature_catalog_page(
         self: Operations,
         server: *McpServer,

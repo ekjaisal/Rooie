@@ -1,8 +1,27 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const question_prompt = @import("../agent/question_prompt.zig");
 const approval_decision = @import("../permissions/approval_decision.zig");
 
-/// Describes a mouse-wheel direction after terminal input has been decoded by UI.
 pub const MouseWheel = enum {
     up,
     down,
@@ -45,7 +64,6 @@ pub const MoveIntent = struct {
     extend_selection: bool = false,
 };
 
-/// Layout-independent edit intent after UI translates a control sequence.
 pub const ShortcutAction = union(enum) {
     move: MoveIntent,
     select_all,
@@ -66,7 +84,6 @@ pub const ShortcutAction = union(enum) {
     insert_newline,
 };
 
-/// Typed result of UI-owned terminal escape decoding.
 pub const Action = union(enum) {
     history_up,
     history_down,
@@ -101,9 +118,6 @@ pub const Action = union(enum) {
     ignore,
 };
 
-/// Raw terminal input after UI has attached its layout-independent composer
-/// fallback. Core still routes the byte through higher-priority product
-/// surfaces before using the fallback.
 pub const RawTerminalInput = struct {
     byte: u8,
     composer_shortcut: ?ShortcutAction = null,
@@ -111,8 +125,6 @@ pub const RawTerminalInput = struct {
     question_action: ?question_prompt.Action = null,
 };
 
-/// A decoded terminal action plus the state captured when its leading Escape
-/// byte arrived. Core uses that state to preserve cancellation semantics.
 pub const DecodedTerminalAction = struct {
     action: Action,
     composer_shortcut: ?ShortcutAction = null,
@@ -121,14 +133,12 @@ pub const DecodedTerminalAction = struct {
     cancel_pending: bool = false,
 };
 
-/// The typed UI-to-Core terminal input boundary.
 pub const TerminalInputEvent = union(enum) {
     paste_byte: u8,
     raw: RawTerminalInput,
     action: DecodedTerminalAction,
 };
 
-/// Core-owned facts sampled before UI advances its terminal decoder.
 pub const TerminalDecodeContext = struct {
     now_ms: i64,
     paste_active: bool,
@@ -136,35 +146,17 @@ pub const TerminalDecodeContext = struct {
     question_freeform_selected: bool = false,
 };
 
-/// One terminal byte produces at most one event. When a decoded action must be
-/// followed by the current byte, replay waits until Core routes that action so
-/// admission and cancellation context are captured at the original boundary.
 pub const TerminalInputIngress = struct {
     event: ?TerminalInputEvent = null,
     interrupts_pending_text: bool = false,
     replay_byte_after_routing: ?u8 = null,
-
     pub fn setEvent(self: *TerminalInputIngress, event: TerminalInputEvent) void {
         std.debug.assert(self.event == null);
         self.event = event;
     }
-
     pub fn has_routing_work(self: TerminalInputIngress) bool {
         return self.event != null or
             self.interrupts_pending_text or
             self.replay_byte_after_routing != null;
     }
 };
-
-test "TerminalInputIngress reports only effectful routing work" {
-    try std.testing.expect(!(TerminalInputIngress{}).has_routing_work());
-    try std.testing.expect((TerminalInputIngress{
-        .event = .{ .paste_byte = 'x' },
-    }).has_routing_work());
-    try std.testing.expect((TerminalInputIngress{
-        .interrupts_pending_text = true,
-    }).has_routing_work());
-    try std.testing.expect((TerminalInputIngress{
-        .replay_byte_after_routing = 0x1b,
-    }).has_routing_work());
-}

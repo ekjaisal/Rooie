@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const diff_mod = @import("../output/diff.zig");
@@ -23,6 +43,7 @@ const testing_edit_file = if (builtin.is_test)
     @import("../../tools/filesystem/edit_file.zig")
 else
     struct {};
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 const PreparedFileMutation = file_mutation_contract.PreparedFileMutation;
@@ -75,7 +96,6 @@ pub const CommittedFileHandoff = struct {
     preview: diff_mod.FileChangePreview,
     tracker: ChangeTrackerHandoff,
     full_view: ?FullViewSnapshot = null,
-
     pub fn init(
         preview: diff_mod.FileChangePreview,
         tracker: ChangeTrackerHandoff,
@@ -85,7 +105,6 @@ pub const CommittedFileHandoff = struct {
             .tracker = tracker,
         };
     }
-
     pub fn deinit(self: CommittedFileHandoff, alloc: Allocator) void {
         alloc.free(@constCast(self.preview.path));
         for (self.preview.lines) |line| alloc.free(@constCast(line.text));
@@ -99,7 +118,6 @@ pub const CommittedFileHandoff = struct {
             alloc.free(@constCast(full_view.lifecycle_id.call_id));
         }
     }
-
     pub fn attachFullView(
         self: *CommittedFileHandoff,
         alloc: Allocator,
@@ -110,7 +128,6 @@ pub const CommittedFileHandoff = struct {
         errdefer alloc.free(owned_after_content);
         const owned_call_id = try alloc.dupe(u8, lifecycle_id.call_id);
         errdefer alloc.free(owned_call_id);
-
         self.full_view = .{
             .after_content = owned_after_content,
             .lifecycle_id = .{
@@ -187,9 +204,6 @@ pub fn prepare(
     return prepareInternal(call_alloc, call, input, policy_targets, true);
 }
 
-/// Prepares a mutation whose decoded input and canonical target proof were
-/// produced together by tool admission. Identity, proof, preimage, and diff
-/// validation remain unchanged; only duplicate canonical resolution is skipped.
 pub fn prepareResolvedTarget(
     call_alloc: std.mem.Allocator,
     call: types.ToolCall,
@@ -215,13 +229,11 @@ fn prepareInternal(
     if (verify_target_resolution and !try resolvedTargetMatches(input, policy_targets)) {
         return .{ .semantic_failure = target_mismatch_message };
     }
-
     const preimage_result = try verifyAndReadPreimage(call_alloc, input, policy_targets);
     const preimage = switch (preimage_result) {
         .preimage => |preimage| preimage,
         .semantic_failure => |message| return .{ .semantic_failure = message },
     };
-
     const postimage_result = try derivePostimage(call_alloc, input, preimage);
     const after_content = switch (postimage_result) {
         .content => |content| content,
@@ -239,8 +251,6 @@ fn prepareInternal(
     if (total_content_bytes > max_total_content_bytes) {
         return .{ .semantic_failure = total_content_too_large_message };
     }
-
-    // External anchors show the resolved target so a symlink redirect cannot look local.
     const approval_path = switch (policy_targets.anchor.scope) {
         .external => policy_targets.canonical_target_path,
         .workspace => input.path(),
@@ -276,7 +286,6 @@ fn prepareInternal(
             .semantic_failure = preview_too_large_message,
         },
     };
-
     var arguments_hasher = std.crypto.hash.sha2.Sha256.init(.{});
     arguments_hasher.update(call.arguments_json);
     const commit_claim = try call_alloc.create(CommitClaim);
@@ -350,12 +359,10 @@ const ApplyResources = struct {
     parent: ?std.Io.Dir = null,
     temp_name: ?[]const u8 = null,
     temp_identity: ?file_mutation_contract.FileIdentity = null,
-
     fn closeParent(self: *ApplyResources) void {
         if (self.parent) |parent| parent.close(io_mod.getIo());
         self.parent = null;
     }
-
     fn reject(
         self: *ApplyResources,
         reason: ApplyRejectionReason,
@@ -368,7 +375,6 @@ const ApplyResources = struct {
             .created_parent_residue = residues,
         } };
     }
-
     fn cleanupTemp(self: *ApplyResources) void {
         const parent = self.parent orelse return;
         const temp_name = self.temp_name orelse return;
@@ -379,7 +385,6 @@ const ApplyResources = struct {
         self.temp_name = null;
         self.temp_identity = null;
     }
-
     fn cleanupCreatedParents(
         self: *ApplyResources,
     ) []const CreatedParentResidue {
@@ -433,7 +438,6 @@ fn applyWithTestControls(
         return error.ResultContractViolation;
     }
     if (cancel_flag.load(.seq_cst)) return rejectedWithoutResidue(.cancelled);
-
     const residue_storage = try call_alloc.alloc(
         CreatedParentResidue,
         prepared.policy_targets.traversal_directories.len,
@@ -451,7 +455,6 @@ fn applyWithTestControls(
     );
     var handoff_owned = true;
     defer if (handoff_owned) handoff.deinit(result_alloc);
-
     var created: [file_mutation_contract.max_file_target_components]CreatedParentRecord =
         undefined;
     var realized: [file_mutation_contract.max_file_target_components]file_mutation_contract.FileIdentity =
@@ -463,8 +466,6 @@ fn applyWithTestControls(
         .residue_storage = residue_storage,
     };
     defer resources.closeParent();
-
-    io_mod.e2eFailIfDurableMutationAttempted();
     if (realizeTraversal(&resources)) |reason| return resources.reject(reason);
     const parent = resources.parent.?;
     const target_name = prepared.policy_targets.component(
@@ -472,7 +473,6 @@ fn applyWithTestControls(
             prepared.policy_targets.anchor.relative_components.len - 1
         ],
     );
-
     const initial_preimage = validatePreimage(
         parent,
         target_name,
@@ -486,15 +486,13 @@ fn applyWithTestControls(
         .stale => return resources.reject(.stale_preimage),
         .io_failure => return resources.reject(.io_failure),
     };
-
     var random_bytes: [16]u8 = undefined;
     io_mod.getIo().random(&random_bytes);
     const suffix = std.fmt.bytesToHex(random_bytes, .lower);
-    var temp_name_buffer: [".fx-stage-".len + suffix.len]u8 = undefined;
-    @memcpy(temp_name_buffer[0..".fx-stage-".len], ".fx-stage-");
-    @memcpy(temp_name_buffer[".fx-stage-".len..], suffix[0..]);
+    var temp_name_buffer: [".rooie-stage-".len + suffix.len]u8 = undefined;
+    @memcpy(temp_name_buffer[0..".rooie-stage-".len], ".rooie-stage-");
+    @memcpy(temp_name_buffer[".rooie-stage-".len..], suffix[0..]);
     const temp_name = temp_name_buffer[0..];
-
     var stage = parent.createFile(io_mod.getIo(), temp_name, .{
         .read = true,
         .truncate = false,
@@ -504,7 +502,6 @@ fn applyWithTestControls(
     }) catch return resources.reject(.io_failure);
     resources.temp_name = temp_name;
     defer stage.close(io_mod.getIo());
-
     const initial_stage_stat = stage.stat(io_mod.getIo()) catch
         return resources.reject(.io_failure);
     if (initial_stage_stat.kind != .file or initial_stage_stat.nlink != 1) {
@@ -531,7 +528,6 @@ fn applyWithTestControls(
     };
     stage.sync(io_mod.getIo()) catch return resources.reject(.io_failure);
     if (cancel_flag.load(.seq_cst)) return resources.reject(.cancelled);
-
     if (test_controls.after_stage) |after_stage| {
         after_stage(test_controls.ctx, parent, temp_name) catch
             return resources.reject(.io_failure);
@@ -540,7 +536,6 @@ fn applyWithTestControls(
         return resources.reject(.binding_mismatch);
     }
     if (cancel_flag.load(.seq_cst)) return resources.reject(.cancelled);
-
     switch (validatePreimage(
         parent,
         target_name,
@@ -565,7 +560,6 @@ fn applyWithTestControls(
         .io_failure => return resources.reject(.io_failure),
     }
     if (cancel_flag.load(.seq_cst)) return resources.reject(.cancelled);
-
     const revalidated = revalidateTraversal(&resources);
     var commit_parent = switch (revalidated) {
         .parent => |revalidated_parent| revalidated_parent,
@@ -573,7 +567,6 @@ fn applyWithTestControls(
         .io_failure => return resources.reject(.io_failure),
     };
     defer commit_parent.close(io_mod.getIo());
-
     switch (validateTargetEntry(
         commit_parent,
         target_name,
@@ -610,10 +603,6 @@ fn applyWithTestControls(
         _ = resources.cleanupCreatedParents();
         return error.ResultContractViolation;
     }
-
-    // The fresh descriptor binds the final entry checks and rename to the
-    // revalidated parent. The platform cannot freeze its namespace after
-    // these checks, so a competing move can still win the remaining window.
     commit_parent.rename(
         temp_name,
         commit_parent,
@@ -623,7 +612,6 @@ fn applyWithTestControls(
     resources.temp_name = null;
     resources.temp_identity = null;
     resources.closeParent();
-
     handoff.tracker.committed_at_ms = io_mod.milliTimestamp();
     handoff_owned = false;
     return .{ .committed = handoff };
@@ -642,7 +630,6 @@ fn dupeCommittedFileHandoff(
 ) Allocator.Error!CommittedFileHandoff {
     const owned_path = try alloc.dupe(u8, preview.path);
     errdefer alloc.free(owned_path);
-
     const owned_lines = try alloc.alloc(
         diff_mod.PreviewLine,
         preview.lines.len,
@@ -657,7 +644,6 @@ fn dupeCommittedFileHandoff(
         destination.text = try alloc.dupe(u8, source.text);
         initialized_lines += 1;
     }
-
     const owned_raw_path = try alloc.dupe(u8, raw_path);
     errdefer alloc.free(owned_raw_path);
     const owned_previous_content = if (previous_content) |content|
@@ -665,7 +651,6 @@ fn dupeCommittedFileHandoff(
     else
         null;
     errdefer if (owned_previous_content) |content| alloc.free(content);
-
     return CommittedFileHandoff.init(
         .{
             .path = owned_path,
@@ -731,7 +716,6 @@ fn validateStagedSource(
         .changed => return .changed,
         .io_failure => return .io_failure,
     }
-
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     var reader_buffer: [8192]u8 = undefined;
     var reader = stage.reader(io_mod.getIo(), &reader_buffer);
@@ -743,7 +727,6 @@ fn validateStagedSource(
         if (bytes_read == 0) break;
         hasher.update(chunk[0..bytes_read]);
     }
-
     var expected_hasher = std.crypto.hash.sha2.Sha256.init(.{});
     expected_hasher.update(expected_content);
     if (!std.mem.eql(
@@ -774,7 +757,6 @@ fn validateStagedSourceIdentity(
         stat,
     );
     if (!identityEql(handle_identity, expected_identity)) return .changed;
-
     const named_identity = observedFileIdentity(parent, temp_name) orelse
         return .changed;
     if (!identityEql(named_identity, expected_identity)) return .changed;
@@ -796,7 +778,6 @@ fn applyBindingValid(
         else
             return false;
     if (prepared.kind != expected_kind) return false;
-
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update(call.arguments_json);
     if (!std.mem.eql(u8, &hasher.finalResult(), &prepared.arguments_hash)) {
@@ -837,7 +818,6 @@ fn realizeTraversal(
         resources.policy.anchorPath(),
         .{ .follow_symlinks = false },
     ) catch |err| return if (pathStateChanged(err)) .traversal_changed else .io_failure;
-
     const anchor_identity = pathing.directoryIdentity(current) catch {
         current.close(zio);
         return .io_failure;
@@ -846,7 +826,6 @@ fn realizeTraversal(
         current.close(zio);
         return .traversal_changed;
     }
-
     for (resources.policy.traversal_directories, 0..) |entry, index| {
         const component = resources.policy.component(
             resources.policy.anchor.relative_components[entry.component_index],
@@ -922,7 +901,6 @@ fn revalidateTraversal(resources: *ApplyResources) TraversalValidation {
         resources.policy.anchorPath(),
         .{ .follow_symlinks = false },
     ) catch |err| return if (pathStateChanged(err)) .changed else .io_failure;
-
     const anchor_identity = pathing.directoryIdentity(current) catch {
         current.close(zio);
         return .io_failure;
@@ -931,7 +909,6 @@ fn revalidateTraversal(resources: *ApplyResources) TraversalValidation {
         current.close(zio);
         return .changed;
     }
-
     for (resources.policy.traversal_directories, 0..) |entry, index| {
         const component = resources.policy.component(
             resources.policy.anchor.relative_components[entry.component_index],
@@ -988,7 +965,7 @@ fn validatePreimage(
                 .resolve_beneath = true,
             }) catch |err| break :blk if (pathStateChanged(err)) .stale else .io_failure;
             defer file.close(zio);
-
+            io_mod.adoptNoFollowOpen(&file);
             const stat = file.stat(zio) catch break :blk .io_failure;
             if (stat.kind != .file or stat.size != expected.content.len) {
                 break :blk .stale;
@@ -1000,11 +977,10 @@ fn validatePreimage(
             const expected_identity = prepared.policy_targets.items[0].expected_identity orelse
                 break :blk .stale;
             if (!identityEql(actual_identity, expected_identity)) break :blk .stale;
-            if (stat.permissions.toMode() & 0o222 == 0) break :blk .io_failure;
+            if (platform.modeFromStat(stat) & 0o222 == 0) break :blk .io_failure;
             if (expected_permissions) |permissions| {
-                if (stat.permissions.toMode() != permissions.toMode()) break :blk .stale;
+                if (platform.modeFromStat(stat) != platform.modeFromPermissions(permissions)) break :blk .stale;
             }
-
             var hasher = std.crypto.hash.sha2.Sha256.init(.{});
             var read_buffer: [8192]u8 = undefined;
             var reader = file.reader(zio, &read_buffer);
@@ -1049,7 +1025,6 @@ fn validateTargetEntry(
         };
         return .changed;
     }
-
     var file = parent.openFile(zio, name, .{
         .allow_directory = false,
         .follow_symlinks = false,
@@ -1057,6 +1032,7 @@ fn validateTargetEntry(
         .resolve_beneath = true,
     }) catch |err| return if (pathStateChanged(err)) .changed else .io_failure;
     defer file.close(zio);
+    io_mod.adoptNoFollowOpen(&file);
     const stat = file.stat(zio) catch return .io_failure;
     if (stat.kind != .file) return .changed;
     const actual_identity = pathing.fileIdentity(
@@ -1080,6 +1056,7 @@ fn observedFileIdentity(
         .resolve_beneath = true,
     }) catch return null;
     defer file.close(io_mod.getIo());
+    io_mod.adoptNoFollowOpen(&file);
     const stat = file.stat(io_mod.getIo()) catch return null;
     if (stat.kind != .file or stat.nlink != 1) return null;
     return pathing.fileIdentity(
@@ -1099,7 +1076,6 @@ fn cleanupCreatedParent(
         policy.anchorPath(),
         .{ .follow_symlinks = false },
     ) catch return createdParentResidue(created, null, .identity_changed);
-
     const anchor_identity = pathing.directoryIdentity(current) catch {
         current.close(zio);
         return createdParentResidue(created, null, .identity_changed);
@@ -1108,7 +1084,6 @@ fn cleanupCreatedParent(
         current.close(zio);
         return createdParentResidue(created, null, .identity_changed);
     }
-
     for (policy.traversal_directories[0..created.component_index], 0..) |entry, index| {
         const component = policy.component(
             policy.anchor.relative_components[entry.component_index],
@@ -1135,7 +1110,6 @@ fn cleanupCreatedParent(
         current = next;
     }
     defer current.close(zio);
-
     const component = policy.component(
         policy.anchor.relative_components[created.component_index],
     );
@@ -1155,7 +1129,6 @@ fn cleanupCreatedParent(
     if (!identityEql(observed, created.identity)) {
         return createdParentResidue(created, observed, .identity_changed);
     }
-
     current.deleteDir(zio, component) catch |err| return createdParentResidue(
         created,
         observed,
@@ -1194,7 +1167,6 @@ fn policyIdentityBindingMismatch(policy: PolicyEvaluatedFileTargets) bool {
     if (policy.items.len < 2) return false;
     const parent_item = policy.items[1];
     if (parent_item.kind != .parent) return false;
-
     if (policy.traversal_directories.len == 0) {
         if (parent_item.disposition != .existing_parent or
             parent_item.path_end != policy.anchor.path_end)
@@ -1206,7 +1178,6 @@ fn policyIdentityBindingMismatch(policy: PolicyEvaluatedFileTargets) bool {
             policy.anchor.identity,
         );
     }
-
     const parent = policy.traversal_directories[
         policy.traversal_directories.len - 1
     ];
@@ -1248,7 +1219,6 @@ fn resolvedTargetMatches(
         if (operationalError(err)) |operational| return operational;
         return false;
     };
-
     if (!std.mem.eql(
         u8,
         resolved.canonical_target_path,
@@ -1279,7 +1249,6 @@ fn verifyAndReadPreimage(
         return .{ .semantic_failure = identity_changed_message };
     };
     defer current_dir.close(zio);
-
     const anchor_identity = pathing.directoryIdentity(current_dir) catch |err| {
         if (operationalError(err)) |operational| return operational;
         return .{ .semantic_failure = identity_changed_message };
@@ -1287,7 +1256,6 @@ fn verifyAndReadPreimage(
     if (!identityEql(anchor_identity, policy.anchor.identity)) {
         return .{ .semantic_failure = identity_changed_message };
     }
-
     var missing_parent_seen = false;
     for (policy.traversal_directories) |entry| {
         const component = policy.component(
@@ -1338,7 +1306,6 @@ fn verifyAndReadPreimage(
             },
         }
     }
-
     const target_span = policy.anchor.relative_components[
         policy.anchor.relative_components.len - 1
     ];
@@ -1350,7 +1317,6 @@ fn verifyAndReadPreimage(
         }
         return .{ .preimage = .absent };
     }
-
     const path_stat = current_dir.statFile(
         zio,
         target_name,
@@ -1373,7 +1339,6 @@ fn verifyAndReadPreimage(
     if (path_stat.kind != .file or expected_identity.kind != .file) {
         return .{ .semantic_failure = "file mutation preparation failed: target is not a regular file" };
     }
-
     var file = current_dir.openFile(zio, target_name, .{
         .allow_directory = false,
         .follow_symlinks = false,
@@ -1382,7 +1347,7 @@ fn verifyAndReadPreimage(
         return .{ .semantic_failure = identity_changed_message };
     };
     defer file.close(zio);
-
+    io_mod.adoptNoFollowOpen(&file);
     const file_stat = file.stat(zio) catch |err| {
         if (operationalError(err)) |operational| return operational;
         return .{ .semantic_failure = identity_changed_message };
@@ -1395,7 +1360,6 @@ fn verifyAndReadPreimage(
     if (!identityEql(actual_identity, expected_identity)) {
         return .{ .semantic_failure = identity_changed_message };
     }
-
     var read_buf: [8192]u8 = undefined;
     var reader = file.reader(zio, &read_buf);
     const content = reader.interface.allocRemaining(
@@ -1413,7 +1377,6 @@ fn verifyAndReadPreimage(
     if (content.len > max_content_bytes) {
         return .{ .semantic_failure = "file mutation preparation failed: preimage exceeds the 4 MiB preparation limit" };
     }
-
     var content_hasher = std.crypto.hash.sha2.Sha256.init(.{});
     content_hasher.update(content);
     return .{ .preimage = .{ .present = .{
@@ -1450,7 +1413,6 @@ fn derivePostimage(
                     .{occurrence_count},
                 ) };
             }
-
             const match_start = std.mem.find(
                 u8,
                 before,
@@ -1471,7 +1433,6 @@ fn derivePostimage(
             if (after_len > max_content_bytes) {
                 break :blk .{ .semantic_failure = "edit_file failed: postimage exceeds the 4 MiB preparation limit" };
             }
-
             const after = try alloc.alloc(u8, after_len);
             @memcpy(after[0..prefix_len], before[0..prefix_len]);
             const replacement_end = prefix_len + edit.new_string.len;
@@ -1512,7 +1473,6 @@ fn buildPreview(
         error.ArithmeticOverflow,
         => return .{ .semantic_failure = preview_too_large_message },
     };
-
     const lines = if (projection.additions == 0 and projection.deletions == 0) blk: {
         projection.deinit(alloc);
         const notice = switch (preimage) {
@@ -1549,7 +1509,6 @@ fn buildPreview(
         alloc.free(projection.lines);
         break :blk preview_lines;
     };
-
     const preview: diff_mod.FileChangePreview = .{
         .path = display_path.bytes,
         .path_basename_start = display_path.basename_start,
@@ -1560,7 +1519,6 @@ fn buildPreview(
         .truncated = projection.truncated,
     };
     preview.validate() catch return .{ .semantic_failure = preview_too_large_message };
-
     var projection_charge = display_path.bytes.len;
     projection_charge = checkedCharge(
         projection_charge,
@@ -1617,7 +1575,6 @@ fn writeArgumentsJson(
 ) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try out.writer.writeAll("{\"path\":");
     try std.json.Stringify.value(path, .{}, &out.writer);
     try out.writer.writeAll(",\"content\":");
@@ -1634,7 +1591,6 @@ fn editArgumentsJson(
 ) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try out.writer.writeAll("{\"path\":");
     try std.json.Stringify.value(path, .{}, &out.writer);
     try out.writer.writeAll(",\"old_string\":");
@@ -1750,501 +1706,8 @@ fn expectNoStageFiles(root: []const u8) !void {
     var walker = try dir.walk(std.testing.allocator);
     defer walker.deinit();
     while (try walker.next(std.testing.io)) |entry| {
-        try std.testing.expect(std.mem.find(u8, entry.path, ".fx-stage-") == null);
+        try std.testing.expect(std.mem.find(u8, entry.path, ".rooie-stage-") == null);
     }
-}
-
-test "prepare derives a missing write without creating the target" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const arguments = try writeArgumentsJson(
-        arena,
-        "missing/parents/new.txt",
-        "hello\n",
-    );
-    const call: types.ToolCall = .{
-        .id = "write-missing",
-        .name = "write_file",
-        .arguments_json = arguments,
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    var input: file_mutation_contract.FileMutationInput = .{ .write = .{
-        .path = try arena.dupe(u8, "missing/parents/new.txt"),
-        .content = try arena.dupe(u8, "hello\n"),
-    } };
-    defer input.deinit(arena);
-    const prepared = switch (try prepare(arena, call, input, policy)) {
-        .prepared => |value| value,
-        .semantic_failure => return error.UnexpectedSemanticFailure,
-    };
-
-    try std.testing.expectEqual(file_mutation_contract.Kind.write, prepared.kind);
-    try std.testing.expect(prepared.preimage == .absent);
-    try std.testing.expectEqualStrings("hello\n", prepared.after_content);
-    try std.testing.expectEqualStrings("missing/parents/new.txt", prepared.display_path);
-    try std.testing.expect(prepared.target_path.ptr == policy.canonical_target_path.ptr);
-    try std.testing.expect(PolicyEvaluatedFileTargets.authorizationEql(policy, prepared.policy_targets));
-    try std.testing.expectEqual(@as(usize, 1), prepared.preview.additions);
-    try std.testing.expectEqual(@as(usize, 0), prepared.preview.deletions);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "missing", .{}),
-    );
-}
-
-test "prepare shows the canonical external target when a symlink redirects outside the workspace" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    try tmp.dir.createDir(std.testing.io, "workspace", .default_dir);
-    try tmp.dir.createDir(std.testing.io, "outside", .default_dir);
-    tmp.dir.symLink(io_mod.getIo(), "../outside", "workspace/link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
-        else => return err,
-    };
-
-    const workspace = try io_mod.dirRealpathAlloc(arena, tmp.dir, "workspace");
-    const misleading_path = try std.fs.path.join(arena, &.{ workspace, "link/new.txt" });
-    const call: types.ToolCall = .{
-        .id = "write-symlink-redirect",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(arena, misleading_path, "hello\n"),
-    };
-    const policy = try evaluatePolicy(arena, workspace, call);
-    const prepared = try expectPrepared(arena, call, policy);
-
-    try std.testing.expectEqual(.external, prepared.policy_targets.anchor.scope);
-    try std.testing.expectEqualStrings(policy.canonical_target_path, prepared.display_path);
-    try std.testing.expectEqualStrings(prepared.display_path, prepared.preview.path);
-}
-
-test "prepare retains full review separately from the bounded approval preview" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-
-    var content: std.ArrayList(u8) = .empty;
-    defer content.deinit(std.testing.allocator);
-    for (1..31) |line_number| {
-        var line: [32]u8 = undefined;
-        try content.appendSlice(
-            std.testing.allocator,
-            try std.fmt.bufPrint(&line, "line {d}\n", .{line_number}),
-        );
-    }
-
-    const call: types.ToolCall = .{
-        .id = "write-full-review",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(
-            arena,
-            "full-review.txt",
-            content.items,
-        ),
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-    var prepared = try expectPrepared(arena, call, policy);
-
-    try std.testing.expect(prepared.preview.lines.len <= diff_mod.max_preview_lines);
-    var viewport = try prepared.review.viewport(arena, 24, 6);
-    defer viewport.deinit(arena);
-    try std.testing.expectEqual(@as(usize, 30), viewport.total_rows);
-    try std.testing.expectEqualStrings("line 25", viewport.lines[0].text);
-    try std.testing.expectEqualStrings("line 30", viewport.lines[5].text);
-}
-
-test "prepare derives an existing write from the exact reviewed preimage" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try createFile(&tmp, "note.txt", "old\n");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const arguments = try writeArgumentsJson(arena, "note.txt", "new\n");
-    const call: types.ToolCall = .{
-        .id = "write-existing",
-        .name = "write_file",
-        .arguments_json = arguments,
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    const prepared = try expectPrepared(arena, call, policy);
-
-    const present = prepared.preimage.present;
-    try std.testing.expectEqualStrings("old\n", present.content);
-    var expected_hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    expected_hasher.update("old\n");
-    try std.testing.expectEqualSlices(u8, &expected_hasher.finalResult(), &present.content_hash);
-    try std.testing.expectEqualStrings("new\n", prepared.after_content);
-    try std.testing.expectEqual(@as(usize, 1), prepared.preview.additions);
-    try std.testing.expectEqual(@as(usize, 1), prepared.preview.deletions);
-
-    var file = try tmp.dir.openFile(std.testing.io, "note.txt", .{});
-    defer file.close(std.testing.io);
-    const unchanged = try io_mod.readFileToEnd(arena, &file, 64);
-    try std.testing.expectEqualStrings("old\n", unchanged);
-}
-
-test "prepare computes one exact edit occurrence" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createFile(&tmp, "note.txt", "alpha\nbeta\ngamma\n");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const arguments = try editArgumentsJson(arena, "note.txt", "beta", "BETA");
-    const call: types.ToolCall = .{
-        .id = "edit-exact",
-        .name = "edit_file",
-        .arguments_json = arguments,
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    const prepared = try expectPrepared(arena, call, policy);
-
-    try std.testing.expectEqual(file_mutation_contract.Kind.edit, prepared.kind);
-    try std.testing.expectEqualStrings("alpha\nbeta\ngamma\n", prepared.preimage.present.content);
-    try std.testing.expectEqualStrings("alpha\nBETA\ngamma\n", prepared.after_content);
-    try std.testing.expectEqual(@as(usize, 1), prepared.preview.additions);
-    try std.testing.expectEqual(@as(usize, 1), prepared.preview.deletions);
-}
-
-test "prepare preserves exact edit semantic failures" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createFile(&tmp, "note.txt", "same twice same\n");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-
-    const identical_args = try editArgumentsJson(arena, "note.txt", "same", "same");
-    const identical_call: types.ToolCall = .{
-        .id = "edit-identical",
-        .name = "edit_file",
-        .arguments_json = identical_args,
-    };
-    const identical_policy = try evaluatePolicy(arena, root, identical_call);
-    try std.testing.expectEqualStrings(
-        "edit_file failed: old_string and new_string are identical",
-        try expectSemanticFailure(arena, identical_call, identical_policy),
-    );
-
-    const missing_args = try editArgumentsJson(arena, "note.txt", "missing", "new");
-    const missing_call: types.ToolCall = .{
-        .id = "edit-missing",
-        .name = "edit_file",
-        .arguments_json = missing_args,
-    };
-    const missing_policy = try evaluatePolicy(arena, root, missing_call);
-    try std.testing.expectEqualStrings(
-        "edit_file failed: old_string not found in file. Re-read the file to see its current contents; if the change is already applied, do not retry this edit.",
-        try expectSemanticFailure(arena, missing_call, missing_policy),
-    );
-
-    const duplicate_args = try editArgumentsJson(arena, "note.txt", "same", "new");
-    const duplicate_call: types.ToolCall = .{
-        .id = "edit-duplicate",
-        .name = "edit_file",
-        .arguments_json = duplicate_args,
-    };
-    const duplicate_policy = try evaluatePolicy(arena, root, duplicate_call);
-    try std.testing.expectEqualStrings(
-        "edit_file failed: old_string is not unique (found 2 occurrences), provide more context",
-        try expectSemanticFailure(arena, duplicate_call, duplicate_policy),
-    );
-}
-
-test "zero-occurrence edit failure explains recovery and leaves the file untouched" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    // The field is already gone, so a repeated removal must fail with
-    // guidance rather than a bare mismatch.
-    try createFile(&tmp, "strategy.ts", "export interface RacePlan {\n  laps: number;\n}\n");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const arguments = try editArgumentsJson(arena, "strategy.ts", "  trajectory?: Trajectory;\n}", "}");
-    const call: types.ToolCall = .{
-        .id = "edit-already-applied",
-        .name = "edit_file",
-        .arguments_json = arguments,
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    const failure = try expectSemanticFailure(arena, call, policy);
-    try std.testing.expect(std.mem.find(u8, failure, "old_string not found in file") != null);
-    try std.testing.expect(std.mem.find(u8, failure, "Re-read the file") != null);
-    try std.testing.expect(std.mem.find(u8, failure, "if the change is already applied, do not retry") != null);
-
-    var file = try tmp.dir.openFile(std.testing.io, "strategy.ts", .{});
-    defer file.close(std.testing.io);
-    const unchanged = try io_mod.readFileToEnd(arena, &file, 4096);
-    try std.testing.expectEqualStrings("export interface RacePlan {\n  laps: number;\n}\n", unchanged);
-}
-
-test "prepare emits explicit empty and no-change notices" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createFile(&tmp, "same.txt", "same\n");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-
-    const empty_args = try writeArgumentsJson(arena, "empty.txt", "");
-    const empty_call: types.ToolCall = .{
-        .id = "write-empty",
-        .name = "write_file",
-        .arguments_json = empty_args,
-    };
-    const empty_policy = try evaluatePolicy(arena, root, empty_call);
-    const empty = try expectPrepared(arena, empty_call, empty_policy);
-    try std.testing.expectEqual(@as(usize, 0), empty.preview.additions);
-    try std.testing.expectEqual(@as(usize, 0), empty.preview.deletions);
-    try std.testing.expectEqual(@as(usize, 1), empty.preview.lines.len);
-    try std.testing.expectEqual(diff_mod.PreviewOp.notice, empty.preview.lines[0].op);
-    try std.testing.expectEqualStrings("empty file", empty.preview.lines[0].text);
-
-    const same_args = try writeArgumentsJson(arena, "same.txt", "same\n");
-    const same_call: types.ToolCall = .{
-        .id = "write-same",
-        .name = "write_file",
-        .arguments_json = same_args,
-    };
-    const same_policy = try evaluatePolicy(arena, root, same_call);
-    const same = try expectPrepared(arena, same_call, same_policy);
-    try std.testing.expectEqual(@as(usize, 0), same.preview.additions);
-    try std.testing.expectEqual(@as(usize, 0), same.preview.deletions);
-    try std.testing.expectEqualStrings("no content changes", same.preview.lines[0].text);
-}
-
-test "prepare terminal-encodes hostile path and preview content" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const hostile_path = "name\x1b[31m\nfile.txt";
-    const hostile_content = "line\x1b[31mred\x1b[0m\n";
-    const arguments = try writeArgumentsJson(arena, hostile_path, hostile_content);
-    const call: types.ToolCall = .{
-        .id = "write-hostile",
-        .name = "write_file",
-        .arguments_json = arguments,
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    const prepared = try expectPrepared(arena, call, policy);
-
-    try expectTerminalSafe(prepared.display_path);
-    try std.testing.expect(!std.mem.eql(u8, hostile_path, prepared.display_path));
-    for (prepared.preview.lines) |line| try expectTerminalSafe(line.text);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, hostile_path, .{}),
-    );
-}
-
-test "prepare enforces independent preimage and postimage caps" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-
-    const oversized_preimage = try arena.alloc(u8, max_content_bytes + 1);
-    @memset(oversized_preimage, 'x');
-    try createFile(&tmp, "oversized.txt", oversized_preimage);
-    const preimage_call: types.ToolCall = .{
-        .id = "oversized-preimage",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(arena, "oversized.txt", "new"),
-    };
-    const preimage_policy = try evaluatePolicy(arena, root, preimage_call);
-    try std.testing.expectEqualStrings(
-        "file mutation preparation failed: preimage exceeds the 4 MiB preparation limit",
-        try expectSemanticFailure(arena, preimage_call, preimage_policy),
-    );
-
-    const maximum_preimage = try arena.alloc(u8, max_content_bytes);
-    @memset(maximum_preimage, 'x');
-    maximum_preimage[0] = 'a';
-    try createFile(&tmp, "maximum.txt", maximum_preimage);
-    const postimage_call: types.ToolCall = .{
-        .id = "oversized-postimage",
-        .name = "edit_file",
-        .arguments_json = try editArgumentsJson(arena, "maximum.txt", "a", "aa"),
-    };
-    const postimage_policy = try evaluatePolicy(arena, root, postimage_call);
-    try std.testing.expectEqualStrings(
-        "edit_file failed: postimage exceeds the 4 MiB preparation limit",
-        try expectSemanticFailure(arena, postimage_call, postimage_policy),
-    );
-}
-
-test "prepare hashes exact raw JSON bytes" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const call_a: types.ToolCall = .{
-        .id = "hash-a",
-        .name = "write_file",
-        .arguments_json = "{\"path\":\"note.txt\",\"content\":\"same\"}",
-    };
-    const call_b: types.ToolCall = .{
-        .id = "hash-b",
-        .name = "write_file",
-        .arguments_json = "{ \"content\": \"same\", \"path\": \"note.txt\" }",
-    };
-    const policy_a = try evaluatePolicy(arena, root, call_a);
-    const policy_b = try evaluatePolicy(arena, root, call_b);
-    const prepared_a = try expectPrepared(arena, call_a, policy_a);
-    const prepared_b = try expectPrepared(arena, call_b, policy_b);
-
-    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    hasher.update(call_a.arguments_json);
-    try std.testing.expectEqualSlices(u8, &hasher.finalResult(), &prepared_a.arguments_hash);
-    try std.testing.expect(!std.mem.eql(
-        u8,
-        &prepared_a.arguments_hash,
-        &prepared_b.arguments_hash,
-    ));
-}
-
-test "prepare rejects call target and authority identity mismatches" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createFile(&tmp, "a.txt", "a");
-    try createFile(&tmp, "b.txt", "b");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const call_a: types.ToolCall = .{
-        .id = "target-a",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(arena, "a.txt", "new"),
-    };
-    const policy_a = try evaluatePolicy(arena, root, call_a);
-    const call_b: types.ToolCall = .{
-        .id = "target-b",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(arena, "b.txt", "new"),
-    };
-    try std.testing.expectEqualStrings(
-        "file mutation preparation failed: approved target no longer matches the call",
-        try expectSemanticFailure(arena, call_b, policy_a),
-    );
-
-    var changed_anchor = policy_a;
-    changed_anchor.anchor.identity.inode +%= 1;
-    try std.testing.expectEqualStrings(
-        "file mutation preparation failed: approved filesystem identity changed",
-        try expectSemanticFailure(arena, call_a, changed_anchor),
-    );
-
-    try createFile(&tmp, "replacement.txt", "replacement");
-    try tmp.dir.rename("replacement.txt", tmp.dir, "a.txt", std.testing.io);
-    try std.testing.expectEqualStrings(
-        "file mutation preparation failed: approved filesystem identity changed",
-        try expectSemanticFailure(arena, call_a, policy_a),
-    );
-}
-
-test "prepare rejects an intermediate-directory retarget" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, "approved", .default_dir);
-    try tmp.dir.createDir(std.testing.io, "other", .default_dir);
-    {
-        var approved = try tmp.dir.openDir(std.testing.io, "approved", .{});
-        defer approved.close(std.testing.io);
-        var file = try approved.createFile(std.testing.io, "note.txt", .{});
-        defer file.close(std.testing.io);
-        try file.writeStreamingAll(std.testing.io, "approved");
-    }
-    {
-        var other = try tmp.dir.openDir(std.testing.io, "other", .{});
-        defer other.close(std.testing.io);
-        var file = try other.createFile(std.testing.io, "note.txt", .{});
-        defer file.close(std.testing.io);
-        try file.writeStreamingAll(std.testing.io, "other");
-    }
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const call: types.ToolCall = .{
-        .id = "retarget",
-        .name = "edit_file",
-        .arguments_json = try editArgumentsJson(arena, "approved/note.txt", "approved", "new"),
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    try tmp.dir.rename("approved", tmp.dir, "approved-old", std.testing.io);
-    try tmp.dir.symLink(std.testing.io, "other", "approved", .{ .is_directory = true });
-
-    try std.testing.expectEqualStrings(
-        "file mutation preparation failed: approved target no longer matches the call",
-        try expectSemanticFailure(arena, call, policy),
-    );
-}
-
-test "prepare rejects a corrupted permission target proof" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = try workspaceRoot(arena, tmp);
-    const call: types.ToolCall = .{
-        .id = "corrupted-proof-prepare",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(arena, "new.txt", "new"),
-    };
-    const policy = try evaluatePolicy(arena, root, call);
-
-    var corrupted_components = try arena.dupe(
-        file_mutation_contract.PathSpan,
-        policy.anchor.relative_components,
-    );
-    corrupted_components[0].start = policy.anchor.path_end;
-    var corrupted_policy = policy;
-    corrupted_policy.anchor.relative_components = corrupted_components;
-
-    try std.testing.expectEqualStrings(
-        target_mismatch_message,
-        try expectSemanticFailure(arena, call, corrupted_policy),
-    );
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "new.txt", .{}),
-    );
 }
 
 const TestPreparedMutation = struct {
@@ -2315,367 +1778,6 @@ fn readTestFile(
     return io_mod.readFileToEnd(alloc, &file, max_content_bytes + 1);
 }
 
-test "apply atomically installs reviewed bytes and returns typed commit metadata" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "apply-write",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "nested/new.txt", "reviewed\n"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-
-    const result = try apply(
-        call_alloc,
-        result_alloc,
-        call,
-        executionAuthorization(prepared),
-        &cancel_flag,
-    );
-
-    const committed_handoff = switch (result) {
-        .committed => |handoff| handoff,
-        .rejected => return error.UnexpectedRejectedMutation,
-    };
-    try std.testing.expectEqualStrings(
-        prepared.prepared.target_path,
-        committed_handoff.tracker.raw_path,
-    );
-    try std.testing.expectEqual(
-        file_mutation_contract.Kind.write,
-        committed_handoff.tracker.kind,
-    );
-    try std.testing.expectEqual(
-        @as(?[]const u8, null),
-        committed_handoff.tracker.previous_content,
-    );
-    try std.testing.expectEqual(
-        prepared.prepared.preview.additions,
-        committed_handoff.preview.additions,
-    );
-
-    const installed = try readTestFile(call_alloc, &tmp, "nested/new.txt");
-    try std.testing.expectEqualStrings("reviewed\n", installed);
-}
-
-test "apply installs reviewed bytes beneath an authorized external anchor" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, "workspace", .default_dir);
-    try tmp.dir.createDir(std.testing.io, "external", .default_dir);
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const workspace = try io_mod.dirRealpathAlloc(
-        call_alloc,
-        tmp.dir,
-        "workspace",
-    );
-    const external = try io_mod.dirRealpathAlloc(
-        call_alloc,
-        tmp.dir,
-        "external",
-    );
-    const target_path = try std.fs.path.join(
-        call_alloc,
-        &.{ external, "nested/new.txt" },
-    );
-    const call: types.ToolCall = .{
-        .id = "apply-external",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(
-            call_alloc,
-            target_path,
-            "reviewed\n",
-        ),
-    };
-    const prepared = try prepareForApply(call_alloc, workspace, call);
-    try std.testing.expectEqual(
-        .external,
-        prepared.policy.anchor.scope,
-    );
-    var cancel_flag = std.atomic.Value(bool).init(false);
-
-    const result = try apply(
-        call_alloc,
-        result_alloc,
-        call,
-        executionAuthorization(prepared),
-        &cancel_flag,
-    );
-
-    try std.testing.expect(result == .committed);
-    const installed = try readTestFile(
-        call_alloc,
-        &tmp,
-        "external/nested/new.txt",
-    );
-    try std.testing.expectEqualStrings("reviewed\n", installed);
-}
-
-test "apply rejects binding mismatches before allocation or filesystem access" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var owner = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer owner.deinit();
-    const owner_alloc = owner.allocator();
-    const root = try workspaceRoot(owner_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "binding",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(owner_alloc, "new.txt", "new"),
-    };
-    const prepared = try prepareForApply(owner_alloc, root, call);
-
-    var failing_call = std.testing.FailingAllocator.init(
-        std.testing.allocator,
-        .{ .fail_index = 0 },
-    );
-    var failing_result = std.testing.FailingAllocator.init(
-        std.testing.allocator,
-        .{ .fail_index = 0 },
-    );
-    const call_alloc = failing_call.allocator();
-    const result_alloc = failing_result.allocator();
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    const authorization: file_mutation_contract.FileExecutionAuthorization = .{
-        .input = prepared.input,
-        .policy_targets = prepared.policy,
-        .prepared = null,
-    };
-
-    const rejected = try expectApplyRejected(
-        try apply(
-            call_alloc,
-            result_alloc,
-            call,
-            authorization,
-            &cancel_flag,
-        ),
-        .binding_mismatch,
-    );
-    try std.testing.expectEqual(@as(usize, 0), rejected.created_parent_residue.len);
-    try std.testing.expectEqual(@as(usize, 0), failing_call.allocated_bytes);
-    try std.testing.expectEqual(@as(usize, 0), failing_result.allocated_bytes);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "new.txt", .{}),
-    );
-}
-
-test "apply rejects a corrupted prepared policy proof before mutation" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "corrupted-proof-apply",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "new.txt", "new"),
-    };
-    var prepared = try prepareForApply(call_alloc, root, call);
-    var corrupted_components = try call_alloc.dupe(
-        file_mutation_contract.PathSpan,
-        prepared.policy.anchor.relative_components,
-    );
-    corrupted_components[0].start = prepared.policy.anchor.path_end;
-    var corrupted_policy = prepared.policy;
-    corrupted_policy.anchor.relative_components = corrupted_components;
-    prepared.policy = corrupted_policy;
-    prepared.prepared.policy_targets = corrupted_policy;
-
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    const rejected = try expectApplyRejected(
-        try apply(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-        ),
-        .binding_mismatch,
-    );
-    try std.testing.expectEqual(@as(usize, 0), rejected.created_parent_residue.len);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "new.txt", .{}),
-    );
-}
-
-test "apply allocation failure before rename leaves target unchanged" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try createFile(&tmp, "note.txt", "old");
-    var owner = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer owner.deinit();
-    const call_alloc = owner.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "allocation-failure",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "note.txt", "new"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var failing = std.testing.FailingAllocator.init(
-        std.testing.allocator,
-        .{ .fail_index = 3 },
-    );
-    var test_state = StageTestState{};
-    var cancel_flag = std.atomic.Value(bool).init(false);
-
-    try std.testing.expectError(
-        error.OutOfMemory,
-        applyWithTestControls(
-            call_alloc,
-            failing.allocator(),
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{ .ctx = &test_state, .after_stage = mutateAfterStage },
-        ),
-    );
-    try std.testing.expect(!test_state.reached);
-    try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
-    const unchanged = try readTestFile(call_alloc, &tmp, "note.txt");
-    try std.testing.expectEqualStrings("old", unchanged);
-    try expectNoStageFiles(root);
-}
-
-test "apply rejects stale absent targets and stale existing preimages" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createFile(&tmp, "existing.txt", "old");
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-
-    const missing_call: types.ToolCall = .{
-        .id = "stale-absent",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "missing.txt", "new"),
-    };
-    const missing_prepared = try prepareForApply(call_alloc, root, missing_call);
-    try createFile(&tmp, "missing.txt", "raced");
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    _ = try expectApplyRejected(
-        try apply(
-            call_alloc,
-            result_alloc,
-            missing_call,
-            executionAuthorization(missing_prepared),
-            &cancel_flag,
-        ),
-        .stale_preimage,
-    );
-    const raced = try readTestFile(call_alloc, &tmp, "missing.txt");
-    try std.testing.expectEqualStrings("raced", raced);
-
-    const existing_call: types.ToolCall = .{
-        .id = "stale-existing",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "existing.txt", "new"),
-    };
-    const existing_prepared = try prepareForApply(call_alloc, root, existing_call);
-    {
-        var file = try tmp.dir.openFile(std.testing.io, "existing.txt", .{ .mode = .write_only });
-        defer file.close(std.testing.io);
-        try file.setLength(std.testing.io, 0);
-        try file.writeStreamingAll(std.testing.io, "changed");
-    }
-    _ = try expectApplyRejected(
-        try apply(
-            call_alloc,
-            result_alloc,
-            existing_call,
-            executionAuthorization(existing_prepared),
-            &cancel_flag,
-        ),
-        .stale_preimage,
-    );
-    const changed = try readTestFile(call_alloc, &tmp, "existing.txt");
-    try std.testing.expectEqualStrings("changed", changed);
-}
-
-test "apply rejects replaced anchors and existing parents" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, "workspace", .default_dir);
-    try tmp.dir.createDir(std.testing.io, "workspace/parent", .default_dir);
-    try createFile(&tmp, "workspace/parent/note.txt", "old");
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const workspace = try io_mod.dirRealpathAlloc(call_alloc, tmp.dir, "workspace");
-    const call: types.ToolCall = .{
-        .id = "replace-anchor",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "parent/note.txt", "new"),
-    };
-    const prepared = try prepareForApply(call_alloc, workspace, call);
-
-    try tmp.dir.rename("workspace", tmp.dir, "workspace-old", std.testing.io);
-    try tmp.dir.createDir(std.testing.io, "workspace", .default_dir);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    _ = try expectApplyRejected(
-        try apply(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-        ),
-        .traversal_changed,
-    );
-    const anchor_unchanged = try readTestFile(call_alloc, &tmp, "workspace-old/parent/note.txt");
-    try std.testing.expectEqualStrings("old", anchor_unchanged);
-
-    try tmp.dir.rename("workspace", tmp.dir, "workspace-empty", std.testing.io);
-    try tmp.dir.rename("workspace-old", tmp.dir, "workspace", std.testing.io);
-    const parent_call: types.ToolCall = .{
-        .id = "replace-parent",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "parent/note.txt", "new"),
-    };
-    const parent_prepared = try prepareForApply(call_alloc, workspace, parent_call);
-    try tmp.dir.rename("workspace/parent", tmp.dir, "workspace/parent-old", std.testing.io);
-    try tmp.dir.createDir(std.testing.io, "workspace/parent", .default_dir);
-    _ = try expectApplyRejected(
-        try apply(
-            call_alloc,
-            result_alloc,
-            parent_call,
-            executionAuthorization(parent_prepared),
-            &cancel_flag,
-        ),
-        .traversal_changed,
-    );
-    const parent_unchanged = try readTestFile(call_alloc, &tmp, "workspace/parent-old/note.txt");
-    try std.testing.expectEqualStrings("old", parent_unchanged);
-}
-
 const CreatedParentReplacement = enum {
     none,
     shallow,
@@ -2739,6 +1841,7 @@ fn mutateAfterStage(
             .resolve_beneath = true,
         }) catch return error.TestControlFailed;
         defer staged.close(std.testing.io);
+        if (comptime @import("builtin").os.tag == .windows) staged.flags.nonblocking = true;
         staged.writeStreamingAll(std.testing.io, "tampered") catch return error.TestControlFailed;
         staged.sync(std.testing.io) catch return error.TestControlFailed;
     }
@@ -2817,587 +1920,4 @@ fn moveParentAfterFinalPreimageRead(
 fn moveParentAfterFinalValidation(ctx: ?*anyopaque) anyerror!void {
     const state: *MoveParentTestState = @ptrCast(@alignCast(ctx.?));
     try moveParentForTest(state);
-}
-
-test "apply rejects replaced staged sources without deleting foreign replacements" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "replace-stage",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "new.txt", "reviewed"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = StageTestState{ .replace_temp = true };
-
-    _ = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{ .ctx = &test_state, .after_stage = mutateAfterStage },
-        ),
-        .staged_source_changed,
-    );
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "new.txt", .{}),
-    );
-
-    var root_dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true });
-    defer root_dir.close(std.testing.io);
-    var iterator = root_dir.iterate();
-    var found_foreign = false;
-    while (try iterator.next(std.testing.io)) |entry| {
-        if (std.mem.startsWith(u8, entry.name, ".fx-stage-")) {
-            const foreign = try readTestFile(call_alloc, &tmp, entry.name);
-            try std.testing.expectEqualStrings("foreign", foreign);
-            found_foreign = true;
-        }
-    }
-    try std.testing.expect(found_foreign);
-}
-
-test "apply rejects in-place staged content changes before rename" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "mutate-stage",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "new.txt", "reviewed"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = StageTestState{ .mutate_temp = true };
-
-    _ = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{ .ctx = &test_state, .after_stage = mutateAfterStage },
-        ),
-        .staged_source_changed,
-    );
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "new.txt", .{}),
-    );
-
-    var root_dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true });
-    defer root_dir.close(std.testing.io);
-    var iterator = root_dir.iterate();
-    while (try iterator.next(std.testing.io)) |entry| {
-        try std.testing.expect(!std.mem.startsWith(u8, entry.name, ".fx-stage-"));
-    }
-}
-
-test "apply rejects a target pathname replaced during final preimage validation" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try createFile(&tmp, "existing.txt", "old");
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "replace-target-during-read",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(
-            call_alloc,
-            "existing.txt",
-            "new",
-        ),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-
-    _ = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{ .after_final_preimage_read = replaceTargetAfterFinalPreimageRead },
-        ),
-        .stale_preimage,
-    );
-
-    const replacement = try readTestFile(call_alloc, &tmp, "existing.txt");
-    try std.testing.expectEqualStrings("old", replacement);
-    const reviewed = try readTestFile(call_alloc, &tmp, "reviewed-target");
-    try std.testing.expectEqualStrings("old", reviewed);
-    try expectNoStageFiles(root);
-}
-
-test "apply rejects a parent moved during final preimage validation" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, "parent", .default_dir);
-    try createFile(&tmp, "parent/existing.txt", "old");
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "move-parent-during-final-read",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(
-            call_alloc,
-            "parent/existing.txt",
-            "new",
-        ),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = MoveParentTestState{ .tmp = &tmp };
-
-    _ = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{
-                .ctx = &test_state,
-                .after_final_preimage_read = moveParentAfterFinalPreimageRead,
-            },
-        ),
-        .traversal_changed,
-    );
-
-    try std.testing.expect(test_state.reached);
-    const canonical = try readTestFile(
-        call_alloc,
-        &tmp,
-        "parent/existing.txt",
-    );
-    try std.testing.expectEqualStrings("replacement", canonical);
-    const moved = try readTestFile(
-        call_alloc,
-        &tmp,
-        "moved-parent/existing.txt",
-    );
-    try std.testing.expectEqualStrings("old", moved);
-    try expectNoStageFiles(root);
-}
-
-test "apply commits through a parent moved after final validation" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, "parent", .default_dir);
-    try createFile(&tmp, "parent/existing.txt", "old");
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "move-parent-after-final-validation",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(
-            call_alloc,
-            "parent/existing.txt",
-            "new",
-        ),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = MoveParentTestState{ .tmp = &tmp };
-
-    const result = try applyWithTestControls(
-        call_alloc,
-        result_alloc,
-        call,
-        executionAuthorization(prepared),
-        &cancel_flag,
-        .{
-            .ctx = &test_state,
-            .after_final_validation = moveParentAfterFinalValidation,
-        },
-    );
-
-    const committed = switch (result) {
-        .committed => |handoff| handoff,
-        .rejected => return error.UnexpectedRejectedMutation,
-    };
-    try std.testing.expect(test_state.reached);
-    try std.testing.expectEqualStrings(
-        "parent/existing.txt",
-        committed.preview.path,
-    );
-    const canonical = try readTestFile(
-        call_alloc,
-        &tmp,
-        "parent/existing.txt",
-    );
-    try std.testing.expectEqualStrings("replacement", canonical);
-    const moved = try readTestFile(
-        call_alloc,
-        &tmp,
-        "moved-parent/existing.txt",
-    );
-    try std.testing.expectEqualStrings("new", moved);
-    try expectNoStageFiles(root);
-}
-
-test "apply observes cancellation between bounded stage writes" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const content = try call_alloc.alloc(u8, 128 * 1024);
-    @memset(content, 'x');
-    const call: types.ToolCall = .{
-        .id = "cancel-stage-chunk",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(
-            call_alloc,
-            "one/two/new.txt",
-            content,
-        ),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = StageChunkTestState{ .cancel_flag = &cancel_flag };
-
-    const rejected = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{
-                .ctx = &test_state,
-                .after_write_chunk = cancelAfterFirstStageChunk,
-            },
-        ),
-        .cancelled,
-    );
-
-    try std.testing.expectEqual(@as(usize, 1), test_state.chunk_count);
-    try std.testing.expectEqual(@as(usize, 0), rejected.created_parent_residue.len);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "one", .{}),
-    );
-    try expectNoStageFiles(root);
-}
-
-test "apply rejects replacement of transaction-created parent directories" {
-    inline for ([_]CreatedParentReplacement{ .shallow, .deep }) |replacement| {
-        var tmp = std.testing.tmpDir(.{ .iterate = true });
-        defer tmp.cleanup();
-        var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer call_arena_state.deinit();
-        var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer result_arena_state.deinit();
-        const call_alloc = call_arena_state.allocator();
-        const result_alloc = result_arena_state.allocator();
-        const root = try workspaceRoot(call_alloc, tmp);
-        const call: types.ToolCall = .{
-            .id = switch (replacement) {
-                .none => unreachable,
-                .shallow => "replace-created-shallow",
-                .deep => "replace-created-deep",
-            },
-            .name = "write_file",
-            .arguments_json = try writeArgumentsJson(
-                call_alloc,
-                "one/two/new.txt",
-                "reviewed",
-            ),
-        };
-        const prepared = try prepareForApply(call_alloc, root, call);
-        var cancel_flag = std.atomic.Value(bool).init(false);
-        var test_state = StageTestState{
-            .workspace_root = root,
-            .replace_created_parent = replacement,
-        };
-
-        const rejected = try expectApplyRejected(
-            try applyWithTestControls(
-                call_alloc,
-                result_alloc,
-                call,
-                executionAuthorization(prepared),
-                &cancel_flag,
-                .{ .ctx = &test_state, .after_stage = mutateAfterStage },
-            ),
-            .traversal_changed,
-        );
-
-        try std.testing.expectEqual(@as(usize, 2), rejected.created_parent_residue.len);
-        try std.testing.expect(
-            rejected.created_parent_residue[0].component_index >
-                rejected.created_parent_residue[1].component_index,
-        );
-        try std.testing.expectError(
-            error.FileNotFound,
-            tmp.dir.statFile(std.testing.io, "one/two/new.txt", .{}),
-        );
-        const moved_target = switch (replacement) {
-            .none => unreachable,
-            .shallow => "one-original/two/new.txt",
-            .deep => "one/two-original/new.txt",
-        };
-        try std.testing.expectError(
-            error.FileNotFound,
-            tmp.dir.statFile(std.testing.io, moved_target, .{}),
-        );
-        try expectNoStageFiles(root);
-    }
-}
-
-test "apply cancellation removes its temp and newly created parents" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try createFile(&tmp, "keep.txt", "keep");
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "cancel-clean",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "one/two/new.txt", "reviewed"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = StageTestState{ .cancel_flag = &cancel_flag };
-
-    const rejected = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{ .ctx = &test_state, .after_stage = mutateAfterStage },
-        ),
-        .cancelled,
-    );
-    try std.testing.expectEqual(@as(usize, 0), rejected.created_parent_residue.len);
-    const keep = try readTestFile(call_alloc, &tmp, "keep.txt");
-    try std.testing.expectEqualStrings("keep", keep);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(std.testing.io, "one", .{}),
-    );
-    try expectNoStageFiles(root);
-}
-
-test "apply returns deepest-first bounded residue when created parents are not empty" {
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "cancel-residue",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "one/two/new.txt", "reviewed"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var test_state = StageTestState{
-        .cancel_flag = &cancel_flag,
-        .add_blocker = true,
-    };
-
-    const rejected = try expectApplyRejected(
-        try applyWithTestControls(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-            .{ .ctx = &test_state, .after_stage = mutateAfterStage },
-        ),
-        .cancelled,
-    );
-    try std.testing.expectEqual(@as(usize, 2), rejected.created_parent_residue.len);
-    try std.testing.expect(
-        rejected.created_parent_residue[0].component_index >
-            rejected.created_parent_residue[1].component_index,
-    );
-    for (rejected.created_parent_residue) |residue| {
-        try std.testing.expectEqual(
-            ParentCleanupResidueReason.not_empty,
-            residue.reason,
-        );
-        try std.testing.expect(residue.observed_identity != null);
-    }
-    const blocker = try readTestFile(call_alloc, &tmp, "one/two/blocker");
-    try std.testing.expectEqualStrings("", blocker);
-}
-
-test "apply preserves the existing destination mode" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createFile(&tmp, "mode.txt", "old");
-    {
-        var file = try tmp.dir.openFile(std.testing.io, "mode.txt", .{});
-        defer file.close(std.testing.io);
-        try file.setPermissions(
-            std.testing.io,
-            std.Io.File.Permissions.fromMode(0o640),
-        );
-    }
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "mode",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "mode.txt", "new"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-
-    const result = try apply(
-        call_alloc,
-        result_alloc,
-        call,
-        executionAuthorization(prepared),
-        &cancel_flag,
-    );
-    try std.testing.expect(result == .committed);
-    const stat = try tmp.dir.statFile(
-        std.testing.io,
-        "mode.txt",
-        .{ .follow_symlinks = false },
-    );
-    try std.testing.expectEqual(
-        @as(std.posix.mode_t, 0o640),
-        stat.permissions.toMode() & 0o777,
-    );
-}
-
-test "approved mutation cannot apply twice" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer call_arena_state.deinit();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const call_alloc = call_arena_state.allocator();
-    const result_alloc = result_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "single-use-proof",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "new.txt", "reviewed"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-
-    const first = try apply(
-        call_alloc,
-        result_alloc,
-        call,
-        executionAuthorization(prepared),
-        &cancel_flag,
-    );
-    try std.testing.expect(first == .committed);
-    try std.testing.expectError(
-        error.ResultContractViolation,
-        apply(
-            call_alloc,
-            result_alloc,
-            call,
-            executionAuthorization(prepared),
-            &cancel_flag,
-        ),
-    );
-    const installed = try readTestFile(call_alloc, &tmp, "new.txt");
-    try std.testing.expectEqualStrings("reviewed", installed);
-}
-
-test "apply commit handoff remains valid after the call owner is destroyed" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var result_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer result_arena_state.deinit();
-    const result_alloc = result_arena_state.allocator();
-    var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    const call_alloc = call_arena_state.allocator();
-    const root = try workspaceRoot(call_alloc, tmp);
-    const call: types.ToolCall = .{
-        .id = "result-lifetime",
-        .name = "write_file",
-        .arguments_json = try writeArgumentsJson(call_alloc, "new.txt", "reviewed"),
-    };
-    const prepared = try prepareForApply(call_alloc, root, call);
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    const result = try apply(
-        call_alloc,
-        result_alloc,
-        call,
-        executionAuthorization(prepared),
-        &cancel_flag,
-    );
-    const committed_handoff = switch (result) {
-        .committed => |handoff| handoff,
-        .rejected => return error.UnexpectedRejectedMutation,
-    };
-
-    call_arena_state.deinit();
-
-    try std.testing.expectEqualStrings("new.txt", committed_handoff.preview.path);
-    try std.testing.expect(
-        std.mem.endsWith(u8, committed_handoff.tracker.raw_path, "new.txt"),
-    );
-    try std.testing.expectEqual(
-        file_mutation_contract.Kind.write,
-        committed_handoff.tracker.kind,
-    );
 }

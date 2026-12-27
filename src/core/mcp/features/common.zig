@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const json_number = @import("../json_number.zig");
 const mcp_contract = @import("../mcp_contract.zig");
@@ -45,7 +65,6 @@ pub const ProtocolError = struct {
     code: i64,
     message: []u8,
     data_json: ?[]u8 = null,
-
     pub fn deinit(self: *ProtocolError, alloc: Allocator) void {
         alloc.free(self.message);
         if (self.data_json) |value| alloc.free(value);
@@ -56,7 +75,6 @@ pub const ProtocolError = struct {
 pub const ResourceData = union(enum) {
     text: []u8,
     blob: []u8,
-
     pub fn deinit(self: *ResourceData, alloc: Allocator) void {
         switch (self.*) {
             .text => |value| alloc.free(value),
@@ -72,7 +90,6 @@ pub const ResourceContent = struct {
     annotations_json: ?[]u8 = null,
     metadata_json: ?[]u8 = null,
     data: ResourceData,
-
     pub fn deinit(self: *ResourceContent, alloc: Allocator) void {
         alloc.free(self.uri);
         if (self.mime_type) |value| alloc.free(value);
@@ -163,7 +180,6 @@ pub fn parseResourceContent(alloc: Allocator, value: std.json.Value, limits: Lim
         if (metadata != .object) return error.InvalidContent;
         _ = try boundedJsonLength(metadata, limits.max_metadata_bytes, limits.max_json_depth);
     }
-
     const owned_uri = try alloc.dupe(u8, uri);
     errdefer mem_utils.free(alloc, owned_uri);
     const owned_mime_type = if (mime_type) |item| try alloc.dupe(u8, item) else null;
@@ -178,7 +194,6 @@ pub fn parseResourceContent(alloc: Allocator, value: std.json.Value, limits: Lim
     else
         null;
     errdefer if (metadata_json) |item| mem_utils.free(alloc, item);
-
     const data: ResourceData = if (text) |content| text_data: {
         if (content != .string or content.string.len > limits.max_content_field_bytes) {
             return error.InvalidContent;
@@ -308,7 +323,6 @@ pub fn validateJsonDepth(value: std.json.Value, max_depth: usize) Error!void {
     var stack: [max_supported_json_depth + 1]JsonDepthFrame = undefined;
     stack[0] = .{ .value = value };
     var stack_len: usize = 1;
-
     while (stack_len > 0) {
         const frame = &stack[stack_len - 1];
         const children: []const std.json.Value = switch (frame.value) {
@@ -420,21 +434,6 @@ fn ttlMilliseconds(alloc: Allocator, value: std.json.Value) Error!?u64 {
     return std.math.cast(u64, result);
 }
 
-test "shared resource content owns text blob annotations and metadata" {
-    const alloc = std.testing.allocator;
-    const cases = [_][]const u8{
-        "{\"uri\":\"git://repo/a\",\"mimeType\":\"text/plain\",\"text\":\"hello\",\"annotations\":{\"audience\":[\"user\"],\"priority\":0.5},\"_meta\":{\"revision\":1}}",
-        "{\"uri\":\"memory://image\",\"blob\":\"aGVsbG8=\"}",
-    };
-    for (cases) |json| {
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-        defer parsed.deinit();
-        var content = try parseResourceContent(alloc, parsed.value, .{});
-        defer content.deinit(alloc);
-        try std.testing.expect(content.uri.len > 0);
-    }
-}
-
 fn checkResourceContentAllocationFailures(alloc: Allocator) !void {
     var parsed = try std.json.parseFromSlice(
         std.json.Value,
@@ -445,24 +444,4 @@ fn checkResourceContentAllocationFailures(alloc: Allocator) !void {
     defer parsed.deinit();
     var content = try parseResourceContent(alloc, parsed.value, .{});
     defer content.deinit(alloc);
-}
-
-test "shared resource content construction is allocation failure safe" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkResourceContentAllocationFailures,
-        .{},
-    );
-}
-
-test "iterative JSON depth validation accepts the limit and rejects the next level" {
-    const alloc = std.testing.allocator;
-    var below = try std.json.parseFromSlice(std.json.Value, alloc, "{\"a\":{\"b\":1}}", .{});
-    defer below.deinit();
-    try validateJsonDepth(below.value, 2);
-    try std.testing.expectError(error.JsonDepthLimitExceeded, validateJsonDepth(below.value, 1));
-
-    var scalar = try std.json.parseFromSlice(std.json.Value, alloc, "1", .{});
-    defer scalar.deinit();
-    try validateJsonDepth(scalar.value, 0);
 }

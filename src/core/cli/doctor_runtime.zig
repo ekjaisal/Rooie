@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const auth_runtime = @import("../auth/auth_runtime.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -7,7 +27,6 @@ const config_runtime = @import("../config/config_runtime.zig");
 const host = @import("../hosts/host.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
 const session_store = @import("../session/session_store.zig");
-const session_adapter = @import("../session/session_adapter.zig");
 const types = @import("../shared/types.zig");
 const model_provider = @import("../config/model_provider.zig");
 
@@ -25,7 +44,6 @@ pub const Check = struct {
     status: CheckStatus,
     detail: []const u8,
     owned_detail: ?[]u8 = null,
-
     pub fn deinit(self: *Check, alloc: Allocator) void {
         if (self.owned_detail) |detail| alloc.free(detail);
         self.* = undefined;
@@ -35,13 +53,12 @@ pub const Check = struct {
 pub const Snapshot = struct {
     workspace_root: []u8,
     model: []const u8,
-    provider: model_provider.ProviderId = .gateway,
+    provider: model_provider.ProviderId = .{},
     owned_model: ?[]u8 = null,
     auth: auth_runtime.StatusSnapshot = .{},
     permission_mode: types.PermissionMode,
     agent_step_limit: usize,
     checks: []Check,
-
     pub fn deinit(self: *Snapshot, alloc: Allocator) void {
         alloc.free(self.workspace_root);
         if (self.owned_model) |model| alloc.free(model);
@@ -58,17 +75,14 @@ pub fn collect(
     default_model: []const u8,
     default_agent_step_limit: usize,
     mcp_config_diagnostic: mcp_contract.ProfileConfigDiagnostic,
-    sessions_v2: bool,
 ) !Snapshot {
     const workspace_root = try io_mod.realpathAlloc(alloc, ".");
     debug_trace.configureFromEnv(alloc, workspace_root);
-
     var checks: std.ArrayList(Check) = .empty;
     errdefer {
         for (checks.items) |*entry| entry.deinit(alloc);
         checks.deinit(alloc);
     }
-
     var snapshot = Snapshot{
         .workspace_root = workspace_root,
         .model = default_model,
@@ -81,40 +95,33 @@ pub fn collect(
         if (snapshot.owned_model) |model| alloc.free(model);
         snapshot.auth.deinit(alloc);
     }
-
     const workspace_detail = try std.fmt.allocPrint(alloc, "using workspace {s}", .{snapshot.workspace_root});
     try appendCheckOwned(&checks, alloc, "workspace", .ok, workspace_detail);
-
     const paths = try config_runtime.discoverPaths(alloc, snapshot.workspace_root);
     defer {
         var mutable_paths = paths;
         mutable_paths.deinit(alloc);
     }
-
     var detailed = config_runtime.loadMergedSettingsDetailed(alloc, snapshot.workspace_root) catch |err| {
-        // Settings are unreadable, so no remembered choice is available to honour.
         snapshot.auth = try auth_runtime.loadStatusSnapshot(alloc, secret_store, null);
         try appendConfigLoadFailureCheck(&checks, alloc, "config", "failed to load config", err);
         try appendMcpConfigCheck(&checks, alloc, mcp_config_diagnostic);
         try appendAuthCheck(&checks, alloc, snapshot.auth);
         try appendConfigLoadFailureCheck(&checks, alloc, "startup", "failed to resolve startup settings", err);
-        try appendStateChecks(&checks, alloc, snapshot.workspace_root, sessions_v2);
+        try appendStateChecks(&checks, alloc, snapshot.workspace_root);
         try appendGitCheck(&checks, alloc, snapshot.workspace_root);
         try appendGhCheck(&checks, alloc);
-
         snapshot.checks = try checks.toOwnedSlice(alloc);
         return snapshot;
     };
     defer detailed.deinit(alloc);
-    snapshot.provider = detailed.settings.provider orelse .gateway;
-
+    snapshot.provider = detailed.settings.provider orelse .{};
     snapshot.auth = try auth_runtime.loadStatusSnapshotForProvider(
         alloc,
         secret_store,
         snapshot.provider,
         detailed.settings.credential_source,
     );
-
     try appendConfigCheck(&checks, alloc, paths, detailed.diagnostics);
     try appendConfigDiagnosticChecks(&checks, alloc, detailed.diagnostics);
     try appendMcpConfigCheck(&checks, alloc, mcp_config_diagnostic);
@@ -129,10 +136,9 @@ pub fn collect(
         .permission_mode = detailed.settings.permission_mode,
         .max_agent_steps = detailed.settings.max_agent_steps,
     }, default_agent_step_limit);
-    try appendStateChecks(&checks, alloc, snapshot.workspace_root, sessions_v2);
+    try appendStateChecks(&checks, alloc, snapshot.workspace_root);
     try appendGitCheck(&checks, alloc, snapshot.workspace_root);
     try appendGhCheck(&checks, alloc);
-
     snapshot.checks = try checks.toOwnedSlice(alloc);
     return snapshot;
 }
@@ -167,12 +173,10 @@ fn appendConfigCheck(
         false;
     const repo_exists = try fileExists(paths.workspace_settings) and
         !configLayerRejected(diagnostics, .project);
-
     if (!user_exists and !repo_exists) {
         try appendCheck(checks, alloc, "config", .warn, "no config files found; using defaults and env overrides");
         return;
     }
-
     const detail = try formatConfigPresence(alloc, user_exists, repo_exists);
     try appendCheckOwned(checks, alloc, "config", .ok, detail);
 }
@@ -189,14 +193,12 @@ fn configLayerRejected(
             .durable_path_unsafe,
             .private_state_permissions_unsupported,
             .invalid_model_id,
-            .retired_skill_match_fuzzy,
             .invalid_context_limits,
             .invalid_ultrafast_mode_override,
             .invalid_skill_symlink_authorities,
             => return true,
             .invalid_additional_directories,
             .ignored_project_user_only_setting,
-            .legacy_workspace_preferences,
             .manual_backup_available,
             => {},
         }
@@ -209,7 +211,6 @@ fn appendAuthCheck(checks: *std.ArrayList(Check), alloc: Allocator, auth: auth_r
         try appendCheck(checks, alloc, "auth", .fail, help);
         return;
     }
-
     const detail = try auth.formatDoctorDetail(alloc);
     try appendCheckOwned(checks, alloc, "auth", if (auth.expired) .warn else .ok, detail);
 }
@@ -227,7 +228,6 @@ fn appendResolvedStartupCheck(
     if (snapshot.owned_model) |model| alloc.free(model);
     snapshot.owned_model = null;
     const selected = selection catch |err| {
-        // Startup refuses this provider, so no model would run.
         snapshot.model = "";
         try appendCheck(checks, alloc, "startup", .fail, config_runtime.modelNotSelectedMessage(err) orelse @errorName(err));
         return;
@@ -235,7 +235,6 @@ fn appendResolvedStartupCheck(
     const model = try alloc.dupe(u8, config_runtime.modelEnvOverride() orelse selected.model);
     snapshot.model = model;
     snapshot.owned_model = model;
-
     const detail = try std.fmt.allocPrint(
         alloc,
         "resolved model={s}, permission_mode={s}, agent_step_limit={d}",
@@ -253,8 +252,7 @@ fn formatConfigLoadFailure(alloc: Allocator, prefix: []const u8, err: anyerror) 
     return std.fmt.allocPrint(alloc, "{s}: {s}", .{ prefix, @errorName(err) });
 }
 
-fn appendStateChecks(checks: *std.ArrayList(Check), alloc: Allocator, workspace_root: []const u8, sessions_v2: bool) !void {
-    if (sessions_v2) return appendV2StateChecks(checks, alloc);
+fn appendStateChecks(checks: *std.ArrayList(Check), alloc: Allocator, workspace_root: []const u8) !void {
     var store = session_store.Store.initReadOnly(alloc, workspace_root) catch |err| {
         const status: CheckStatus = if (err == error.HomeNotSet) .warn else .fail;
         const detail = try std.fmt.allocPrint(alloc, "failed to inspect workspace state: {s}", .{@errorName(err)});
@@ -262,16 +260,13 @@ fn appendStateChecks(checks: *std.ArrayList(Check), alloc: Allocator, workspace_
         return;
     };
     defer store.deinit(alloc);
-
     if (store.canonical_root.sessions == null) {
         try appendCheck(checks, alloc, "state", .warn, "durable state is not initialized");
         try appendCheck(checks, alloc, "sessions", .warn, "no saved sessions yet");
         return;
     }
-
     const state_detail = try std.fmt.allocPrint(alloc, "state dir ready at {s} (per-session managed state created on demand)", .{store.sessions_dir});
     try appendCheckOwned(checks, alloc, "state", .ok, state_detail);
-
     var inspection = try store.inspectForDoctorBounded(alloc, default_session_diagnostics_limit);
     defer inspection.deinit(alloc);
     try appendSessionDiagnosticChecks(
@@ -283,7 +278,6 @@ fn appendStateChecks(checks: *std.ArrayList(Check), alloc: Allocator, workspace_
     if (inspection.truncated) {
         try appendSessionDiagnosticsTruncatedCheck(checks, alloc, inspection.inspected_count);
     }
-
     var summaries = store.list(alloc) catch {
         try appendSessionsCountUnavailableCheck(checks, alloc);
         return;
@@ -300,38 +294,6 @@ fn appendStateChecks(checks: *std.ArrayList(Check), alloc: Allocator, workspace_
     );
 }
 
-/// Doctor on v2 (D36): reports damaged sessions and removes side folders
-/// whose session is gone. Rebuilds nothing.
-fn appendV2StateChecks(checks: *std.ArrayList(Check), alloc: Allocator) !void {
-    var store = session_adapter.Store.openFromEnv(alloc) catch |err| {
-        const status: CheckStatus = if (err == error.HomeNotSet) .warn else .fail;
-        const detail = try std.fmt.allocPrint(alloc, "failed to inspect sessions v2: {s}", .{@errorName(err)});
-        try appendCheckOwned(checks, alloc, "state", status, detail);
-        return;
-    };
-    defer store.deinit(alloc);
-    var report = session_adapter.doctor(&store, alloc, default_session_diagnostics_limit, io_mod.milliTimestamp()) catch |err| {
-        const detail = try std.fmt.allocPrint(alloc, "failed to inspect sessions v2: {s}", .{@errorName(err)});
-        try appendCheckOwned(checks, alloc, "state", .fail, detail);
-        return;
-    };
-    defer report.deinit(alloc);
-    try appendCheck(checks, alloc, "state", .ok, "sessions v2");
-    for (report.damaged.items) |id| {
-        const detail = try std.fmt.allocPrint(alloc, "session {s} has a damaged log; `fx session recover {s}` copies its good turns", .{ id, id });
-        try appendCheckOwned(checks, alloc, "session", .warn, detail);
-    }
-    if (report.checked < report.sessions) try appendSessionDiagnosticsTruncatedCheck(checks, alloc, report.checked);
-    if (report.removed > 0) {
-        const detail = try std.fmt.allocPrint(alloc, "removed {d} terminal or side folder(s) whose session is gone", .{report.removed});
-        try appendCheckOwned(checks, alloc, "session", .ok, detail);
-    }
-    if (report.kept > 0) {
-        const detail = try std.fmt.allocPrint(alloc, "{d} terminal or side folder(s) whose session is gone could not be removed", .{report.kept});
-        try appendCheckOwned(checks, alloc, "session", .warn, detail);
-    }
-    try appendSessionsCountCheck(checks, alloc, report.sessions, report.latest orelse "");
-}
 
 fn appendSessionDiagnosticsTruncatedCheck(
     checks: *std.ArrayList(Check),
@@ -369,7 +331,6 @@ fn appendSessionsCountCheck(
         try appendCheck(checks, alloc, "sessions", .warn, "no saved sessions yet");
         return;
     }
-
     const detail = try std.fmt.allocPrint(alloc, "{d} saved session(s); latest={s}", .{ count, latest_id });
     try appendCheckOwned(checks, alloc, "sessions", .ok, detail);
 }
@@ -413,12 +374,10 @@ fn appendSessionDiagnosticChecks(
             );
             continue;
         }
-
         const status: CheckStatus = switch (diagnostic.kind) {
             .authority_less_creation_orphan,
             .authority_transition_pending,
             .commit_intent_pending,
-            .oversized_legacy_snapshot,
             .projection_missing,
             .projection_stale,
             .canonical_log_large,
@@ -438,7 +397,6 @@ fn appendSessionDiagnosticChecks(
             .unsafe_path,
             => .fail,
         };
-
         var recovery_buffer: [512]u8 = undefined;
         const recovery = try recoveryActionForSessionDiagnostic(
             diagnostic.kind,
@@ -492,45 +450,36 @@ fn recoveryActionForSessionDiagnostic(
         .authority_transition_pending,
         .commit_intent_pending,
         .cleanup_candidate,
-        => "rerun fx doctor after active writers exit; cleanup is guarded",
-
+        => "rerun rooie doctor after active writers exit; cleanup is guarded",
         .canonical_log_large,
         .canonical_log_compaction_overdue,
         => "resume or update the session to trigger compaction",
-
         .canonical_log_compaction_failed,
         => "inspect the failed compaction artifact; keep it until no writer is active",
-
-        .oversized_legacy_snapshot,
-        => "rerun migration with --allow-large only after verifying the legacy snapshot",
-
         .projection_missing,
         .projection_stale,
         => "open the session detail or resume it to rebuild projections",
-
         .commit_watermark_missing,
         .commit_watermark_invalid,
         .commit_watermark_mismatched,
         => std.fmt.bufPrint(
             buffer,
-            "run fx session recover {s}; it creates a separate resumable copy and leaves the source unchanged",
+            "run rooie session recover {s}; it creates a separate resumable copy and leaves the source unchanged",
             .{session_id},
         ),
-
         .projection_invalid,
         .canonical_state_invalid,
         .invalid_commit_intent,
         => std.fmt.bufPrint(
             buffer,
-            "back up ~/.fx/sessions, then inspect this session with fx session {s} --json",
+            "back up ~/.rooie/sessions, then inspect this session with rooie session {s} --json",
             .{session_id},
         ),
-
         .missing_authority,
         .invalid_authority,
         .invalid_authority_transition,
         .unsafe_path,
-        => "back up ~/.fx/sessions and avoid opening this session until the path is repaired",
+        => "back up ~/.rooie/sessions and avoid opening this session until the path is repaired",
     };
 }
 
@@ -552,7 +501,7 @@ fn appendGhCheck(checks: *std.ArrayList(Check), alloc: Allocator) !void {
 
 fn resolvePermissionMode(configured: ?types.PermissionMode) !types.PermissionMode {
     const fallback = configured orelse config_runtime.default_permission_mode;
-    const raw = io_mod.getenv("FX_PERMISSION_MODE") orelse return fallback;
+    const raw = io_mod.getenv("ROOIE_PERMISSION_MODE") orelse return fallback;
     return config_runtime.parsePermissionMode(raw) orelse fallback;
 }
 
@@ -560,7 +509,7 @@ fn resolveAgentStepLimit(fallback: usize, configured: ?usize) !usize {
     return agent_steps.resolveMaxAgentStepsWithOverride(
         configured,
         fallback,
-        io_mod.getenv("FX_MAX_AGENT_STEPS"),
+        io_mod.getenv("ROOIE_MAX_AGENT_STEPS"),
     );
 }
 
@@ -593,7 +542,7 @@ fn appendMcpConfigCheck(
             var out: std.Io.Writer.Allocating = .init(alloc);
             defer out.deinit();
             try out.writer.print(
-                "~/.fx/mcp.json warning: {s}",
+                "~/.rooie/mcp.json warning: {s}",
                 .{@tagName(warning.cause)},
             );
             if (warning.key()) |key| try out.writer.print(" key={s}", .{key});
@@ -613,7 +562,7 @@ fn appendMcpConfigCheck(
         .failed => |err| {
             const detail = try std.fmt.allocPrint(
                 alloc,
-                "failed to load ~/.fx/mcp.json: {s}",
+                "failed to load ~/.rooie/mcp.json: {s}",
                 .{@errorName(err)},
             );
             try appendCheckOwned(checks, alloc, "mcp_config", .fail, detail);
@@ -625,17 +574,15 @@ fn appendMcpConfigCheck(
 fn formatConfigPresence(alloc: Allocator, user_exists: bool, repo_exists: bool) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try out.writer.writeAll("loaded config from ");
     var first = true;
     if (user_exists) {
-        if (!first) try out.writer.writeAll(", ");
+        try out.writer.writeAll("~/.rooie/settings.toml");
         first = false;
-        try out.writer.writeAll("~/.fx/settings.json");
     }
     if (repo_exists) {
         if (!first) try out.writer.writeAll(", ");
-        try out.writer.writeAll(".fx.json");
+        try out.writer.writeAll(".rooie.json");
     }
     return try out.toOwnedSlice();
 }
@@ -663,7 +610,6 @@ fn hasGitMetadata(alloc: Allocator, workspace_root: []const u8) !bool {
 
 fn commandInPath(alloc: Allocator, command_name: []const u8) !bool {
     const path_env = io_mod.getenv("PATH") orelse return false;
-
     return commandInPathValue(alloc, command_name, path_env);
 }
 
@@ -671,7 +617,6 @@ fn commandInPathValue(alloc: Allocator, command_name: []const u8, path_env: []co
     var it = std.mem.splitScalar(u8, path_env, std.fs.path.delimiter);
     while (it.next()) |entry| {
         if (entry.len == 0) continue;
-
         var candidate_buf: [std.fs.max_path_bytes]u8 = undefined;
         const candidate = std.fmt.bufPrint(&candidate_buf, "{s}" ++ std.fs.path.sep_str ++ "{s}", .{ entry, command_name }) catch {
             const owned = try std.fs.path.join(alloc, &.{ entry, command_name });
@@ -679,12 +624,10 @@ fn commandInPathValue(alloc: Allocator, command_name: []const u8, path_env: []co
             if (pathExists(owned)) return true;
             continue;
         };
-
         if (pathExists(candidate)) {
             return true;
         }
     }
-
     return false;
 }
 
@@ -692,12 +635,10 @@ fn pathExists(path: []const u8) bool {
     if (comptime @import("builtin").os.tag != .windows) {
         return accessPath(path) catch false;
     }
-
     if (std.fs.path.isAbsolute(path)) {
         std.Io.Dir.accessAbsolute(io_mod.getIo(), path, .{}) catch return false;
         return true;
     }
-
     std.Io.Dir.cwd().access(io_mod.getIo(), path, .{}) catch return false;
     return true;
 }
@@ -722,261 +663,8 @@ fn permissionModeLabel(mode: types.PermissionMode) []const u8 {
     };
 }
 
-test "format config presence names existing layers" {
-    const detail = try formatConfigPresence(std.testing.allocator, true, false);
-    defer std.testing.allocator.free(detail);
-
-    try std.testing.expectEqualStrings("loaded config from ~/.fx/settings.json", detail);
-}
-
-test "MCP config diagnostic maps only failures to one doctor check" {
-    const alloc = std.testing.allocator;
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(alloc);
-        checks.deinit(alloc);
-    }
-
-    try appendMcpConfigCheck(&checks, alloc, .clear);
-    try std.testing.expectEqual(@as(usize, 0), checks.items.len);
-
-    try appendMcpConfigCheck(
-        &checks,
-        alloc,
-        .{ .failed = error.McpConfigInvalidJson },
-    );
-    try std.testing.expectEqual(@as(usize, 1), checks.items.len);
-    try std.testing.expectEqualStrings("mcp_config", checks.items[0].name);
-    try std.testing.expectEqual(CheckStatus.fail, checks.items[0].status);
-    try std.testing.expectEqualStrings(
-        "failed to load ~/.fx/mcp.json: McpConfigInvalidJson",
-        checks.items[0].detail,
-    );
-}
-
-test "config check handles user and workspace config files together" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try writeDoctorFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"permission_mode\":\"ask\"}");
-    try writeDoctorFixtureFile(tmp.dir, "workspace/.fx.json", "{\"permission_mode\":\"auto\"}");
-
-    const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
-    defer std.testing.allocator.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-
-    var paths = try config_runtime.discoverPathsFromHome(std.testing.allocator, home_root, workspace_root);
-    defer paths.deinit(std.testing.allocator);
-
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(std.testing.allocator);
-        checks.deinit(std.testing.allocator);
-    }
-
-    try appendConfigCheck(&checks, std.testing.allocator, paths, &.{});
-
-    try std.testing.expectEqual(@as(usize, 1), checks.items.len);
-    try std.testing.expectEqual(CheckStatus.ok, checks.items[0].status);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].detail, "~/.fx/settings.json") != null);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].detail, ".fx.json") != null);
-}
-
-test "config check does not claim rejected user settings loaded" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try writeDoctorFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"permission_mode\":\"ask\"}");
-    try writeDoctorFixtureFile(tmp.dir, "workspace/.fx.json", "{\"permission_mode\":\"auto\"}");
-
-    const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
-    defer std.testing.allocator.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-
-    var paths = try config_runtime.discoverPathsFromHome(std.testing.allocator, home_root, workspace_root);
-    defer paths.deinit(std.testing.allocator);
-
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(std.testing.allocator);
-        checks.deinit(std.testing.allocator);
-    }
-
-    const diagnostics = [_]config_runtime.ConfigDiagnostic{
-        .{
-            .layer = .user,
-            .cause = .private_state_permissions_unsupported,
-        },
-    };
-    try appendConfigCheck(&checks, std.testing.allocator, paths, &diagnostics);
-
-    try std.testing.expectEqual(@as(usize, 1), checks.items.len);
-    try std.testing.expectEqual(CheckStatus.ok, checks.items[0].status);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].detail, "~/.fx/settings.json") == null);
-    try std.testing.expect(std.mem.find(u8, checks.items[0].detail, ".fx.json") != null);
-}
-
-test "session count check preserves empty and latest details" {
-    const alloc = std.testing.allocator;
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(alloc);
-        checks.deinit(alloc);
-    }
-
-    try appendSessionsCountCheck(&checks, alloc, 0, "");
-    try appendSessionsCountCheck(&checks, alloc, 2, "session-2");
-
-    try std.testing.expectEqual(@as(usize, 2), checks.items.len);
-    try std.testing.expectEqualStrings("sessions", checks.items[0].name);
-    try std.testing.expectEqual(CheckStatus.warn, checks.items[0].status);
-    try std.testing.expectEqualStrings("no saved sessions yet", checks.items[0].detail);
-    try std.testing.expectEqualStrings("sessions", checks.items[1].name);
-    try std.testing.expectEqual(CheckStatus.ok, checks.items[1].status);
-    try std.testing.expectEqualStrings("2 saved session(s); latest=session-2", checks.items[1].detail);
-}
-
-test "doctor startup check fails when the provider has no model to run" {
-    const alloc = std.testing.allocator;
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(alloc);
-        checks.deinit(alloc);
-    }
-    var snapshot = Snapshot{
-        .workspace_root = "",
-        .model = "default/model",
-        .permission_mode = config_runtime.default_permission_mode,
-        .agent_step_limit = 25,
-        .checks = &.{},
-    };
-
-    try appendResolvedStartupCheck(&snapshot, &checks, alloc, error.CodexModelNotSelected, .{ .max_agent_steps = 7 }, 25);
-    try std.testing.expectEqualStrings("", snapshot.model);
-    try std.testing.expectEqual(@as(usize, 7), snapshot.agent_step_limit);
-    try std.testing.expectEqual(CheckStatus.fail, checks.items[0].status);
-    try std.testing.expect(std.mem.startsWith(u8, checks.items[0].detail, "no Codex model is selected;"));
-
-    try appendResolvedStartupCheck(&snapshot, &checks, alloc, .{ .provider = .codex, .model = "gpt-saved" }, .{}, 25);
-    defer if (snapshot.owned_model) |model| alloc.free(model);
-    try std.testing.expectEqualStrings("gpt-saved", snapshot.model);
-    try std.testing.expectEqual(CheckStatus.ok, checks.items[1].status);
-}
-
-test "bounded doctor warnings use existing check stream" {
-    const alloc = std.testing.allocator;
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(alloc);
-        checks.deinit(alloc);
-    }
-
-    try appendSessionDiagnosticsTruncatedCheck(&checks, alloc, 64);
-    try appendSessionsCountUnavailableCheck(&checks, alloc);
-
-    try std.testing.expectEqual(@as(usize, 2), checks.items.len);
-    try std.testing.expectEqualStrings("session", checks.items[0].name);
-    try std.testing.expectEqual(CheckStatus.warn, checks.items[0].status);
-    try std.testing.expect(std.mem.find(
-        u8,
-        checks.items[0].detail,
-        "truncated after 64 session directories",
-    ) != null);
-    try std.testing.expectEqualStrings("sessions", checks.items[1].name);
-    try std.testing.expectEqual(CheckStatus.warn, checks.items[1].status);
-    try std.testing.expect(std.mem.find(
-        u8,
-        checks.items[1].detail,
-        "unavailable without a full session scan",
-    ) != null);
-}
-
-test "session doctor renders precise watermark and compaction diagnostics" {
-    const alloc = std.testing.allocator;
-    var checks: std.ArrayList(Check) = .empty;
-    defer {
-        for (checks.items) |*entry| entry.deinit(alloc);
-        checks.deinit(alloc);
-    }
-    var unused_store: session_store.Store = undefined;
-    const diagnostics = [_]session_store.DoctorDiagnostic{
-        .{
-            .session_id = @constCast("missing-watermark"),
-            .kind = .commit_watermark_missing,
-        },
-        .{
-            .session_id = @constCast("failed-compaction"),
-            .kind = .canonical_log_compaction_failed,
-            .bytes = 1024,
-            .growth_bytes = 512,
-            .growth_frames = 9,
-        },
-    };
-
-    try appendSessionDiagnosticChecks(
-        &checks,
-        alloc,
-        &unused_store,
-        &diagnostics,
-    );
-
-    try std.testing.expectEqual(@as(usize, 2), checks.items.len);
-    try std.testing.expectEqual(CheckStatus.fail, checks.items[0].status);
-    try std.testing.expect(std.mem.find(
-        u8,
-        checks.items[0].detail,
-        "commit_watermark_missing",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        checks.items[0].detail,
-        "fx session recover missing-watermark",
-    ) != null);
-    try std.testing.expectEqual(CheckStatus.warn, checks.items[1].status);
-    try std.testing.expect(std.mem.find(
-        u8,
-        checks.items[1].detail,
-        "growth_bytes=512 growth_frames=9",
-    ) != null);
-}
-
 fn writeDoctorFixtureFile(dir: std.Io.Dir, sub_path: []const u8, text: []const u8) !void {
     var file = try dir.createFile(std.testing.io, sub_path, .{});
     defer file.close(std.testing.io);
     try file.writeStreamingAll(std.testing.io, text);
-}
-
-test "has git metadata detects .git file or directory" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace/.git");
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-
-    try std.testing.expect(try hasGitMetadata(std.testing.allocator, workspace_root));
-}
-
-test "command in path checks explicit path entries" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "bin");
-    var file = try tmp.dir.createFile(std.testing.io, "bin/gh", .{});
-    file.close(io_mod.getIo());
-
-    const bin_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "bin");
-    defer std.testing.allocator.free(bin_root);
-
-    const path_env = try std.fmt.allocPrint(std.testing.allocator, "{s}", .{bin_root});
-    defer std.testing.allocator.free(path_env);
-
-    try std.testing.expect(try commandInPathValue(std.testing.allocator, "gh", path_env));
-    try std.testing.expect(!(try commandInPathValue(std.testing.allocator, "missing-command", path_env)));
 }

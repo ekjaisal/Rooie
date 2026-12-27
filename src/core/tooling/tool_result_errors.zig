@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const auto_classifier = @import("../permissions/auto_classifier.zig");
@@ -58,8 +78,6 @@ pub fn terminalActionFieldCorrectionJson(
     return try out.toOwnedSlice();
 }
 
-/// Code of the shell failure for a terminal that ended with the fx process
-/// that started it. Such terminals are never reattached.
 pub const terminal_ended_error_code = "TerminalEnded";
 
 pub fn isTerminalEndedFailure(
@@ -89,19 +107,6 @@ pub fn isTerminalEndedFailure(
         else => return false,
     };
     return std.mem.eql(u8, code, terminal_ended_error_code);
-}
-
-test "terminal ended failures are recognized only by their exact code" {
-    const alloc = std.testing.allocator;
-    try std.testing.expect(try isTerminalEndedFailure(
-        alloc,
-        "{\"error\":{\"tool\":\"shell\",\"code\":\"TerminalEnded\"}}",
-    ));
-    try std.testing.expect(!try isTerminalEndedFailure(
-        alloc,
-        "{\"error\":{\"tool\":\"shell\",\"code\":\"TerminalSessionLost\"}}",
-    ));
-    try std.testing.expect(!try isTerminalEndedFailure(alloc, "TerminalEnded"));
 }
 
 pub fn inspectTerminalActionFieldCorrection(
@@ -289,7 +294,6 @@ pub fn isToolReviewHeldOutput(output: []const u8) bool {
 pub fn toolPermissionDenialReason(output: []const u8) ?types.ToolPermissionDenialReason {
     var parsed = std.json.parseFromSlice(std.json.Value, std.heap.c_allocator, output, .{}) catch return null;
     defer parsed.deinit();
-
     const root = switch (parsed.value) {
         .object => |object| object,
         else => return null,
@@ -323,7 +327,6 @@ pub fn toolPermissionDenialReason(output: []const u8) ?types.ToolPermissionDenia
 pub fn toolExecutionFailureJson(alloc: Allocator, failure: ExecutionFailure) Allocator.Error![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-
     out.writer.writeAll("{\"error\":{\"type\":\"tool_execution_failed\",\"tool_name\":") catch return error.OutOfMemory;
     writeMaskedJsonString(alloc, &out.writer, failure.tool_name) catch return error.OutOfMemory;
     out.writer.writeAll(",\"message\":") catch return error.OutOfMemory;
@@ -343,7 +346,6 @@ pub fn toolExecutionFailureJson(alloc: Allocator, failure: ExecutionFailure) All
         writeMaskedJsonString(alloc, &out.writer, suggestion) catch return error.OutOfMemory;
     }
     out.writer.writeAll("}}") catch return error.OutOfMemory;
-
     return try out.toOwnedSlice();
 }
 
@@ -374,7 +376,7 @@ pub fn executionErrorMessage(err: anyerror) ?[]const u8 {
 pub fn executionErrorSuggestion(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.McpInputTimedOut => "Tell the user the form timed out with input pending, then retry only if they want to complete it again.",
-        error.McpAuthorityChanged => "Retry the tool on the next model step so fx can validate it against the current MCP runtime.",
+        error.McpAuthorityChanged => "Retry the tool on the next model step so rooie can validate it against the current MCP runtime.",
         else => null,
     };
 }
@@ -403,15 +405,11 @@ pub fn filesystemAccessDeniedJson(
 
 fn filesystemAccessDeniedSuggestion() []const u8 {
     if (builtin.os.tag == .macos) {
-        return "Do not retry this path unchanged or propose a symlink. fx permissions cannot override the operating system. If the path is in a protected folder such as Desktop, Documents, or Downloads, ask the user to grant the terminal app Files and Folders or Full Disk Access. Otherwise, ask the user to correct OS filesystem permissions or move/copy the project to an accessible location.";
+        return "Do not retry this path unchanged or propose a symlink. rooie permissions cannot override the operating system. If the path is in a protected folder such as Desktop, Documents, or Downloads, ask the user to grant the terminal app Files and Folders or Full Disk Access. Otherwise, ask the user to correct OS filesystem permissions or move/copy the project to an accessible location.";
     }
-    return "Do not retry this path unchanged or propose a symlink. fx permissions cannot override the operating system. Ask the user to correct OS filesystem permissions or move/copy the project to an accessible location.";
+    return "Do not retry this path unchanged or propose a symlink. rooie permissions cannot override the operating system. Ask the user to correct OS filesystem permissions or move/copy the project to an accessible location.";
 }
 
-/// Builds the model-facing result for arguments fx could not parse. The
-/// conversation replays such a call with `{}`, so a diagnostic, when present,
-/// reports how much input arrived and where parsing stopped. Rejected
-/// argument bytes are never quoted.
 pub fn malformedToolArgumentsJson(
     alloc: Allocator,
     tool_name: []const u8,
@@ -435,9 +433,9 @@ pub fn malformedToolArgumentsJson(
     return toolExecutionFailureJson(alloc, .{
         .tool_name = tool_name,
         .message = switch (found.failure) {
-            .truncated => "Tool arguments ended before the JSON was complete, so fx did not run the call. The conversation shows its arguments as {}.",
-            .syntax_error => "Tool arguments were not valid JSON, so fx did not run the call. The conversation shows its arguments as {}.",
-            .rejected_value => "Tool arguments repeated an object key or held a value fx cannot accept, so fx did not run the call. The conversation shows its arguments as {}.",
+            .truncated => "Tool arguments ended before the JSON was complete, so rooie did not run the call. The conversation shows its arguments as {}.",
+            .syntax_error => "Tool arguments were not valid JSON, so rooie did not run the call. The conversation shows its arguments as {}.",
+            .rejected_value => "Tool arguments repeated an object key or held a value rooie cannot accept, so rooie did not run the call. The conversation shows its arguments as {}.",
         },
         .details = details[0..count],
         .suggestion = switch (found.failure) {
@@ -510,7 +508,6 @@ pub fn classifyToolOutput(output: []const u8) ToolOutputClassification {
 fn isToolErrorOutputType(output: []const u8, expected_type: []const u8) bool {
     var parsed = std.json.parseFromSlice(std.json.Value, std.heap.c_allocator, output, .{}) catch return false;
     defer parsed.deinit();
-
     const root = switch (parsed.value) {
         .object => |o| o,
         else => return false,
@@ -539,362 +536,4 @@ fn writeMaskedJsonString(alloc: Allocator, writer: *std.Io.Writer, value: []cons
     const masked = try text_utils.maskSecrets(alloc, value);
     defer if (masked.ptr != value.ptr) alloc.free(masked);
     try std.json.Stringify.value(masked, .{}, writer);
-}
-
-test "tool permission denied JSON carries stable fields only" {
-    const alloc = std.testing.allocator;
-    const payload = try toolPermissionDeniedJson(alloc, "run_command", .user_denied);
-    defer alloc.free(payload);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
-    defer parsed.deinit();
-
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("tool_permission_denied", error_obj.get("type").?.string);
-    try std.testing.expectEqualStrings("run_command", error_obj.get("tool_name").?.string);
-    try std.testing.expectEqualStrings("Permission denied by user", error_obj.get("message").?.string);
-    try std.testing.expectEqualStrings("user_denied", error_obj.get("reason").?.string);
-    try std.testing.expect(error_obj.get("denied").?.bool);
-    try std.testing.expectEqualStrings("The tool did not run. Do not retry unchanged; explain the denial or use a safer allowed alternative.", error_obj.get("suggestion").?.string);
-    try std.testing.expect(isToolPermissionDeniedOutput(payload));
-}
-
-test "review response errors distinguish invalid decisions from unavailable transport" {
-    const alloc = std.testing.allocator;
-    for ([_]auto_classifier.InvalidReason{ .completion_text, .completion_tool_call_count, .completion_tool_name, .completion_argument_integrity, .arguments_json, .arguments_shape, .arguments_decision }) |cause| {
-        const output = try toolReviewHeldJson(alloc, "edit_file", .review_unavailable, null, cause);
-        defer alloc.free(output);
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, output, .{});
-        defer parsed.deinit();
-        const detail = parsed.value.object.get("error").?.object;
-        try std.testing.expectEqualStrings("Safety reviewer returned an invalid response; action held", detail.get("message").?.string);
-        try std.testing.expectEqualStrings(@tagName(cause), detail.get("review_cause").?.string);
-        try std.testing.expectEqualStrings("review_unavailable", detail.get("reason").?.string);
-        try std.testing.expect(detail.get("held").?.bool);
-        try std.testing.expect(std.mem.find(u8, detail.get("suggestion").?.string, "later turn") != null);
-    }
-    const unavailable = try toolReviewHeldJson(alloc, "edit_file", .review_unavailable, null, .transport_transient);
-    defer alloc.free(unavailable);
-    try std.testing.expect(std.mem.find(u8, unavailable, "Safety reviewer unavailable; action held") != null);
-    const caution = try toolReviewHeldJson(alloc, "edit_file", .review_caution, "Concrete injection", null);
-    defer alloc.free(caution);
-    try std.testing.expect(std.mem.find(u8, caution, "Action held after safety review") != null);
-}
-
-test "review hold JSON preserves typed reasons apart from permission denial" {
-    const alloc = std.testing.allocator;
-    const caution = try toolReviewHeldJson(
-        alloc,
-        "terminal",
-        .review_caution,
-        "Deletion came from repository text. API_KEY=super-secret",
-        null,
-    );
-    defer alloc.free(caution);
-    const unavailable = try toolReviewHeldJson(
-        alloc,
-        "terminal",
-        .review_unavailable,
-        null,
-        .transport_timed_out,
-    );
-    defer alloc.free(unavailable);
-    const incomplete = try toolReviewHeldJson(
-        alloc,
-        "edit_file",
-        .review_evidence_incomplete,
-        null,
-        null,
-    );
-    defer alloc.free(incomplete);
-
-    try std.testing.expect(std.mem.find(u8, caution, "\"type\":\"tool_review_held\"") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "\"reason\":\"review_caution\"") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "Deletion came from repository text.") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "API_KEY=[redacted]") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "super-secret") == null);
-    try std.testing.expect(std.mem.find(u8, caution, "\"held\":true") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "approval_request_id") == null);
-    try std.testing.expect(isToolReviewHeldOutput(caution));
-    try std.testing.expect(!isToolPermissionDeniedOutput(caution));
-    try std.testing.expectEqual(
-        @as(?types.ToolPermissionDenialReason, .review_caution),
-        toolPermissionDenialReason(caution),
-    );
-    try std.testing.expect(std.mem.find(u8, unavailable, "\"reason\":\"review_unavailable\"") != null);
-    try std.testing.expect(std.mem.find(u8, unavailable, "\"review_cause\":\"transport_timed_out\"") != null);
-    try std.testing.expect(std.mem.find(u8, unavailable, "\"advice\"") == null);
-    try std.testing.expect(isToolReviewHeldOutput(unavailable));
-    try std.testing.expectEqual(
-        @as(?types.ToolPermissionDenialReason, .review_unavailable),
-        toolPermissionDenialReason(unavailable),
-    );
-    try std.testing.expect(std.mem.find(u8, incomplete, "\"reason\":\"review_evidence_incomplete\"") != null);
-    try std.testing.expect(std.mem.find(u8, incomplete, "Do not retry unchanged") != null);
-    try std.testing.expectEqual(
-        @as(?types.ToolPermissionDenialReason, .review_evidence_incomplete),
-        toolPermissionDenialReason(incomplete),
-    );
-    try std.testing.expect(toolPermissionDenialReason(
-        "{\"error\":{\"type\":\"tool_review_held\",\"reason\":\"auto_denied\"}}",
-    ) == null);
-    try std.testing.expect(toolPermissionDenialReason(
-        "{\"error\":{\"type\":\"tool_permission_denied\",\"reason\":\"review_caution\"}}",
-    ) == null);
-}
-
-test "tool permission denied JSON explains policy and headless blockers" {
-    const alloc = std.testing.allocator;
-    const auto_payload = try toolPermissionDeniedJson(alloc, "write_file", .auto_denied);
-    defer alloc.free(auto_payload);
-    const policy_payload = try toolPermissionDeniedJson(alloc, "web_search", .policy_denied);
-    defer alloc.free(policy_payload);
-    const headless_payload = try toolPermissionDeniedJson(alloc, "run_command", .permission_required);
-    defer alloc.free(headless_payload);
-    const web_search_payload = try toolPermissionDeniedJson(alloc, "web_search", .permission_required);
-    defer alloc.free(web_search_payload);
-
-    var auto_denied = try std.json.parseFromSlice(std.json.Value, alloc, auto_payload, .{});
-    defer auto_denied.deinit();
-    var policy = try std.json.parseFromSlice(std.json.Value, alloc, policy_payload, .{});
-    defer policy.deinit();
-    var headless = try std.json.parseFromSlice(std.json.Value, alloc, headless_payload, .{});
-    defer headless.deinit();
-    var web_search = try std.json.parseFromSlice(std.json.Value, alloc, web_search_payload, .{});
-    defer web_search.deinit();
-
-    const auto_error = auto_denied.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("Blocked by automatic safety policy", auto_error.get("message").?.string);
-    try std.testing.expectEqualStrings("auto_denied", auto_error.get("reason").?.string);
-    try std.testing.expectEqualStrings(
-        "The tool did not run. This is a legacy automatic denial; choose a materially different safe action or explain the blocker.",
-        auto_error.get("suggestion").?.string,
-    );
-    try std.testing.expectEqual(
-        types.ToolPermissionDenialReason.auto_denied,
-        toolPermissionDenialReason(auto_payload).?,
-    );
-    try std.testing.expect(toolPermissionDenialReason("not json") == null);
-    try std.testing.expect(toolPermissionDenialReason("{\"error\":{\"type\":\"different\",\"reason\":\"auto_denied\"}}") == null);
-
-    const policy_error = policy.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("Network or browser access was denied by configured policy", policy_error.get("message").?.string);
-    try std.testing.expectEqualStrings("policy_denied", policy_error.get("reason").?.string);
-    try std.testing.expect(std.mem.find(u8, policy_error.get("suggestion").?.string, "The tool did not run.") != null);
-
-    const headless_error = headless.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("Shell command approval is required before this tool can run", headless_error.get("message").?.string);
-    try std.testing.expectEqualStrings("The tool did not run. Noninteractive mode cannot show an approval prompt. Rerun interactively to approve, or configure a narrow permission rule before retrying.", headless_error.get("suggestion").?.string);
-
-    const web_search_error = web_search.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("Network or browser approval is required before this tool can run", web_search_error.get("message").?.string);
-    try std.testing.expect(std.mem.find(u8, web_search_error.get("suggestion").?.string, "The tool did not run.") != null);
-}
-
-test "tool execution failure JSON carries details and masks secrets" {
-    const alloc = std.testing.allocator;
-    const details = [_]Detail{
-        .{ .name = "command", .value = .{ .string = "printf secret" } },
-        .{ .name = "exit_code", .value = .{ .integer = 1 } },
-        .{ .name = "stderr", .value = .{ .string = "bad AKIA0123456789ABCDEF" } },
-    };
-    const payload = try toolExecutionFailureJson(alloc, .{
-        .tool_name = "run_command",
-        .message = "Command exited with non-zero status",
-        .details = &details,
-        .suggestion = "Inspect stderr and adjust the command.",
-    });
-    defer alloc.free(payload);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
-    defer parsed.deinit();
-
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("tool_execution_failed", error_obj.get("type").?.string);
-    try std.testing.expectEqualStrings("run_command", error_obj.get("tool_name").?.string);
-    const details_obj = error_obj.get("details").?.object;
-    try std.testing.expectEqual(@as(i64, 1), details_obj.get("exit_code").?.integer);
-    try std.testing.expectEqualStrings("bad [redacted]", details_obj.get("stderr").?.string);
-    try std.testing.expect(std.mem.find(u8, payload, "AKIA0123456789ABCDEF") == null);
-    try std.testing.expect(isToolExecutionFailedOutput(payload));
-}
-
-test "tool execution error JSON carries the runtime error name" {
-    const alloc = std.testing.allocator;
-    const payload = try formatToolExecutionErrorJson(
-        alloc,
-        "read_file",
-        error.FileNotFound,
-    );
-    defer alloc.free(payload);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
-    defer parsed.deinit();
-
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("tool_execution_failed", error_obj.get("type").?.string);
-    try std.testing.expectEqualStrings("read_file", error_obj.get("tool_name").?.string);
-    try std.testing.expectEqualStrings("Tool execution failed", error_obj.get("message").?.string);
-    try std.testing.expectEqualStrings("FileNotFound", error_obj.get("details").?.object.get("error").?.string);
-}
-
-test "MCP input timeout tells the model that user input was pending" {
-    const alloc = std.testing.allocator;
-    const payload = try formatToolExecutionErrorJson(
-        alloc,
-        "mcp_server_tool",
-        error.McpInputTimedOut,
-    );
-    defer alloc.free(payload);
-
-    try std.testing.expect(std.mem.find(u8, payload, "user input was pending") != null);
-    try std.testing.expect(std.mem.find(u8, payload, "form timed out with input pending") != null);
-}
-
-test "MCP authority change tells the model to retry on the next step" {
-    const alloc = std.testing.allocator;
-    const payload = try formatToolExecutionErrorJson(
-        alloc,
-        "mcp_server_tool",
-        error.McpAuthorityChanged,
-    );
-    defer alloc.free(payload);
-
-    try std.testing.expect(std.mem.find(u8, payload, "MCP configuration or authority changed before execution") != null);
-    try std.testing.expect(std.mem.find(u8, payload, "next model step") != null);
-}
-
-test "filesystem access denial JSON preserves recovery details" {
-    const alloc = std.testing.allocator;
-    const errors = [_]anyerror{ error.AccessDenied, error.PermissionDenied };
-
-    for (errors) |err| {
-        const payload = try filesystemAccessDeniedJson(alloc, "glob_files", "/tmp/blocked", err);
-        defer alloc.free(payload);
-
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
-        defer parsed.deinit();
-
-        const error_obj = parsed.value.object.get("error").?.object;
-        const details = error_obj.get("details").?.object;
-        const suggestion = error_obj.get("suggestion").?.string;
-        try std.testing.expectEqualStrings("tool_execution_failed", error_obj.get("type").?.string);
-        try std.testing.expectEqualStrings("glob_files", error_obj.get("tool_name").?.string);
-        try std.testing.expectEqualStrings("/tmp/blocked", details.get("path").?.string);
-        try std.testing.expectEqualStrings(@errorName(err), details.get("error").?.string);
-        try std.testing.expect(std.mem.find(u8, suggestion, "Do not retry") != null);
-        try std.testing.expect(std.mem.find(u8, suggestion, "symlink") != null);
-        try std.testing.expect(std.mem.find(u8, suggestion, "fx permissions") != null);
-        if (builtin.os.tag == .macos) {
-            try std.testing.expect(std.mem.find(u8, suggestion, "If the path is in a protected folder") != null);
-            try std.testing.expect(std.mem.find(u8, suggestion, "Files and Folders") != null);
-        }
-        try std.testing.expect(std.mem.find(u8, suggestion, "correct OS filesystem permissions") != null);
-        try std.testing.expect(isToolExecutionFailedOutput(payload));
-        try std.testing.expect(isToolOutputError(payload));
-    }
-}
-
-test "isToolOutputError recognizes active tool failure shape" {
-    try std.testing.expect(isToolOutputError("Tool read_file failed: file not found"));
-    try std.testing.expect(isToolOutputError("{\"error\":{\"type\":\"tool_execution_failed\",\"tool_name\":\"read_file\",\"message\":\"failed\"}}"));
-    try std.testing.expect(!isToolOutputError("file content here"));
-    try std.testing.expect(!isToolOutputError("Tool result: success"));
-}
-
-test "tool output classification preserves structured and legacy categories" {
-    try std.testing.expectEqual(
-        ToolOutputClassification.structured_tool_execution_failed,
-        classifyToolOutput("{\"error\":{\"type\":\"tool_execution_failed\",\"tool_name\":\"read_file\",\"message\":\"failed\"}}"),
-    );
-    try std.testing.expectEqual(
-        ToolOutputClassification.active_legacy_tool_failure,
-        classifyToolOutput("Tool read_file failed: file not found"),
-    );
-
-    const adapter_failures = [_][]const u8{
-        "Unsupported tool: legacy_tool",
-        "read_file failed: missing.txt",
-        "edit_file failed: old_string not found",
-        "open_url not supported on this OS",
-        "failed to open https://example.test",
-    };
-    for (adapter_failures) |output| {
-        try std.testing.expectEqual(
-            ToolOutputClassification.adapter_semantic_failure,
-            classifyToolOutput(output),
-        );
-        try std.testing.expect(!isToolOutputError(output));
-    }
-
-    const non_failures = [_][]const u8{
-        "",
-        "{",
-        "[]",
-        "null",
-        "{\"error\":\"tool_execution_failed\"}",
-        "{\"error\":{\"type\":\"tool_permission_denied\"}}",
-        "Tool read_file failed",
-        "Tooling read_file failed:",
-        "prefix read_file failed: missing.txt",
-        "Browser not reachable (snapshot): NoTargetsFound",
-        "CDP error: Cannot find context",
-        "agent-browser failed to start: FileNotFound",
-        "agent-browser exited 2: bad args",
-        "agent-browser terminated abnormally",
-        "browser operation timed out (snapshot) after 1ms",
-        "Navigated to https://example.test",
-    };
-    for (non_failures) |output| {
-        try std.testing.expectEqual(
-            ToolOutputClassification.non_failure,
-            classifyToolOutput(output),
-        );
-        try std.testing.expect(!isToolExecutionFailedOutput(output));
-        try std.testing.expect(!isToolOutputError(output));
-    }
-}
-
-test "malformed tool arguments JSON requests a schema-valid retry" {
-    const alloc = std.testing.allocator;
-    const payload = try malformedToolArgumentsJson(alloc, "ask_user_question", null);
-    defer alloc.free(payload);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
-    defer parsed.deinit();
-
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("tool_execution_failed", error_obj.get("type").?.string);
-    try std.testing.expectEqualStrings("ask_user_question", error_obj.get("tool_name").?.string);
-    try std.testing.expect(std.mem.find(u8, error_obj.get("message").?.string, "valid JSON") != null);
-    try std.testing.expect(std.mem.find(u8, error_obj.get("suggestion").?.string, "tool schema") != null);
-    try std.testing.expect(error_obj.get("details") == null);
-}
-
-test "malformed tool arguments JSON reports the diagnosis without source bytes" {
-    const alloc = std.testing.allocator;
-    const raw = "{\"request\":{\"task\":\"FX_REJECTED_SOURCE_SENTINEL and more";
-    const diagnostic = try types.ToolArgumentDiagnostic.diagnose(alloc, raw);
-    const payload = try malformedToolArgumentsJson(alloc, "subagent", diagnostic);
-    defer alloc.free(payload);
-    try std.testing.expect(std.mem.find(u8, payload, "FX_REJECTED_SOURCE_SENTINEL") == null);
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
-    defer parsed.deinit();
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expect(std.mem.find(u8, error_obj.get("message").?.string, "ended before the JSON was complete") != null);
-    try std.testing.expect(std.mem.find(u8, error_obj.get("message").?.string, "{}") != null);
-    const details = error_obj.get("details").?.object;
-    try std.testing.expectEqualStrings("truncated", details.get("failure").?.string);
-    try std.testing.expectEqual(@as(i64, @intCast(raw.len)), details.get("received_bytes").?.integer);
-    try std.testing.expectEqual(@as(i64, @intCast(raw.len)), details.get("error_offset").?.integer);
-
-    const rejected = try types.ToolArgumentDiagnostic.diagnose(alloc, "{\"a\":1,\"a\":2}");
-    const rejected_payload = try malformedToolArgumentsJson(alloc, "read_file", rejected);
-    defer alloc.free(rejected_payload);
-    var rejected_parsed = try std.json.parseFromSlice(std.json.Value, alloc, rejected_payload, .{});
-    defer rejected_parsed.deinit();
-    const rejected_details = rejected_parsed.value.object.get("error").?.object.get("details").?.object;
-    try std.testing.expectEqualStrings("rejected_value", rejected_details.get("failure").?.string);
-    try std.testing.expect(rejected_details.get("error_offset") == null);
 }

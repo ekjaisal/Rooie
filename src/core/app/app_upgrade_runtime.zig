@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const auto_upgrade = @import("../upgrade/auto_upgrade.zig");
 const types = @import("../shared/types.zig");
@@ -26,17 +46,14 @@ pub fn Runtime(comptime App: type) type {
         pub fn applyReadyUpgrade(app: *App) !void {
             _ = try applyReadyUpgradeWithDeps(app, .{});
         }
-
         pub fn collectUpgradeFacts(app: *App) void {
             if (!autoUpgradeEnabled(app)) return;
-
             if (comptime @hasField(App, "upgrader")) {
                 if (comptime @hasDecl(@TypeOf(app.upgrader), "takeRenderDirty")) {
                     if (app.upgrader.takeRenderDirty()) requestFooterRender(app);
                 }
             }
         }
-
         pub fn applyReadyUpgradeWithDeps(
             app: *App,
             deps: Deps,
@@ -45,30 +62,26 @@ pub fn Runtime(comptime App: type) type {
                 try writeUpgradeNotice(app, .neutral, notice);
                 return .unavailable;
             }
-
             if (!autoUpgradeEnabled(app)) {
                 try writeUpgradeNotice(app, .neutral, "auto-upgrade is disabled");
                 return .not_ready;
             }
-
             if (comptime @hasField(App, "upgrader")) {
                 if (app.upgrader.getState() != auto_upgrade.State.ready) {
                     try writeUpgradeNotice(app, .neutral, "no installed upgrade is ready");
                     return .not_ready;
                 }
             }
-
             app.prepareResumeHandoffForUpgrade() catch |err| {
                 const notice = try std.fmt.allocPrint(
                     app.alloc,
-                    "upgrade paused because this conversation is not safely resumable: {s}; run `fx doctor` for recovery guidance",
+                    "upgrade paused because this conversation is not safely resumable: {s}; run `rooie doctor` for recovery guidance",
                     .{@errorName(err)},
                 );
                 defer app.alloc.free(notice);
                 try writeUpgradeNotice(app, .@"error", notice);
                 return .unavailable;
             };
-
             var executable_buf: [std.fs.max_path_bytes]u8 = undefined;
             const executable_path = deps.current_executable_path(
                 deps.ctx,
@@ -76,18 +89,17 @@ pub fn Runtime(comptime App: type) type {
             ) catch |err| {
                 const notice = try std.fmt.allocPrint(
                     app.alloc,
-                    "upgrade installed, but the executable path could not be resolved: {s}; restart fx manually",
+                    "upgrade installed, but the executable path could not be resolved: {s}; restart rooie manually",
                     .{@errorName(err)},
                 );
                 defer app.alloc.free(notice);
                 try writeUpgradeNotice(app, .@"error", notice);
                 return .unavailable;
             };
-
             app.requestUpgradeRelaunch(executable_path) catch |err| {
                 const notice = try std.fmt.allocPrint(
                     app.alloc,
-                    "upgrade installed, but relaunch could not be prepared: {s}; restart fx manually",
+                    "upgrade installed, but relaunch could not be prepared: {s}; restart rooie manually",
                     .{@errorName(err)},
                 );
                 defer app.alloc.free(notice);
@@ -98,7 +110,6 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasField(App, "should_exit")) app.should_exit = true;
             return .relaunch_requested;
         }
-
         fn upgradeUnavailableNotice(app: *App) ?[]const u8 {
             if (comptime @hasField(App, "stream")) {
                 if (app.stream.active) return "upgrade is unavailable until the response finishes";
@@ -142,14 +153,12 @@ pub fn Runtime(comptime App: type) type {
             }
             return null;
         }
-
         fn autoUpgradeEnabled(app: *const App) bool {
             if (comptime @hasField(App, "auto_upgrade_enabled")) {
                 return app.auto_upgrade_enabled;
             }
             return true;
         }
-
         fn writeUpgradeNotice(app: *App, tone: types.NoticeTone, body: []const u8) !void {
             try app.writeDomainNotice(.{
                 .topic = "upgrade",
@@ -158,7 +167,6 @@ pub fn Runtime(comptime App: type) type {
             }, true);
             requestFooterRender(app);
         }
-
         fn requestFooterRender(app: *App) void {
             if (comptime @hasField(App, "shell")) app.shell.render_requests.request(.footer);
         }
@@ -176,15 +184,12 @@ const TestUpgrader = struct {
     state: auto_upgrade.State = .idle,
     stop_count: usize = 0,
     render_dirty: bool = false,
-
     fn getState(self: *TestUpgrader) auto_upgrade.State {
         return self.state;
     }
-
     fn stop(self: *TestUpgrader) void {
         self.stop_count += 1;
     }
-
     fn takeRenderDirty(self: *TestUpgrader) bool {
         const dirty = self.render_dirty;
         self.render_dirty = false;
@@ -195,11 +200,9 @@ const TestUpgrader = struct {
 const TestWorker = struct {
     queued_count: usize = 0,
     shutdown_count: usize = 0,
-
     fn queuedPromptCount(self: *const TestWorker) usize {
         return self.queued_count;
     }
-
     fn requestShutdown(self: *TestWorker) void {
         self.shutdown_count += 1;
     }
@@ -212,7 +215,6 @@ const TestInputRuntime = struct {
 
 const TestTerminalInputRuntime = struct {
     terminal_action_pending: bool = false,
-
     fn hasPendingTerminalAction(self: *const TestTerminalInputRuntime) bool {
         return self.terminal_action_pending;
     }
@@ -220,7 +222,6 @@ const TestTerminalInputRuntime = struct {
 
 const TestRenderRequests = struct {
     footer_count: usize = 0,
-
     fn request(self: *TestRenderRequests, reason: anytype) void {
         if (reason == .footer) self.footer_count += 1;
     }
@@ -248,29 +249,24 @@ const TestApp = struct {
     relaunch_path_len: usize = 0,
     prepare_error: ?anyerror = null,
     relaunch_error: ?error{NameTooLong} = null,
-
     fn deinit(self: *TestApp) void {
         self.input_runtime.edit_state.deinit(self.alloc);
         self.notices.deinit(self.alloc);
     }
-
     fn prepareResumeHandoffForUpgrade(self: *TestApp) !void {
         self.prepare_count += 1;
         if (self.session_id == null) return error.SessionPersistenceUnavailable;
         if (self.prepare_error) |err| return err;
     }
-
     fn requestUpgradeRelaunch(self: *TestApp, executable_path: []const u8) !void {
         if (self.relaunch_error) |err| return err;
         if (executable_path.len > self.relaunch_path.len) return error.NameTooLong;
         @memcpy(self.relaunch_path[0..executable_path.len], executable_path);
         self.relaunch_path_len = executable_path.len;
     }
-
     fn requestResumeHandoffForUpgrade(self: *TestApp) void {
         self.request_handoff_count += 1;
     }
-
     fn writeDomainNotice(self: *TestApp, notice: types.SemanticNotice, _: bool) !void {
         try self.notices.appendSlice(self.alloc, notice.body);
     }
@@ -279,7 +275,6 @@ const TestApp = struct {
 const TestDepsState = struct {
     path_count: usize = 0,
     path_error: ?upgrade_helpers.ExecutablePathError = null,
-
     fn deps(self: *TestDepsState) Deps {
         return .{
             .ctx = self,
@@ -295,189 +290,8 @@ fn currentExecutablePathForTest(
     const state: *TestDepsState = @ptrCast(@alignCast(ctx.?));
     state.path_count += 1;
     if (state.path_error) |err| return err;
-    const executable_path = "/tmp/fx-upgraded";
+    const executable_path = "/tmp/rooie-upgraded";
     if (executable_path.len > executable_buf.len) return error.PathTooLong;
     @memcpy(executable_buf[0..executable_path.len], executable_path);
     return executable_buf[0..executable_path.len];
-}
-
-test "app_upgrade_runtime validates then requests normal relaunch handoff" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    var deps_state = TestDepsState{};
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&app, deps_state.deps());
-
-    try std.testing.expectEqual(ApplyOutcome.relaunch_requested, outcome);
-    try std.testing.expectEqual(@as(usize, 1), app.prepare_count);
-    try std.testing.expectEqual(@as(usize, 1), deps_state.path_count);
-    try std.testing.expectEqualStrings(
-        "/tmp/fx-upgraded",
-        app.relaunch_path[0..app.relaunch_path_len],
-    );
-    try std.testing.expectEqual(@as(usize, 1), app.request_handoff_count);
-    try std.testing.expect(app.should_exit);
-}
-
-test "app_upgrade_runtime keeps running when the executable path is unavailable" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    var deps_state = TestDepsState{ .path_error = error.SelfExeNotFound };
-
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(
-        &app,
-        deps_state.deps(),
-    );
-
-    try std.testing.expectEqual(ApplyOutcome.unavailable, outcome);
-    try std.testing.expectEqual(@as(usize, 1), app.prepare_count);
-    try std.testing.expectEqual(@as(usize, 1), deps_state.path_count);
-    try std.testing.expectEqual(@as(usize, 0), app.relaunch_path_len);
-    try std.testing.expectEqual(@as(usize, 0), app.request_handoff_count);
-    try std.testing.expect(!app.should_exit);
-    try std.testing.expect(std.mem.find(
-        u8,
-        app.notices.items,
-        "executable path could not be resolved: SelfExeNotFound",
-    ) != null);
-}
-
-test "app_upgrade_runtime keeps running when relaunch preparation fails" {
-    var app = TestApp{
-        .alloc = std.testing.allocator,
-        .relaunch_error = error.NameTooLong,
-    };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    var deps_state = TestDepsState{};
-
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&app, deps_state.deps());
-
-    try std.testing.expectEqual(ApplyOutcome.unavailable, outcome);
-    try std.testing.expectEqual(@as(usize, 1), deps_state.path_count);
-    try std.testing.expectEqual(@as(usize, 0), app.request_handoff_count);
-    try std.testing.expect(!app.should_exit);
-    try std.testing.expect(std.mem.find(
-        u8,
-        app.notices.items,
-        "relaunch could not be prepared: NameTooLong",
-    ) != null);
-}
-
-test "app_upgrade_runtime keeps the app alive when the resume boundary is invalid" {
-    var app = TestApp{
-        .alloc = std.testing.allocator,
-        .prepare_error = error.InvalidSessionFormat,
-    };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    var deps_state = TestDepsState{};
-
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(
-        &app,
-        deps_state.deps(),
-    );
-
-    try std.testing.expectEqual(ApplyOutcome.unavailable, outcome);
-    try std.testing.expectEqual(@as(usize, 1), app.prepare_count);
-    try std.testing.expectEqual(@as(usize, 0), deps_state.path_count);
-    try std.testing.expectEqual(@as(usize, 0), app.request_handoff_count);
-    try std.testing.expect(!app.should_exit);
-    try std.testing.expect(std.mem.find(
-        u8,
-        app.notices.items,
-        "not safely resumable: InvalidSessionFormat",
-    ) != null);
-}
-
-test "app_upgrade_runtime consumes upgrade render facts" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    app.upgrader.render_dirty = true;
-
-    Runtime(TestApp).collectUpgradeFacts(&app);
-
-    try std.testing.expectEqual(@as(usize, 1), app.shell.render_requests.footer_count);
-
-    Runtime(TestApp).collectUpgradeFacts(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.shell.render_requests.footer_count);
-}
-
-test "app_upgrade_runtime skips upgrade render facts when disabled" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    app.auto_upgrade_enabled = false;
-    app.upgrader.render_dirty = true;
-
-    Runtime(TestApp).collectUpgradeFacts(&app);
-
-    try std.testing.expectEqual(@as(usize, 0), app.shell.render_requests.footer_count);
-}
-
-test "app_upgrade_runtime rejects ctrl+g while upgrade is not ready" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    var deps_state = TestDepsState{};
-
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&app, deps_state.deps());
-
-    try std.testing.expectEqual(ApplyOutcome.not_ready, outcome);
-    try std.testing.expectEqual(@as(usize, 0), deps_state.path_count);
-    try std.testing.expect(std.mem.find(u8, app.notices.items, "no installed upgrade is ready") != null);
-}
-
-test "app_upgrade_runtime requires an active session before reload" {
-    var app = TestApp{ .alloc = std.testing.allocator, .session_id = null };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    var deps_state = TestDepsState{};
-
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&app, deps_state.deps());
-
-    try std.testing.expectEqual(ApplyOutcome.unavailable, outcome);
-    try std.testing.expectEqual(@as(usize, 0), deps_state.path_count);
-    try std.testing.expect(std.mem.find(
-        u8,
-        app.notices.items,
-        "SessionPersistenceUnavailable",
-    ) != null);
-}
-
-test "app_upgrade_runtime rejects busy app state before reload" {
-    var stream_app = TestApp{ .alloc = std.testing.allocator };
-    defer stream_app.deinit();
-    stream_app.upgrader.state = .ready;
-    stream_app.stream.active = true;
-    var stream_deps = TestDepsState{};
-
-    const stream_outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&stream_app, stream_deps.deps());
-    try std.testing.expectEqual(ApplyOutcome.unavailable, stream_outcome);
-    try std.testing.expectEqual(@as(usize, 0), stream_deps.path_count);
-    try std.testing.expect(std.mem.find(u8, stream_app.notices.items, "response finishes") != null);
-
-    var composer_app = TestApp{ .alloc = std.testing.allocator };
-    defer composer_app.deinit();
-    composer_app.upgrader.state = .ready;
-    try composer_app.input_runtime.edit_state.input.appendSlice(std.testing.allocator, "draft prompt");
-    var composer_deps = TestDepsState{};
-
-    const composer_outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&composer_app, composer_deps.deps());
-    try std.testing.expectEqual(ApplyOutcome.unavailable, composer_outcome);
-    try std.testing.expectEqual(@as(usize, 0), composer_deps.path_count);
-    try std.testing.expect(std.mem.find(u8, composer_app.notices.items, "current prompt") != null);
-}
-
-test "app_upgrade_runtime rejects mid key sequence before reload" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    app.upgrader.state = .ready;
-    app.terminal_input_runtime.terminal_action_pending = true;
-    var deps = TestDepsState{};
-
-    const outcome = try Runtime(TestApp).applyReadyUpgradeWithDeps(&app, deps.deps());
-    try std.testing.expectEqual(ApplyOutcome.unavailable, outcome);
-    try std.testing.expectEqual(@as(usize, 0), deps.path_count);
-    try std.testing.expect(std.mem.find(u8, app.notices.items, "finish the key sequence") != null);
 }

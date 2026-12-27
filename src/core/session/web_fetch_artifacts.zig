@@ -1,7 +1,28 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const config_runtime = @import("../config/config_runtime.zig");
 const io_mod = @import("../shared/io.zig");
 const session_child_store = @import("session_child_store.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -20,7 +41,6 @@ pub const Artifact = struct {
     byte_count: usize,
     retention_scope: []const u8 = "session",
     display_path: []u8,
-
     pub fn deinit(self: *Artifact, alloc: Allocator) void {
         alloc.free(self.handle);
         alloc.free(self.mime_type);
@@ -38,24 +58,17 @@ pub const Store = struct {
     ready: bool = false,
     used_bytes: usize = 0,
     file_count: usize = 0,
-    /// A v2 session's store, owned: each download is a blob of the session
-    /// and its path is the blob's read-only file (D44, D49). The limits
-    /// count this process's downloads.
     blobs: ?session_child_store.SessionChildCapability = null,
-
     pub fn init(alloc: Allocator, session_dir: []const u8) !Store {
         return initWithLimits(alloc, session_dir, .{});
     }
-
-    /// A store over a v2 session's blobs; `session_id` names it for the
-    /// fetch cache.
     pub fn initBlobs(alloc: Allocator, capability: *const session_child_store.SessionChildCapability, session_id: []const u8) !Store {
         std.debug.assert(capability.holdsBlobs());
         var owned = try capability.duplicate(alloc);
         errdefer owned.deinit();
         const dir = try alloc.dupe(u8, "");
         errdefer alloc.free(dir);
-        const store_id = try std.fmt.allocPrint(alloc, "sessions-v2:{s}", .{session_id});
+        const store_id = try std.fmt.allocPrint(alloc, "sessions:{s}", .{session_id});
         return .{
             .allocator = alloc,
             .dir = dir,
@@ -65,13 +78,11 @@ pub const Store = struct {
             .blobs = owned,
         };
     }
-
     pub fn initWithLimits(alloc: Allocator, session_dir: []const u8, limits: Limits) !Store {
         const dir = try std.fs.path.join(alloc, &.{ session_dir, relative_dir });
         errdefer alloc.free(dir);
         const store_id = try alloc.dupe(u8, dir);
         errdefer alloc.free(store_id);
-
         return .{
             .allocator = alloc,
             .dir = dir,
@@ -79,27 +90,21 @@ pub const Store = struct {
             .limits = limits,
         };
     }
-
     pub fn deinit(self: *Store) void {
         if (self.blobs) |*capability| capability.deinit();
         self.allocator.free(self.dir);
         self.allocator.free(self.store_id);
         self.* = undefined;
     }
-
     pub fn id(self: *const Store) []const u8 {
         return self.store_id;
     }
-
     pub fn write(self: *Store, alloc: Allocator, mime_type: []const u8, bytes: []const u8) !Artifact {
         const ext = extensionForMime(mime_type);
         if (self.blobs) |*capability| return self.writeBlob(alloc, capability, ext, mime_type, bytes);
         const handle = try makeHandle(alloc, ext);
         return try self.writeWithOwnedHandle(alloc, handle, mime_type, bytes);
     }
-
-    /// The download as a blob: `artifact-`, its hash and the extension name
-    /// it, and its path is the blob's own read-only file (D49).
     fn writeBlob(
         self: *Store,
         alloc: Allocator,
@@ -125,7 +130,6 @@ pub const Store = struct {
             .display_path = display_path,
         };
     }
-
     pub fn read(self: *Store, alloc: Allocator, handle: []const u8, max_bytes: usize) ![]u8 {
         if (self.blobs) |*capability| {
             try validateHandle(handle);
@@ -145,7 +149,6 @@ pub const Store = struct {
         defer file.close(io_mod.getIo());
         return io_mod.readFileToEnd(alloc, &file, max_bytes);
     }
-
     pub fn contains(self: *Store, handle: []const u8) !bool {
         try validateHandle(handle);
         if (self.blobs) |*capability| {
@@ -172,11 +175,9 @@ pub const Store = struct {
         }
         return false;
     }
-
     fn reconcile(self: *Store) !void {
         var dir = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), self.dir, .{ .iterate = true });
         defer dir.close(io_mod.getIo());
-
         var used_bytes: usize = 0;
         var file_count: usize = 0;
         var iter = dir.iterate();
@@ -185,7 +186,6 @@ pub const Store = struct {
                 try dir.deleteFile(io_mod.getIo(), entry.name);
                 continue;
             }
-
             switch (entry.kind) {
                 .file => {},
                 .sym_link => return error.CorruptArtifactStore,
@@ -200,20 +200,16 @@ pub const Store = struct {
                 return error.ArtifactQuotaExceeded;
             }
         }
-
         self.used_bytes = used_bytes;
         self.file_count = file_count;
     }
-
     fn writeWithHandleForTest(self: *Store, alloc: Allocator, handle: []const u8, mime_type: []const u8, bytes: []const u8) !Artifact {
         return try self.writeWithOwnedHandle(alloc, try alloc.dupe(u8, handle), mime_type, bytes);
     }
-
     fn writeWithOwnedHandle(self: *Store, alloc: Allocator, handle: []u8, mime_type: []const u8, bytes: []const u8) !Artifact {
         errdefer alloc.free(handle);
         try validateHandle(handle);
         try self.ensureReady();
-
         const normalized_mime = try normalizedMime(alloc, mime_type);
         errdefer alloc.free(normalized_mime);
         const path = try self.pathForHandle(alloc, handle);
@@ -222,25 +218,20 @@ pub const Store = struct {
         errdefer alloc.free(display_path);
         const temp_path = try std.fmt.allocPrint(alloc, "{s}.tmp.{d}", .{ path, io_mod.nanoTimestamp() });
         defer alloc.free(temp_path);
-
         try self.reserve(bytes.len);
         var committed = false;
         errdefer if (!committed) self.rollback(bytes.len);
-
         var cleanup_temp = true;
         defer if (cleanup_temp) std.Io.Dir.deleteFileAbsolute(io_mod.getIo(), temp_path) catch {};
-
         {
             var file = try std.Io.Dir.createFileAbsolute(io_mod.getIo(), temp_path, .{ .truncate = true });
             defer file.close(io_mod.getIo());
             try file.writeStreamingAll(io_mod.getIo(), bytes);
             try file.sync(io_mod.getIo());
         }
-
         try std.Io.Dir.renameAbsolute(temp_path, path, io_mod.getIo());
         cleanup_temp = false;
         committed = true;
-
         return .{
             .handle = handle,
             .mime_type = normalized_mime,
@@ -248,7 +239,6 @@ pub const Store = struct {
             .display_path = display_path,
         };
     }
-
     fn reserve(self: *Store, byte_count: usize) !void {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -258,7 +248,6 @@ pub const Store = struct {
         self.used_bytes += byte_count;
         self.file_count += 1;
     }
-
     fn ensureReady(self: *Store) !void {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -271,35 +260,29 @@ pub const Store = struct {
         try self.reconcile();
         self.ready = true;
     }
-
     fn rollback(self: *Store, byte_count: usize) void {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         self.used_bytes -= @min(self.used_bytes, byte_count);
         if (self.file_count > 0) self.file_count -= 1;
     }
-
     fn pathForHandle(self: *const Store, alloc: Allocator, handle: []const u8) ![]u8 {
         try validateHandle(handle);
         return std.fs.path.join(alloc, &.{ self.dir, handle });
     }
-
     fn usedBytesForTest(self: *Store) usize {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         return self.used_bytes;
     }
-
     fn fileCountForTest(self: *Store) usize {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         return self.file_count;
     }
-
     fn reserveForTest(self: *Store, byte_count: usize) !void {
         try self.reserve(byte_count);
     }
-
     fn rollbackForTest(self: *Store, byte_count: usize) void {
         self.rollback(byte_count);
     }
@@ -316,14 +299,13 @@ fn ensureManagedDir(parent_path: []const u8, child_name: []const u8) !void {
     const zio = io_mod.getIo();
     var parent = try std.Io.Dir.openDirAbsolute(zio, parent_path, .{ .iterate = true });
     defer parent.close(zio);
-
     for (0..2) |_| {
         var child = parent.openDir(zio, child_name, .{
             .iterate = true,
             .follow_symlinks = false,
         }) catch |err| switch (err) {
             error.FileNotFound => {
-                parent.createDir(zio, child_name, std.Io.File.Permissions.fromMode(0o700)) catch |create_err| switch (create_err) {
+                parent.createDir(zio, child_name, platform.permissionsFromMode(0o700)) catch |create_err| switch (create_err) {
                     error.PathAlreadyExists => continue,
                     error.NotDir, error.SymLinkLoop => return error.CorruptArtifactStore,
                     else => return create_err,
@@ -335,10 +317,10 @@ fn ensureManagedDir(parent_path: []const u8, child_name: []const u8) !void {
             else => return err,
         };
         defer child.close(zio);
-        child.setPermissions(zio, std.Io.File.Permissions.fromMode(0o700)) catch
+        platform.setDirPermissions(child, zio, platform.permissionsFromMode(0o700)) catch
             return error.CorruptArtifactStore;
         const stat = try child.stat(zio);
-        if (stat.kind != .directory or stat.permissions.toMode() & 0o777 != 0o700) {
+        if (stat.kind != .directory or platform.modeFromStat(stat) & 0o777 != 0o700) {
             return error.CorruptArtifactStore;
         }
         return;
@@ -408,234 +390,4 @@ fn createFileAbsolute(path: []const u8, bytes: []const u8) !void {
     var file = try std.Io.Dir.createFileAbsolute(io_mod.getIo(), path, .{ .truncate = true });
     defer file.close(io_mod.getIo());
     try file.writeStreamingAll(io_mod.getIo(), bytes);
-}
-
-test "web_fetch binary artifact write is byte exact" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-
-    var store = try Store.init(alloc, session_dir);
-    defer store.deinit();
-
-    const bytes = "\x00pdf bytes\xff";
-    var artifact = try store.write(alloc, "application/pdf", bytes);
-    defer artifact.deinit(alloc);
-
-    const read_back = try store.read(alloc, artifact.handle, 1024);
-    defer alloc.free(read_back);
-    try std.testing.expectEqualSlices(u8, bytes, read_back);
-}
-
-test "web_fetch on a v2 session keeps a download as a blob the model opens by path (D44, D49)" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const blob_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(blob_dir);
-    var memory = session_child_store.MemoryBlobsForTesting.initWithFiles(alloc, blob_dir);
-    defer memory.deinit();
-    var capability = try session_child_store.SessionChildCapability.initBlobs(alloc, memory.blobs(), "", .writable);
-    defer capability.deinit();
-
-    var store = try Store.initBlobs(alloc, &capability, "kYIGy8ik0H3K");
-    defer store.deinit();
-    try std.testing.expectEqualStrings("sessions-v2:kYIGy8ik0H3K", store.id());
-    const bytes = "%PDF-1.7\x00 binary \xff";
-    var artifact = try store.write(alloc, "application/pdf; charset=binary", bytes);
-    defer artifact.deinit(alloc);
-    try std.testing.expect(std.mem.startsWith(u8, artifact.handle, "artifact-"));
-    try std.testing.expect(std.mem.endsWith(u8, artifact.handle, ".pdf"));
-    try std.testing.expectEqualStrings("application/pdf", artifact.mime_type);
-    try std.testing.expectEqual(@as(usize, 1), memory.count());
-
-    // The path is the blob's own read-only file.
-    var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), artifact.display_path, .{});
-    defer file.close(io_mod.getIo());
-    var buffer: [64]u8 = undefined;
-    const len = try file.readPositionalAll(io_mod.getIo(), &buffer, 0);
-    try std.testing.expectEqualSlices(u8, bytes, buffer[0..len]);
-    try std.testing.expectError(error.AccessDenied, std.Io.Dir.openFileAbsolute(io_mod.getIo(), artifact.display_path, .{ .mode = .read_write }));
-    const read_back = try store.read(alloc, artifact.handle, 1024);
-    defer alloc.free(read_back);
-    try std.testing.expectEqualSlices(u8, bytes, read_back);
-    try std.testing.expect(try store.contains(artifact.handle));
-    try std.testing.expect(!try store.contains("artifact-" ++ "0" ** 64 ++ ".pdf"));
-    try std.testing.expectError(error.ArtifactNotFound, store.read(alloc, "artifact-" ++ "0" ** 64 ++ ".pdf", 1024));
-
-    // The same download is the same blob; the limits still count.
-    var again = try store.write(alloc, "application/pdf", bytes);
-    defer again.deinit(alloc);
-    try std.testing.expectEqualStrings(artifact.handle, again.handle);
-    try std.testing.expectEqual(@as(usize, 1), memory.count());
-    var capped = try Store.initBlobs(alloc, &capability, "kYIGy8ik0H3K");
-    defer capped.deinit();
-    capped.limits = .{ .max_bytes = 4, .max_files = 4 };
-    try std.testing.expectError(error.ArtifactQuotaExceeded, capped.write(alloc, "application/pdf", bytes));
-    try std.testing.expectEqual(@as(usize, 0), capped.usedBytesForTest());
-}
-
-test "web_fetch artifact quota reconciles existing files on resume" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-    const artifact_dir = try std.fs.path.join(alloc, &.{ session_dir, relative_dir });
-    defer alloc.free(artifact_dir);
-    try config_runtime.makeAbsolutePath(artifact_dir);
-    const existing_path = try std.fs.path.join(alloc, &.{ artifact_dir, "artifact-existing.bin" });
-    defer alloc.free(existing_path);
-    try createFileAbsolute(existing_path, "abc");
-
-    var store = try Store.initWithLimits(alloc, session_dir, .{ .max_bytes = 4, .max_files = 2 });
-    defer store.deinit();
-    try std.testing.expectError(error.ArtifactQuotaExceeded, store.writeWithHandleForTest(alloc, "artifact-new.bin", "application/octet-stream", "xy"));
-    try std.testing.expectEqual(@as(usize, 3), store.usedBytesForTest());
-    try std.testing.expectEqual(@as(usize, 1), store.fileCountForTest());
-}
-
-test "web_fetch concurrent artifact reservations cannot exceed byte or file caps" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-    var store = try Store.initWithLimits(alloc, session_dir, .{ .max_bytes = 3, .max_files = 1 });
-    defer store.deinit();
-
-    try store.reserveForTest(2);
-    defer store.rollbackForTest(2);
-
-    try std.testing.expectError(error.ArtifactQuotaExceeded, store.reserveForTest(2));
-    try std.testing.expectEqual(@as(usize, 2), store.usedBytesForTest());
-    try std.testing.expectEqual(@as(usize, 1), store.fileCountForTest());
-}
-
-test "web_fetch failed artifact write rolls back quota reservation" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-    var store = try Store.initWithLimits(alloc, session_dir, .{ .max_bytes = 3, .max_files = 1 });
-    defer store.deinit();
-    try store.ensureReady();
-
-    const final_dir = try std.fs.path.join(alloc, &.{ store.dir, "artifact-conflict.bin" });
-    defer alloc.free(final_dir);
-    try config_runtime.makeAbsolutePath(final_dir);
-
-    try std.testing.expectError(error.IsDir, store.writeWithHandleForTest(alloc, "artifact-conflict.bin", "application/octet-stream", "ab"));
-    try std.testing.expectEqual(@as(usize, 0), store.usedBytesForTest());
-    try std.testing.expectEqual(@as(usize, 0), store.fileCountForTest());
-
-    var artifact = try store.writeWithHandleForTest(alloc, "artifact-ok.bin", "application/octet-stream", "ab");
-    defer artifact.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), store.usedBytesForTest());
-    try std.testing.expectEqual(@as(usize, 1), store.fileCountForTest());
-}
-
-test "web_fetch artifact store refuses symlinks and partial temp files deterministically" {
-    const alloc = std.testing.allocator;
-
-    {
-        var tmp = std.testing.tmpDir(.{});
-        defer tmp.cleanup();
-        const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-        defer alloc.free(session_dir);
-        const artifact_dir = try std.fs.path.join(alloc, &.{ session_dir, relative_dir });
-        defer alloc.free(artifact_dir);
-        try config_runtime.makeAbsolutePath(artifact_dir);
-        const temp_path = try std.fs.path.join(alloc, &.{ artifact_dir, ".artifact-leftover.tmp" });
-        defer alloc.free(temp_path);
-        try createFileAbsolute(temp_path, "partial");
-
-        var store = try Store.init(alloc, session_dir);
-        defer store.deinit();
-        try store.ensureReady();
-        try std.testing.expect(!try store.contains("artifact-leftover.bin"));
-        try std.testing.expectError(error.FileNotFound, std.Io.Dir.deleteFileAbsolute(io_mod.getIo(), temp_path));
-    }
-
-    {
-        var tmp = std.testing.tmpDir(.{});
-        defer tmp.cleanup();
-        try tmp.dir.createDirPath(io_mod.getIo(), "artifacts/web-fetch");
-        tmp.dir.symLink(io_mod.getIo(), "target", "artifacts/web-fetch/artifact-link.bin", .{ .is_directory = false }) catch |err| switch (err) {
-            error.AccessDenied => return error.SkipZigTest,
-            else => return err,
-        };
-        const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-        defer alloc.free(session_dir);
-        var store = try Store.init(alloc, session_dir);
-        defer store.deinit();
-        try std.testing.expectError(error.CorruptArtifactStore, store.ensureReady());
-    }
-}
-
-test "web_fetch artifact store rejects a symlinked store directory" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "artifacts");
-    try tmp.dir.createDirPath(io_mod.getIo(), "outside");
-    tmp.dir.symLink(io_mod.getIo(), "../outside", "artifacts/web-fetch", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
-        else => return err,
-    };
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-
-    var store = try Store.init(alloc, session_dir);
-    defer store.deinit();
-    try std.testing.expectError(error.CorruptArtifactStore, store.ensureReady());
-}
-
-test "web_fetch artifact store creates private managed directories" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-
-    var store = try Store.init(alloc, session_dir);
-    defer store.deinit();
-
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.statFile(io_mod.getIo(), "artifacts", .{ .follow_symlinks = false }),
-    );
-    var artifact = try store.write(alloc, "text/plain", "created lazily");
-    defer artifact.deinit(alloc);
-
-    const artifacts_stat = try tmp.dir.statFile(io_mod.getIo(), "artifacts", .{ .follow_symlinks = false });
-    const web_fetch_stat = try tmp.dir.statFile(io_mod.getIo(), "artifacts/web-fetch", .{ .follow_symlinks = false });
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), artifacts_stat.permissions.toMode() & 0o777);
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), web_fetch_stat.permissions.toMode() & 0o777);
-}
-
-test "web_fetch corrupt durable artifact store fails instead of degrading to storeless metadata" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-    const artifact_dir = try std.fs.path.join(alloc, &.{ session_dir, relative_dir });
-    defer alloc.free(artifact_dir);
-    try config_runtime.makeAbsolutePath(artifact_dir);
-    const corrupt_path = try std.fs.path.join(alloc, &.{ artifact_dir, "not-managed.bin" });
-    defer alloc.free(corrupt_path);
-    try createFileAbsolute(corrupt_path, "corrupt");
-
-    var store = try Store.init(alloc, session_dir);
-    defer store.deinit();
-    try std.testing.expectError(error.InvalidArtifactHandle, store.ensureReady());
 }

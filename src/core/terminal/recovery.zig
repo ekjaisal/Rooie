@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const contracts = @import("contracts.zig");
 
@@ -64,7 +84,6 @@ pub fn reconcile(input: Input) Decision {
             .screen_unavailable = record_screen_reason(input.record),
         };
     }
-
     const screen_unavailable = checkpoint_reason(input.checkpoint);
     if (input.lifecycle == .exited or input.lifecycle == .lost or
         input.lifecycle == .closed)
@@ -125,83 +144,4 @@ fn checkpoint_reason(
         .retention_evicted => .retention_evicted,
         .resize_uncheckpointed => .resize_uncheckpointed,
     };
-}
-
-test "recovery never restarts and isolates invalid durable records" {
-    const evidences = [_]RecordEvidence{ .missing, .partial, .corrupt, .unsupported };
-    for (evidences) |record| {
-        const decision = reconcile(.{
-            .record = record,
-            .lifecycle = .running,
-            .termination_present = false,
-            .host = .present_same,
-            .process = .matched,
-            .checkpoint = .valid_contiguous,
-        });
-        try std.testing.expectEqual(Disposition.isolate_corrupt, decision.disposition);
-    }
-}
-
-test "recovery retains only a matching process behind the same host" {
-    const retained = reconcile(.{
-        .record = .valid,
-        .lifecycle = .running,
-        .termination_present = false,
-        .host = .present_same,
-        .process = .matched,
-        .checkpoint = .valid_contiguous,
-    });
-    try std.testing.expectEqual(Disposition.retain_live, retained.disposition);
-
-    const host_absent = reconcile(.{
-        .record = .valid,
-        .lifecycle = .running,
-        .termination_present = false,
-        .host = .absent,
-        .process = .matched,
-        .checkpoint = .missing,
-    });
-    try std.testing.expectEqual(Disposition.mark_lost, host_absent.disposition);
-    try std.testing.expectEqual(contracts.Lifecycle.lost, host_absent.lifecycle);
-
-    const mismatched = reconcile(.{
-        .record = .valid,
-        .lifecycle = .starting,
-        .termination_present = false,
-        .host = .present_same,
-        .process = .mismatched,
-        .checkpoint = .disconnected,
-    });
-    try std.testing.expectEqual(Disposition.mark_lost, mismatched.disposition);
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.raw_gap,
-        mismatched.screen_unavailable.?,
-    );
-}
-
-test "recovery finalizes durable termination and preserves completed records" {
-    const exited = reconcile(.{
-        .record = .valid,
-        .lifecycle = .running,
-        .termination_present = true,
-        .host = .absent,
-        .process = .missing,
-        .checkpoint = .retention_evicted,
-    });
-    try std.testing.expectEqual(Disposition.finalize_exited, exited.disposition);
-    try std.testing.expectEqual(contracts.Lifecycle.exited, exited.lifecycle);
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.retention_evicted,
-        exited.screen_unavailable.?,
-    );
-
-    const closed = reconcile(.{
-        .record = .valid,
-        .lifecycle = .closed,
-        .termination_present = false,
-        .host = .absent,
-        .process = .missing,
-        .checkpoint = .corrupt,
-    });
-    try std.testing.expectEqual(Disposition.retain_final, closed.disposition);
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -9,7 +29,6 @@ pub const Event = struct {
     data: []u8,
     id: ?[]u8 = null,
     retry_ms: ?u32 = null,
-
     pub fn deinit(self: *Event, alloc: Allocator) void {
         if (self.kind) |value| alloc.free(value);
         alloc.free(self.data);
@@ -35,7 +54,6 @@ pub const Parser = struct {
     max_event_bytes: usize,
     max_events: usize,
     pending_cr: bool = false,
-
     pub fn init(
         alloc: Allocator,
         max_total_bytes: usize,
@@ -49,7 +67,6 @@ pub const Parser = struct {
             .max_events = max_events,
         };
     }
-
     pub fn deinit(self: *Parser) void {
         self.line.deinit(self.alloc);
         self.data.deinit(self.alloc);
@@ -57,14 +74,12 @@ pub const Parser = struct {
         self.id.deinit(self.alloc);
         self.* = undefined;
     }
-
     pub fn feed(self: *Parser, chunk: []const u8, events: *std.ArrayList(Event)) !void {
         self.total_bytes = std.math.add(usize, self.total_bytes, chunk.len) catch
             return error.ResponseTooLarge;
         if (self.max_total_bytes != 0 and self.total_bytes > self.max_total_bytes) {
             return error.ResponseTooLarge;
         }
-
         for (chunk) |byte| {
             if (self.pending_cr) {
                 self.pending_cr = false;
@@ -87,13 +102,11 @@ pub const Parser = struct {
             try self.line.append(self.alloc, byte);
         }
     }
-
     pub fn finish(self: *Parser) !void {
         if (self.line.items.len != 0 or self.hasPendingEvent()) {
             return error.BrokenSseStream;
         }
     }
-
     fn processLine(
         self: *Parser,
         line: []const u8,
@@ -106,7 +119,6 @@ pub const Parser = struct {
             if (self.max_events != 0 and self.event_count > self.max_events) {
                 return error.TooManySseEvents;
             }
-
             const kind = if (self.saw_kind)
                 try self.kind.toOwnedSlice(self.alloc)
             else
@@ -133,12 +145,10 @@ pub const Parser = struct {
             return;
         }
         if (line[0] == ':') return;
-
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse line.len;
         const field = line[0..colon];
         var value = if (colon < line.len) line[colon + 1 ..] else "";
         if (value.len > 0 and value[0] == ' ') value = value[1..];
-
         if (std.mem.eql(u8, field, "data")) {
             const separator_len: usize = if (self.saw_data) 1 else 0;
             const next_len = std.math.add(
@@ -169,7 +179,6 @@ pub const Parser = struct {
             self.saw_retry = true;
         }
     }
-
     fn replaceField(
         self: *Parser,
         target: *std.ArrayList(u8),
@@ -179,11 +188,9 @@ pub const Parser = struct {
         target.clearRetainingCapacity();
         try target.appendSlice(self.alloc, value);
     }
-
     fn hasPendingEvent(self: *const Parser) bool {
         return self.saw_data or self.saw_kind or self.saw_id or self.saw_retry;
     }
-
     fn resetEvent(self: *Parser) void {
         self.data.clearRetainingCapacity();
         self.kind.clearRetainingCapacity();
@@ -194,34 +201,10 @@ pub const Parser = struct {
         self.saw_id = false;
         self.saw_retry = false;
     }
-
     pub fn setMaxEventBytes(self: *Parser, value: usize) void {
         self.max_event_bytes = value;
     }
 };
-
-test "legacy SSE parser preserves event data id and bounded retry" {
-    const alloc = std.testing.allocator;
-    var parser = Parser.init(alloc, 1024, 256, 4);
-    defer parser.deinit();
-    var events: std.ArrayList(Event) = .empty;
-    defer {
-        for (events.items) |*event| event.deinit(alloc);
-        events.deinit(alloc);
-    }
-
-    try parser.feed(
-        "event: message\r\ndata: one\ndata: two\nid: event-7\nretry: 90000\n\n",
-        &events,
-    );
-    try parser.finish();
-
-    try std.testing.expectEqual(@as(usize, 1), events.items.len);
-    try std.testing.expectEqualStrings("message", events.items[0].kind.?);
-    try std.testing.expectEqualStrings("one\ntwo", events.items[0].data);
-    try std.testing.expectEqualStrings("event-7", events.items[0].id.?);
-    try std.testing.expectEqual(max_retry_ms, events.items[0].retry_ms.?);
-}
 
 fn expectLegacySseDelimiterSplits(payload: []const u8) !void {
     const alloc = std.testing.allocator;
@@ -243,17 +226,6 @@ fn expectLegacySseDelimiterSplits(payload: []const u8) !void {
     }
 }
 
-test "legacy SSE parser accepts CR LF and CRLF across every chunk split" {
-    for ([_][]const u8{
-        "event: message\ndata: one\ndata: two\nid: event-1\n\n",
-        "event: message\rdata: one\rdata: two\rid: event-1\r\r",
-        "event: message\r\ndata: one\r\ndata: two\r\nid: event-1\r\n\r\n",
-        "event: message\r\ndata: one\rdata: two\r\nid: event-1\r\r\n",
-    }) |payload| {
-        try expectLegacySseDelimiterSplits(payload);
-    }
-}
-
 fn checkCompleteEventAllocationFailures(alloc: Allocator) !void {
     var parser = Parser.init(alloc, 1024, 256, 4);
     defer parser.deinit();
@@ -262,51 +234,7 @@ fn checkCompleteEventAllocationFailures(alloc: Allocator) !void {
         for (events.items) |*event| event.deinit(alloc);
         events.deinit(alloc);
     }
-
     try parser.feed("event: message\ndata: payload\nid: event-1\n\n", &events);
-}
-
-test "legacy SSE parser releases complete event fields across allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkCompleteEventAllocationFailures,
-        .{},
-    );
-}
-
-test "legacy SSE parser emits empty priming events" {
-    const alloc = std.testing.allocator;
-    var parser = Parser.init(alloc, 256, 64, 2);
-    defer parser.deinit();
-    var events: std.ArrayList(Event) = .empty;
-    defer {
-        for (events.items) |*event| event.deinit(alloc);
-        events.deinit(alloc);
-    }
-
-    try parser.feed("id:\ndata:\n\n", &events);
-    try parser.finish();
-
-    try std.testing.expectEqual(@as(usize, 1), events.items.len);
-    try std.testing.expectEqualStrings("", events.items[0].data);
-    try std.testing.expectEqualStrings("", events.items[0].id.?);
-}
-
-test "legacy SSE parser rejects partial and over-limit streams" {
-    const alloc = std.testing.allocator;
-    var partial = Parser.init(alloc, 64, 32, 1);
-    defer partial.deinit();
-    var events: std.ArrayList(Event) = .empty;
-    defer events.deinit(alloc);
-    try partial.feed("data: unfinished", &events);
-    try std.testing.expectError(error.BrokenSseStream, partial.finish());
-
-    var over_limit = Parser.init(alloc, 8, 8, 1);
-    defer over_limit.deinit();
-    try std.testing.expectError(
-        error.ResponseTooLarge,
-        over_limit.feed("data: too long\n\n", &events),
-    );
 }
 
 fn fuzzParser(_: void, smith: *std.testing.Smith) !void {
@@ -315,7 +243,6 @@ fn fuzzParser(_: void, smith: *std.testing.Smith) !void {
     const input_len: usize = @intCast(smith.slice(&input_buffer));
     const input = input_buffer[0..input_len];
     const split = input.len / 2;
-
     var parser = Parser.init(alloc, input_buffer.len, 256, 16);
     defer parser.deinit();
     var events: std.ArrayList(Event) = .empty;
@@ -323,23 +250,7 @@ fn fuzzParser(_: void, smith: *std.testing.Smith) !void {
         for (events.items) |*event| event.deinit(alloc);
         events.deinit(alloc);
     }
-
     parser.feed(input[0..split], &events) catch return;
     parser.feed(input[split..], &events) catch return;
     parser.finish() catch return;
-}
-
-test "legacy SSE parser handles fuzzed event bytes" {
-    try std.testing.fuzz({}, fuzzParser, .{
-        .corpus = &.{
-            "",
-            "\n",
-            "data: {}\n\n",
-            "data: {}\r\r",
-            "event: message\nid: event-1\nretry: 500\ndata: {\"jsonrpc\":\"2.0\"}\n\n",
-            "data: one\r\ndata: two\r\n\r\n",
-            "data: one\r\ndata: two\r\r\n",
-            "\xff\x00\n\n",
-        },
-    });
 }

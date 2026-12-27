@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_contract = @import("../../skills/skill_contract.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
@@ -32,29 +52,18 @@ const ToolExecutionResult = tool_contracts.ToolExecutionResult;
 const TransportPublicationOutcome = tool_contracts.TransportPublicationOutcome;
 pub const LiveToolAuthority = tool_contracts.LiveToolAuthority;
 
-/// The turn so far: the user's message and every piece completed since.
-/// Borrowed only for the call; a sink copies or serializes what it keeps.
 pub const TurnProgress = struct {
     user: types.UserTurn,
     execution: types.ExecutionMemory,
-    /// Tool calls the model issued that have no result yet, in their saved
-    /// form, so a crash while they run leaves them in the session (D28).
     running_calls: []const types.ToolCall = &.{},
-    /// The text of the message that issued `running_calls`, so a crash also
-    /// leaves what fx already showed (D51).
     running_assistant: ?[]const u8 = null,
 };
 
-/// Borrows checkpoint slices only for the call. A sink must synchronously copy
-/// or serialize anything it retains, including when a save fails.
 pub const RecoveryCheckpointEffect = struct {
     set: *const fn (ctx: *anyopaque, checkpoint: session_codec.RecoveryCheckpoint) anyerror!void,
-    /// Terminally dead turns clear the durable checkpoint so a later resume
-    /// cannot resurrect a turn the product already called stopped.
     clear: *const fn (ctx: *anyopaque) anyerror!void,
 };
 
-/// Presentation only. Called outside history publication's worker critical section.
 pub const CompactionActivityEffect = struct {
     begin: *const fn (ctx: *anyopaque, origin: compaction_activity.Origin, turn_id: ?u64) compaction_activity.OperationId,
     running: *const fn (ctx: *anyopaque, id: compaction_activity.OperationId, stage: compaction_activity.Stage) void,
@@ -82,8 +91,6 @@ pub const ResolvedLiveToolAuthority = struct {
     decision: LiveToolAuthorityDecision,
 };
 
-/// Child-only provider. Any returned slices borrow `alloc`, whose action arena
-/// remains alive through permission admission and tool execution.
 pub const LiveToolAuthorityProvider = struct {
     context: *anyopaque,
     resolve_fn: *const fn (
@@ -94,7 +101,6 @@ pub const LiveToolAuthorityProvider = struct {
         []const u8,
         tool_dispatch.PermissionTargetKind,
     ) anyerror!ResolvedLiveToolAuthority,
-
     pub fn resolve(
         self: LiveToolAuthorityProvider,
         alloc: Allocator,
@@ -124,7 +130,6 @@ pub const ToolActivityRecorder = struct {
         []const u8,
         ToolActivityPhase,
     ) anyerror!void,
-
     pub fn record(
         self: ToolActivityRecorder,
         call_id: []const u8,
@@ -160,10 +165,6 @@ pub const ParentTurnDeliveryAck = struct {
     total_bytes: u64,
 };
 
-/// Slices are owned by the allocator passed to `prepare_parent_turn_context`
-/// and remain valid until that allocator is reset or deinitialized. The caller
-/// must finish every acknowledgement callback before ending that lifetime;
-/// acknowledgement callbacks borrow these slices only for the callback.
 pub const PreparedParentTurnContext = struct {
     content: []const u8,
     acknowledgements: []const ParentTurnDeliveryAck,
@@ -182,8 +183,6 @@ pub const RouteRecoveryRequest = struct {
 
 pub const CredentialRefreshMode = auth_runtime.CredentialRefreshMode;
 
-/// Ordered text emitted by the agent runtime. Payloads are borrowed for the
-/// duration of the callback.
 pub const TextEmission = union(enum) {
     assistant_started,
     assistant_source: []const u8,
@@ -192,8 +191,6 @@ pub const TextEmission = union(enum) {
     operational: []const u8,
 };
 
-/// Accent colors for diff add/remove markers. Named fields so the two styles
-/// cannot be swapped silently at a call site. Empty means the neutral accent.
 pub const DiffMarkerStyles = struct {
     added: []const u8 = "",
     removed: []const u8 = "",
@@ -204,17 +201,13 @@ pub const AgentRuntimeDeps = struct {
     agent_stream_provider: agent_stream_provider.Provider = agent_stream_provider.unavailable_provider,
     flush_assistant_stream_per_content_chunk: bool = false,
     render_assistant_text: bool = true,
-    cooperative_transport_pulse: ?agent_stream_provider.CooperativePulse = null,
     tool_registry: tool_dispatch.Registry = .{},
     context_registry: ?context_contract.Registry = null,
     context_enabled: bool = false,
     live_tool_authority: ?LiveToolAuthorityProvider = null,
-    /// Samples host-owned root permission mode at an action boundary.
     snapshot_root_permission_mode: ?*const fn (ctx: *anyopaque) PermissionMode = null,
     tool_activity_recorder: ?ToolActivityRecorder = null,
     finalize_turn: *const fn (ctx: *anyopaque, turn_id: u64, outcome: types.TurnPresentationOutcome, disposition: ?types.ProviderCompletionDisposition) anyerror!void = acknowledgePromptFinalization,
-    /// Classifies one observed steering boundary. Continued text is arena-owned
-    /// non-authoritative context; handoff leaves the prompt host-owned.
     take_steering_boundary: ?*const fn (
         ctx: *anyopaque,
         arena: Allocator,
@@ -229,14 +222,10 @@ pub const AgentRuntimeDeps = struct {
     append_static_context: ?*const fn (ctx: *anyopaque, arena: Allocator, project_context: ?[]const u8, messages: *std.ArrayList(ChatMessage)) anyerror!void = null,
     validate_tool_call: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall) anyerror!ToolCallValidationResult = null,
     snapshot_mcp_definition: ?*const fn (*anyopaque, Allocator, []const u8, types.McpToolBinding) anyerror!@import("../../tooling/tool_mcp_runtime.zig").DefinitionSnapshot = null,
-    /// Resolves a model call naming a live MCP tool that this step did not
-    /// advertise. A returned definition is advertised before admission, so
-    /// the call runs under the normal MCP validation and permission path.
     resolve_unselected_mcp_tool: ?*const fn (ctx: *anyopaque, arena: Allocator, name: []const u8) anyerror!?@import("../../tooling/tool_mcp_runtime.zig").SelectedTool = null,
     prepare_skill_call: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, locations: ?*const skill_contract.Locations) anyerror!skill_contract.CallPreparation = null,
     check_tool_availability: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall) anyerror!?[]const u8 = null,
     request_tool_permission: *const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: permission_auto_classifier.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?LiveToolAuthority, revalidation: ?tool_contracts.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) anyerror!command_admission.PermissionOutcome,
-    /// Admission consumes `prepared`; callers must not retry the same value through the raw callback.
     request_prepared_file_mutation_permission: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: permission_auto_classifier.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) anyerror!command_admission.PermissionOutcome = null,
     resolve_tool_action_display_target: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall) anyerror!?[]const u8 = null,
     describe_tool_action: *const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, display_target: ?[]const u8, advertised_dynamic_tool_names: []const []const u8) anyerror![]const u8,
@@ -250,11 +239,8 @@ pub const AgentRuntimeDeps = struct {
     propagate_history_turn: *const fn (ctx: *anyopaque, turn: HistoryTurn) anyerror!void,
     commit_context_compaction: ?ContextCompactionCommitEffect = null,
     compaction_activity: ?CompactionActivityEffect = null,
-    /// Call-scoped output for the exact error returned through compaction, never retained.
     compaction_failure: ?*?compaction_activity.ErrorProvenance = null,
     recovery_checkpoint: ?RecoveryCheckpointEffect = null,
-    /// Called at every model-request boundary with the turn so far, so each
-    /// completed piece is saved as it happens rather than at the turn's end.
     append_turn_piece: ?*const fn (ctx: *anyopaque, progress: TurnProgress) anyerror!void = null,
     propagate_grant: *const fn (ctx: *anyopaque, tool_name: []const u8, target_path: []const u8) anyerror!void,
     push_event: *const fn (ctx: *anyopaque, event: WorkerEvent) anyerror!void,
@@ -264,12 +250,8 @@ pub const AgentRuntimeDeps = struct {
     push_diff_block: *const fn (ctx: *anyopaque, payload: DiffEntryPayload) anyerror!void,
     push_system_notice: *const fn (ctx: *anyopaque, text: []const u8) anyerror!void,
     push_interactive_notice: ?*const fn (ctx: *anyopaque, notice: types.SemanticNotice) anyerror!void = null,
-    /// Source-limit notices use a session-scoped deduplicating path when the
-    /// host provides one; ordinary system notices remain unaffected.
     push_context_notice: ?*const fn (ctx: *anyopaque, text: []const u8) anyerror!void = null,
     push_route_recovery_status: *const fn (ctx: *anyopaque, status: types.RouteRecoveryStatus) anyerror!void = discardRouteRecoveryStatus,
-    /// A turn that can never recover hands the user's prompt back to the
-    /// composer so nothing typed is lost. Null: host keeps the prompt as-is.
     restore_failed_prompt: ?*const fn (ctx: *anyopaque, prompt: []const u8) anyerror!void = null,
     push_command_output_complete: *const fn (ctx: *anyopaque, lifecycle_id: ?types.ToolLifecycleId) anyerror!void,
     push_http_error: *const fn (ctx: *anyopaque, status: std.http.Status, detail: []const u8, credential_source: ?types.CredentialSource) anyerror!void,
@@ -277,26 +259,15 @@ pub const AgentRuntimeDeps = struct {
     request_route_recovery: ?*const fn (ctx: *anyopaque, arena: Allocator, request: RouteRecoveryRequest) anyerror!RouteRecoveryDecision = null,
     available_model_capabilities: *const fn (ctx: *anyopaque, model: []const u8) model_capabilities.Capabilities = localAvailableModelCapabilities,
     resolve_model_capabilities: *const fn (ctx: *anyopaque, arena: Allocator, model: []const u8) anyerror!model_capabilities.Capabilities = localModelCapabilities,
-    /// Reports that the model catalog is known to be failed or unreachable, so
-    /// capability drops are provenance-attributed instead of silent. Null means
-    /// the host cannot tell, and capability drops stay quiet.
     model_catalog_unavailable: ?*const fn (ctx: *anyopaque) bool = null,
     format_tool_execution_error: *const fn (ctx: *anyopaque, arena: Allocator, tool_name: []const u8, err: anyerror) anyerror![]const u8,
     record_tool_call_rejected: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, model_output: []const u8, command_result_json: ?[]const u8) anyerror!void = null,
-    /// Records a call that reached the tool's own preflight/content checks and
-    /// failed them (never denied, never fully executed its effect). Kept
-    /// distinct from record_tool_call_rejected so diagnostics do not report
-    /// content failures as permission rejections.
     record_tool_call_failed: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, model_output: []const u8, command_result_json: ?[]const u8) anyerror!void = null,
     report_usage: ?*const fn (ctx: *anyopaque, usage: types.Usage) void = null,
     report_inner_tool_usage: ?*const fn (ctx: *anyopaque, tool_name: []const u8, usage: types.ToolUsage) void = null,
     usage: ?*session_usage.Usage = null,
     usage_allocator: Allocator = std.heap.c_allocator,
-    // Accent for the +N / -N counts in a committed file's status line.
-    // Captured by value at construction; that is safe only while the marker
-    // colors never change after startup (they are theme-independent).
     diff_marker_styles: DiffMarkerStyles = .{},
-
     pub fn pushContextNotice(self: *const AgentRuntimeDeps, text: []const u8) !void {
         if (self.push_context_notice) |push| return push(self.ctx, text);
         return self.push_system_notice(self.ctx, text);

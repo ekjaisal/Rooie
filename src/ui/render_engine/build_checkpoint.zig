@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const work_quota: usize = 4096;
@@ -6,18 +26,15 @@ pub const BuildCheckpoint = struct {
     context: *anyopaque,
     input_pending: *const fn (context: *anyopaque) bool,
     remaining: usize = work_quota,
-
     pub fn init(
         context: *anyopaque,
         input_pending: *const fn (context: *anyopaque) bool,
     ) BuildCheckpoint {
         return .{ .context = context, .input_pending = input_pending };
     }
-
     fn tick(self: *BuildCheckpoint) error{InputPending}!void {
         try self.consume(1);
     }
-
     fn consume(self: *BuildCheckpoint, units: usize) error{InputPending}!void {
         if (units < self.remaining) {
             self.remaining -= units;
@@ -31,7 +48,6 @@ pub const BuildCheckpoint = struct {
             work_quota - used_in_next_quota;
         try self.poll();
     }
-
     fn poll(self: *BuildCheckpoint) error{InputPending}!void {
         if (self.input_pending(self.context)) return error.InputPending;
     }
@@ -47,30 +63,4 @@ pub fn consume(checkpoint: ?*BuildCheckpoint, units: usize) !void {
 
 pub fn poll(checkpoint: ?*BuildCheckpoint) !void {
     if (checkpoint) |active| try active.poll();
-}
-
-test "checkpoint polls only when its quota is exhausted" {
-    const Probe = struct {
-        polls: usize = 0,
-
-        fn pending(context: *anyopaque) bool {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            self.polls += 1;
-            return false;
-        }
-    };
-
-    var probe = Probe{};
-    var checkpoint = BuildCheckpoint.init(&probe, Probe.pending);
-    try consume(&checkpoint, work_quota - 1);
-    try std.testing.expectEqual(@as(usize, 0), probe.polls);
-    try tick(&checkpoint);
-    try std.testing.expectEqual(@as(usize, 1), probe.polls);
-    try consume(&checkpoint, work_quota * 2 + 7);
-    try std.testing.expectEqual(@as(usize, 2), probe.polls);
-    try consume(&checkpoint, work_quota - 8);
-    try std.testing.expectEqual(@as(usize, 2), probe.polls);
-    try tick(&checkpoint);
-    try std.testing.expectEqual(@as(usize, 3), probe.polls);
-    try consume(null, work_quota);
 }

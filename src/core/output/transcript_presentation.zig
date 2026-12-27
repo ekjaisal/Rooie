@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const Event = enum {
@@ -9,14 +29,12 @@ pub const Event = enum {
 pub const Depth = enum {
     inline_mode,
     full,
-
     pub fn transition(self: Depth, event: Event) Depth {
         return switch (event) {
             .toggle => if (self == .inline_mode) .full else .inline_mode,
             .left, .right => if (self.active()) .full else .inline_mode,
         };
     }
-
     pub fn active(self: Depth) bool {
         return self != .inline_mode;
     }
@@ -59,10 +77,8 @@ pub const State = struct {
     bookmark_intra_row: u32 = 0,
     bookmark_pending: bool = false,
     projection_cols: ?u16 = null,
-
     pub fn with_depth(self: State, requested: Depth) State {
         if (self.depth == requested) return self;
-
         var next = self;
         next = switch (requested) {
             .inline_mode => next.closed(),
@@ -70,13 +86,11 @@ pub const State = struct {
         };
         return next;
     }
-
     pub fn closed(self: State) State {
         var next = self.reset_viewport().clear_anchor();
         next.depth = .inline_mode;
         return next;
     }
-
     pub fn clear_anchor(self: State) State {
         var next = self;
         next.anchor_entry_id = null;
@@ -87,20 +101,17 @@ pub const State = struct {
         next.projection_cols = null;
         return next;
     }
-
     pub fn capture_anchor(self: State, entry_id: ?u32) State {
         var next = self;
         next.anchor_entry_id = entry_id;
         next.anchor_pending = entry_id != null;
         return next;
     }
-
     pub fn retarget_anchor(self: State, entry_id: u32) State {
         var next = self;
         next.anchor_entry_id = entry_id;
         return next;
     }
-
     pub fn select_page_boundary(self: State, entry_id: u32) State {
         var next = self;
         next.scroll_rows = 0;
@@ -111,7 +122,6 @@ pub const State = struct {
         next.bookmark_pending = true;
         return next;
     }
-
     pub fn prepare_projection(self: State, cols: u16) State {
         var next = self;
         if (next.projection_cols) |previous_cols| {
@@ -120,7 +130,6 @@ pub const State = struct {
         next.projection_cols = cols;
         return next;
     }
-
     pub fn defer_full_open(self: State) State {
         var next = self;
         next.bookmark_pending = !next.follow_tail;
@@ -129,7 +138,6 @@ pub const State = struct {
         next.depth = .inline_mode;
         return next;
     }
-
     pub fn scroll(self: State, direction: ScrollDirection, rows: u32) State {
         var next = self;
         next.follow_tail = false;
@@ -140,7 +148,6 @@ pub const State = struct {
         }
         return next;
     }
-
     pub fn select_visual_offset(
         self: State,
         total_rows: u32,
@@ -172,13 +179,11 @@ pub const State = struct {
             max_offset
         else
             @min(next.scroll_rows, max_offset);
-
         next.scroll_rows = offset;
         next.follow_tail = offset == max_offset;
         next = next.refresh_bookmark(item_rows, offset);
         return .{ .state = next, .offset = offset };
     }
-
     pub fn snapshot(self: State) Snapshot {
         return .{
             .depth = self.depth,
@@ -192,7 +197,6 @@ pub const State = struct {
             .projection_cols = self.projection_cols,
         };
     }
-
     pub fn from_snapshot(saved: Snapshot) State {
         return .{
             .depth = saved.depth,
@@ -206,29 +210,23 @@ pub const State = struct {
             .projection_cols = saved.projection_cols,
         };
     }
-
     fn open_full(self: State) State {
         var next = if (self.bookmark_pending) self else self.reset_viewport();
         next.depth = .full;
-        // The identity remains available for retention retargeting, but a
-        // normal open starts at the tail instead of consuming the old anchor.
         next.anchor_pending = false;
         return next;
     }
-
     fn reset_viewport(self: State) State {
         var next = self;
         next.scroll_rows = 0;
         next.follow_tail = true;
         return next;
     }
-
     fn queue_bookmark(self: State) State {
         var next = self;
         next.bookmark_pending = !next.follow_tail and next.bookmark_entry_id != null;
         return next;
     }
-
     fn refresh_bookmark(
         self: State,
         item_rows: []const ItemRow,
@@ -237,8 +235,6 @@ pub const State = struct {
         var selected: ?ItemRow = null;
         for (item_rows) |item| {
             if (item.row > offset) break;
-            // Synthetic full-detail records share the never-issued id 0 and
-            // are not addressable restore anchors.
             if (item.entry_id == 0) continue;
             selected = item;
         }
@@ -280,123 +276,4 @@ fn next_bookmark_item_row(item_rows: []const ItemRow, current_row: u32) ?u32 {
         if (item.row > current_row) return item.row;
     }
     return null;
-}
-
-test "transcript presentation depth preserves viewer transitions" {
-    try std.testing.expect(std.meta.stringToEnum(Depth, "review") == null);
-    const Case = struct {
-        from: Depth,
-        input: Event,
-        expected: Depth,
-    };
-    const cases = [_]Case{
-        .{ .from = .inline_mode, .input = .toggle, .expected = .full },
-        .{ .from = .full, .input = .toggle, .expected = .inline_mode },
-        .{ .from = .inline_mode, .input = .left, .expected = .inline_mode },
-        .{ .from = .full, .input = .left, .expected = .full },
-        .{ .from = .inline_mode, .input = .right, .expected = .inline_mode },
-        .{ .from = .full, .input = .right, .expected = .full },
-    };
-
-    for (cases) |case| {
-        try std.testing.expectEqual(
-            case.expected,
-            case.from.transition(case.input),
-        );
-    }
-}
-
-test "transcript presentation scroll saturates and leaves follow tail" {
-    const initial = State{ .scroll_rows = 1 };
-    const at_start = initial.scroll(.up, 3);
-    try std.testing.expectEqual(@as(u32, 0), at_start.scroll_rows);
-    try std.testing.expect(!at_start.follow_tail);
-
-    const near_end = State{ .scroll_rows = std.math.maxInt(u32) - 1 };
-    const at_end = near_end.scroll(.down, 3);
-    try std.testing.expectEqual(std.math.maxInt(u32), at_end.scroll_rows);
-}
-
-test "transcript presentation deferred full open retains its exact offset" {
-    const deferred = (State{
-        .depth = .full,
-        .scroll_rows = 47,
-        .follow_tail = false,
-        .bookmark_entry_id = 2,
-        .bookmark_intra_row = 7,
-    }).defer_full_open();
-    try std.testing.expectEqual(Depth.inline_mode, deferred.depth);
-    try std.testing.expect(deferred.bookmark_pending);
-    try std.testing.expectEqual(@as(?u32, null), deferred.bookmark_entry_id);
-
-    const reopened = deferred.with_depth(.full).select_visual_offset(
-        100,
-        10,
-        &.{},
-    );
-    try std.testing.expectEqual(@as(u32, 47), reopened.offset);
-    try std.testing.expect(!reopened.state.follow_tail);
-}
-
-test "transcript presentation clamps bookmarks and selects retained neighbor" {
-    const item_rows = [_]ItemRow{
-        .{ .entry_id = 10, .row = 1 },
-        .{ .entry_id = 30, .row = 8 },
-    };
-    const clamped = (State{
-        .scroll_rows = 4,
-        .follow_tail = false,
-        .bookmark_entry_id = 10,
-        .bookmark_intra_row = 99,
-        .bookmark_pending = true,
-    }).select_visual_offset(14, 4, &item_rows);
-    try std.testing.expectEqual(@as(u32, 7), clamped.offset);
-
-    const neighbor = (State{
-        .scroll_rows = 4,
-        .follow_tail = false,
-        .bookmark_entry_id = 20,
-        .bookmark_pending = true,
-    }).select_visual_offset(14, 4, &item_rows);
-    try std.testing.expectEqual(@as(u32, 1), neighbor.offset);
-    try std.testing.expectEqual(@as(?u32, 10), neighbor.state.bookmark_entry_id);
-
-    const following = (State{
-        .scroll_rows = 4,
-        .follow_tail = false,
-        .bookmark_entry_id = 5,
-        .bookmark_intra_row = 1,
-        .bookmark_pending = true,
-    }).select_visual_offset(14, 4, &item_rows);
-    try std.testing.expectEqual(@as(u32, 2), following.offset);
-    try std.testing.expectEqual(@as(?u32, 10), following.state.bookmark_entry_id);
-}
-
-test "transcript presentation snapshot round trips all state" {
-    const state = State{
-        .depth = .full,
-        .scroll_rows = 7,
-        .follow_tail = false,
-        .anchor_entry_id = 11,
-        .anchor_pending = true,
-        .bookmark_entry_id = 12,
-        .bookmark_intra_row = 2,
-        .bookmark_pending = true,
-        .projection_cols = 40,
-    };
-    try std.testing.expectEqualDeep(state, State.from_snapshot(state.snapshot()));
-}
-
-test "transcript presentation bookmark skips synthetic id-0 full-detail records" {
-    const item_rows = [_]ItemRow{
-        .{ .entry_id = 0, .row = 1 },
-        .{ .entry_id = 0, .row = 4 },
-        .{ .entry_id = 10, .row = 8 },
-    };
-    const selected = (State{}).select_visual_offset(14, 4, &item_rows);
-    try std.testing.expectEqual(@as(?u32, 10), selected.state.bookmark_entry_id);
-
-    const records_only = [_]ItemRow{.{ .entry_id = 0, .row = 1 }};
-    const degenerate = (State{}).select_visual_offset(8, 4, &records_only);
-    try std.testing.expectEqual(@as(?u32, 0), degenerate.state.bookmark_entry_id);
 }

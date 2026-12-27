@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const server_connection = @import("server_connection.zig");
 const io_mod = @import("../shared/io.zig");
@@ -29,7 +49,6 @@ const authorizePendingChallengeIfAutomated = server_auth.authorizePendingChallen
 pub const Context = struct {
     lifecycle: server_lifecycle.Operations,
     generation: u64,
-
     pub fn reload(self: Context, server: *McpServer, cancel: *std.atomic.Value(bool)) !void {
         if (!server.isPublished() or server.state.load(.acquire) != .ready) return;
         self.lifecycle.catalog_mutex.lockUncancelable(io_mod.getIo());
@@ -40,7 +59,6 @@ pub const Context = struct {
         self.lifecycle.catalog_mutex.unlock(io_mod.getIo());
         _ = try self.refresh(server, null, cancel, .unrestricted);
     }
-
     pub fn refresh(
         self: Context,
         server: *McpServer,
@@ -73,7 +91,6 @@ pub const Context = struct {
             ),
             .disabled, .scoped => {},
         }
-
         try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
         var initial_connection_locked = true;
         defer if (initial_connection_locked) {
@@ -136,10 +153,8 @@ pub const Context = struct {
                 return true;
             }
         }
-
         try lockMutexUntil(&server.tool_refresh_lock, deadline, cancel_flag);
         defer server.tool_refresh_lock.unlock(io_mod.getIo());
-
         try operation_access.refreshAndAuthorize(access_target);
         const requested_key = try currentAuthPartition(
             self.lifecycle.alloc,
@@ -333,14 +348,10 @@ pub const Context = struct {
             null;
         server.connection_lock.unlockShared(io_mod.getIo());
         connection_locked = false;
-
         try operation_access.refreshAndAuthorize(access_target);
-
         const used_tool_names = self.lifecycle.tool_aliases;
         try lockRwSharedUntil(self.lifecycle.catalog_mutex, deadline, cancel_flag);
-
         self.lifecycle.catalog_mutex.unlockShared(io_mod.getIo());
-
         const protocol: StdioProtocol = if (std.mem.eql(
             u8,
             server.negotiated_protocol_version,
@@ -368,7 +379,6 @@ pub const Context = struct {
             .content_digest = catalog_state.digestTools(replacement.tools.items),
             .subscription = subscription_identity,
         };
-
         try lockRwSharedUntil(&server.connection_lock, deadline, cancel_flag);
         defer server.connection_lock.unlockShared(io_mod.getIo());
         if (server.connection_generation != current.connection_generation) {
@@ -377,12 +387,10 @@ pub const Context = struct {
             refresh_finished = true;
             return tool_catalog.serverCatalogAvailable(server);
         }
-
         var catalog_commit_locked = false;
         defer if (catalog_commit_locked) server.catalog_commit_lock.unlock(io_mod.getIo());
         try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
         catalog_commit_locked = true;
-
         var auth_locked = false;
         defer if (auth_locked) server.auth_lock.unlock(io_mod.getIo());
         const active_key = if (scope == .private and server.config.transport != .stdio) active: {
@@ -390,7 +398,6 @@ pub const Context = struct {
             auth_locked = true;
             break :active catalog_freshness.authPartition(scope, try server_auth.currentAuthIdentity(self.lifecycle.alloc, server));
         } else replacement_key;
-
         try lockRwUntil(self.lifecycle.catalog_mutex, deadline, cancel_flag);
         const latest = server.tool_catalog.metadata orelse {
             self.lifecycle.catalog_mutex.unlock(io_mod.getIo());
@@ -527,7 +534,6 @@ pub const Context = struct {
             },
         }
     }
-
     fn recordToolRefreshFailure(
         self: Context,
         server: *McpServer,
@@ -556,7 +562,6 @@ pub const Context = struct {
             },
         );
     }
-
     fn recoverFinishedToolSubscription(
         self: Context,
         server: *McpServer,

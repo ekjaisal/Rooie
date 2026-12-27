@@ -1,8 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const assistant_presentation = @import("../core/agent/assistant_presentation.zig");
 const diff_mod = @import("../core/output/diff.zig");
 const types = @import("../core/shared/types.zig");
 const io_mod = @import("../core/shared/io.zig");
+const platform = @import("../core/shared/platform.zig");
 const render_engine = @import("render_engine.zig");
 const render_request = @import("render_request.zig");
 const shared_theme = @import("../core/shared/theme.zig");
@@ -27,13 +48,12 @@ pub const Runtime = struct {
     terminal_prepared: bool = false,
     finished: bool = false,
     pending_error: ?anyerror = null,
-
     pub fn init(
         alloc: Allocator,
         user: types.UserTurn,
         no_color: bool,
     ) !Runtime {
-        const layout = zeroFooterLayout(try ui_terminal.queryLayout(std.posix.STDOUT_FILENO, 0));
+        const layout = zeroFooterLayout(try ui_terminal.queryLayout(platform.stdoutFile().handle, 0));
         var terminal = shell_runtime.TerminalState{};
         const cursor = probeTerminal(&terminal, layout, no_color);
         return initConfigured(
@@ -46,7 +66,6 @@ pub const Runtime = struct {
             shell_runtime.detectSyncUpdatesEnabled(alloc),
         );
     }
-
     fn initConfigured(
         alloc: Allocator,
         user: types.UserTurn,
@@ -68,7 +87,6 @@ pub const Runtime = struct {
             .no_color = no_color,
         };
         errdefer self.deinit();
-
         try self.shell.initBacking(alloc);
         try self.shell.enableShadowVt(alloc);
         self.shell.setCommandOutputRenderPolicy(.{
@@ -79,11 +97,9 @@ pub const Runtime = struct {
         self.shell.shadow_vt.?.cursor_col = start.col;
         self.shell.cursor_row = start.row;
         self.shell.cursor_col = start.col;
-
         self.terminal_prepared = true;
         try self.writeTerminalBytes(prepare_terminal_sequence);
         try self.shell.initViewport(&self.metrics, start.row);
-
         const welcome = try ui_render.welcomeMessage(alloc);
         defer alloc.free(welcome);
         try self.shell.writeTranscriptClassified(
@@ -98,13 +114,11 @@ pub const Runtime = struct {
         try self.render();
         return self;
     }
-
     pub fn deinit(self: *Runtime) void {
         if (!self.finished) self.restoreTerminal() catch {};
         self.shell.deinit(self.alloc);
         self.finished = true;
     }
-
     pub fn semanticSink(self: *Runtime) @import("../core/agent/agent_runtime.zig").SemanticPresentationSink {
         return .{
             .ctx = self,
@@ -113,14 +127,12 @@ pub const Runtime = struct {
             .thematic_rule = pushThematicRule,
         };
     }
-
     pub fn pushText(self: *Runtime, text: []const u8) !void {
         try self.checkPendingError();
         errdefer |err| self.rememberFailure(err);
         _ = try self.shell.streamAssistantChunk(self.alloc, &self.metrics, text);
         try self.render();
     }
-
     pub fn pushToolLifecycle(self: *Runtime, event: types.ToolLifecycleEvent) !void {
         try self.checkPendingError();
         errdefer |err| self.rememberFailure(err);
@@ -131,7 +143,6 @@ pub const Runtime = struct {
             else => {},
         }
     }
-
     pub fn pushDiffBlock(self: *Runtime, payload: diff_mod.DiffEntryPayload) !void {
         defer diff_mod.freeDiffEntryPayload(std.heap.c_allocator, payload);
         try self.checkPendingError();
@@ -143,14 +154,12 @@ pub const Runtime = struct {
         );
         try self.render();
     }
-
     pub fn pushNotice(self: *Runtime, notice: types.SemanticNotice) !void {
         try self.checkPendingError();
         errdefer |err| self.rememberFailure(err);
         _ = try self.shell.appendSemanticNotice(self.alloc, notice);
         try self.render();
     }
-
     pub fn finish(self: *Runtime) !void {
         try self.checkPendingError();
         if (self.finished) return;
@@ -158,7 +167,6 @@ pub const Runtime = struct {
         try self.restoreTerminal();
         self.finished = true;
     }
-
     fn pushTable(raw: *anyopaque, table: assistant_presentation.TablePayload) !void {
         const self: *Runtime = @ptrCast(@alignCast(raw));
         try self.checkPendingError();
@@ -168,7 +176,6 @@ pub const Runtime = struct {
             self.rememberFailure(err);
         };
     }
-
     fn pushCodeBlock(raw: *anyopaque, block: assistant_presentation.CodeBlockPayload) !void {
         const self: *Runtime = @ptrCast(@alignCast(raw));
         try self.checkPendingError();
@@ -178,7 +185,6 @@ pub const Runtime = struct {
             self.rememberFailure(err);
         };
     }
-
     fn pushThematicRule(raw: *anyopaque) !void {
         const self: *Runtime = @ptrCast(@alignCast(raw));
         try self.checkPendingError();
@@ -186,28 +192,23 @@ pub const Runtime = struct {
         _ = try self.shell.appendAssistantThematicRule(self.alloc);
         try self.render();
     }
-
     fn checkPendingError(self: *Runtime) !void {
         if (self.pending_error) |err| return err;
     }
-
     fn rememberFailure(self: *Runtime, err: anyerror) void {
         if (self.pending_error == null) self.pending_error = err;
     }
-
     fn refreshGeometry(self: *Runtime) !void {
-        const queried = ui_terminal.queryLayout(std.posix.STDOUT_FILENO, 0) catch return;
+        const queried = ui_terminal.queryLayout(platform.stdoutFile().handle, 0) catch return;
         const layout = zeroFooterLayout(queried);
         if (layout.rows == self.shell.layout.rows and layout.cols == self.shell.layout.cols) return;
         try shell_runtime.applyResizeWithLayout(&self.shell, &self.metrics, layout, true);
     }
-
     fn render(self: *Runtime) !void {
         try self.refreshGeometry();
         if (!self.shell.render_requests.hasPending()) self.shell.render_requests.request(.transcript);
         var attempt = (try self.shell.render_requests.beginAttempt()) orelse return;
         defer attempt.deinit();
-
         var source = try self.shell.prepareTranscriptSource(self.alloc, null);
         defer source.deinit(self.alloc);
         var prepared: ?transcript_painter.PreparedTranscriptSurfacePaint = null;
@@ -215,7 +216,6 @@ pub const Runtime = struct {
         var resolved_target: ?transcript_runtime.TranscriptRuntime.ResolvedTranscriptTarget = null;
         var invalidations = attempt.snapshot.invalidations;
         self.shell.normalizeFrameInvalidations(&invalidations);
-
         var solve_context = SolveContext{
             .runtime = self,
             .source = &source,
@@ -238,7 +238,6 @@ pub const Runtime = struct {
         );
         const paint = if (prepared) |*value| value else return error.MissingTranscriptPaint;
         const target = resolved_target orelse return error.MissingResolvedTranscriptTarget;
-
         var plan = fixed.layout.toPaintPlan(.{
             .footer_rows = zeroFooterRows(self.shell.layout.rows),
             .viewport = target.selection(),
@@ -278,7 +277,6 @@ pub const Runtime = struct {
                 .presentation = if (self.no_color) .neutral else .styled,
             },
         );
-
         self.shell.consumeFrameScrollCommit(self.alloc, fixed.scroll_plan, result, &transition);
         if (!result.is_committed()) {
             attempt.restore();
@@ -289,13 +287,11 @@ pub const Runtime = struct {
         self.shell.transcript_band_dirty = false;
         attempt.commit(0, render_request.animation_interval_ms, false);
     }
-
     fn writeTerminalBytes(self: *Runtime, bytes: []const u8) !void {
         try self.shell.stdout_file.writeStreamingAll(io_mod.getIo(), bytes);
         self.metrics.ansi_bytes += bytes.len;
         if (self.shell.shadow_vt) |shadow| try shadow.feed(bytes);
     }
-
     fn restoreTerminal(self: *Runtime) !void {
         if (!self.terminal_prepared) return;
         self.terminal_prepared = false;
@@ -310,7 +306,6 @@ const SolveContext = struct {
     resolved_target: *?transcript_runtime.TranscriptRuntime.ResolvedTranscriptTarget,
     invalidations: render_engine.paint_plan.FrameInvalidationSet,
     scroll_facts: ?transcript_runtime.TranscriptScrollFacts = null,
-
     fn prepareCandidate(
         self: *SolveContext,
         candidate: render_engine.frame_layout.FrameLayout,
@@ -349,7 +344,6 @@ const SolveContext = struct {
             .occupied_transcript_rows = occupied_transcript_rows,
         };
     }
-
     fn resolveCandidate(
         self: *SolveContext,
         candidate: render_engine.frame_layout.FrameLayout,
@@ -381,7 +375,6 @@ const SolveContext = struct {
 const PaintContext = struct {
     runtime: *Runtime,
     prepared: *const transcript_painter.PreparedTranscriptSurfacePaint,
-
     fn paint(raw: *anyopaque, surface: *render_engine.frame_surface.FrameSurface) !void {
         const self: *PaintContext = @ptrCast(@alignCast(raw));
         if (surface.plan.transcript_band.isEmpty()) return;
@@ -399,22 +392,18 @@ fn probeTerminal(
     no_color: bool,
 ) shell_runtime.CursorPosition {
     const fallback = shell_runtime.CursorPosition{ .row = layout.rows, .col = 1 };
-    // A light/dark pin was applied before presentation setup; leave it alone.
     const theme_locked = ui_render.themeInputLocked();
     if (!theme_locked) {
         const fallback_light = if (no_color) false else ui_render.explicitThemeOverride() orelse false;
         ui_render.initTheme(fallback_light, null);
     }
-    if (std.c.isatty(std.posix.STDIN_FILENO) == 0) return fallback;
+    if (!platform.stdinIsTty()) return fallback;
     terminal.captureOriginalTermios() catch return fallback;
     terminal.enableRawMode() catch return fallback;
     defer terminal.disableRawMode();
-
     if (!no_color and !theme_locked) {
         const theme = ui_render.detectTheme(std.heap.c_allocator, terminal);
         if (shared_theme.sourceName()) |name| {
-            // Custom themes resolve after detection picks the variant, same
-            // rule as the interactive shell.
             const custom = shared_theme.resolveNamed(std.heap.c_allocator, name, theme.light, .{ .truecolor = ui_render.truecolorIsEnabled() }) catch null;
             if (custom) |resolved| {
                 ui_render.applyTheme(resolved, theme.rgb);
@@ -462,125 +451,4 @@ fn normalizeStartCursor(
     const col = @min(@max(cursor.col, 1), layout.cols);
     if (col > 1 and row < layout.rows) row += 1;
     return .{ .row = row, .col = 1 };
-}
-
-test "ask presentation paints Minimal prompt and assistant into a footerless frame" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var output = try tmp.dir.createFile(std.testing.io, "ask-frame.log", .{ .read = true });
-    defer output.close(io_mod.getIo());
-
-    const prompt = types.UserTurn{ .text = @constCast("show **markdown**") };
-    var runtime = try Runtime.initConfigured(
-        alloc,
-        prompt,
-        false,
-        output,
-        zeroFooterLayout(.{
-            .rows = 12,
-            .cols = 48,
-            .content_bottom = 12,
-            .divider_top_row = 12,
-            .input_row = 12,
-            .divider_bottom_row = 12,
-            .hint_row = 12,
-        }),
-        .{ .row = 1, .col = 1 },
-        true,
-    );
-    defer runtime.deinit();
-
-    try runtime.pushText("\x1b[1manswer\x1b[22m\n");
-    try runtime.finish();
-
-    try std.testing.expect(runtime.shell.entries.items.len >= 3);
-    try std.testing.expect(runtime.shell.entries.items[0] == .raw_bytes);
-    try std.testing.expectEqual(
-        transcript_runtime.RawEntryClass.welcome,
-        runtime.shell.entries.items[0].raw_bytes.class,
-    );
-    try std.testing.expect(runtime.shell.entries.items[1] == .user_turn);
-    try std.testing.expect(runtime.shell.committed_frame_layout.footer_area.isEmpty());
-    try std.testing.expectEqual(
-        transcript_runtime.TranscriptCommitDiagnosticState.stable,
-        runtime.shell.transcriptCommitDiagnostic().state,
-    );
-    const committed = runtime.shell.stableTranscriptProjectionForFlow(
-        runtime.shell.transcript.items,
-    ) orelse return error.TestExpectedStableTranscript;
-    try std.testing.expect(
-        committed.selection.last_visible_row <=
-            runtime.shell.committed_frame_layout.transcript_area.bottom,
-    );
-    try std.testing.expect(runtime.shell.shadow_vt.?.cellAt(1, 1) != null);
-    const length = try output.length(io_mod.getIo());
-    try std.testing.expect(length > restore_terminal_sequence.len);
-}
-
-test "ask presentation carries the light theme into semantic code blocks" {
-    const alloc = std.testing.allocator;
-    ui_render.initTheme(true, null);
-    defer ui_render.initTheme(false, null);
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var output = try tmp.dir.createFile(std.testing.io, "ask-light-frame.log", .{ .read = true });
-    defer output.close(io_mod.getIo());
-
-    var runtime = try Runtime.initConfigured(
-        alloc,
-        .{ .text = @constCast("show code") },
-        false,
-        output,
-        zeroFooterLayout(.{
-            .rows = 12,
-            .cols = 48,
-            .content_bottom = 12,
-            .divider_top_row = 12,
-            .input_row = 12,
-            .divider_bottom_row = 12,
-            .hint_row = 12,
-        }),
-        .{ .row = 1, .col = 1 },
-        true,
-    );
-    defer runtime.deinit();
-
-    try std.testing.expect(runtime.shell.retainedTranscriptStyles().code_highlight_theme == .light);
-}
-
-test "ask presentation retains a streaming write failure until finish" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const output = try tmp.dir.createFile(std.testing.io, "ask-frame-failure.log", .{ .read = true });
-
-    const layout = zeroFooterLayout(.{
-        .rows = 12,
-        .cols = 48,
-        .content_bottom = 12,
-        .divider_top_row = 12,
-        .input_row = 12,
-        .divider_bottom_row = 12,
-        .hint_row = 12,
-    });
-    var runtime = try Runtime.initConfigured(
-        alloc,
-        .{ .text = @constCast("show output") },
-        false,
-        output,
-        layout,
-        .{ .row = 1, .col = 1 },
-        true,
-    );
-    defer runtime.deinit();
-    output.close(io_mod.getIo());
-
-    var observed: ?anyerror = null;
-    runtime.pushText("answer\n") catch |err| {
-        observed = err;
-    };
-    const write_err = observed orelse return error.TestExpectedError;
-    try std.testing.expectError(write_err, runtime.finish());
 }

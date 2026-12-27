@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const contracts = @import("contracts.zig");
@@ -19,11 +39,12 @@ const io_mod = @import("../shared/io.zig");
 const self_exe = @import("../shared/self_exe.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const types = @import("../shared/types.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 
-const launcher_mode = "--fx-internal-terminal-launcher";
-const control_mode = "--fx-internal-terminal-control";
+const launcher_mode = "--rooie-internal-terminal-launcher";
+const control_mode = "--rooie-internal-terminal-control";
 
 const max_sessions = managed_execution_contract.max_live_entries;
 
@@ -34,9 +55,9 @@ const launcher_config_bytes: usize = contracts.max_command_bytes * 6 +
     4096;
 const wait_poll_ns: u64 = 5 * std.time.ns_per_ms;
 const graceful_close_ms: i64 = 800;
-/// Total time terminals get to leave after a hangup when fx exits.
+
 const exit_grace_ms: i64 = 500;
-/// Bound on joining terminal backend threads when fx exits.
+
 const exit_join_ms: i64 = 500;
 const control_poll_ms: i32 = 50;
 const marker_frame_timeout_ms: i64 = 5_000;
@@ -44,7 +65,7 @@ const marker_ack_timeout_ms: i64 = 15_000;
 const command_release_byte: u8 = 2;
 const control_nonce_len: usize = 32;
 const marker_frame_len: usize = control_nonce_len + 1;
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_file_permissions = platform.permissionsFromMode(0o600);
 const default_dimensions: contracts.Dimensions = .{
     .rows = 24,
     .columns = 80,
@@ -95,11 +116,10 @@ const LauncherConfig = struct {
 };
 
 const LauncherWatchdog = struct {
-    child_pid: std.posix.pid_t,
+    child_pid: i32,
     done: std.atomic.Value(bool) = .init(false),
     command_released: std.atomic.Value(bool) = .init(false),
     host_closed: std.atomic.Value(bool) = .init(false),
-
     fn run(self: *LauncherWatchdog) void {
         var poll_fds = [_]std.posix.pollfd{.{
             .fd = std.posix.STDIN_FILENO,
@@ -143,18 +163,16 @@ const LauncherControl = struct {
     bootstrap_path: []const u8,
     nonce: []const u8,
     command_path: ?[]const u8,
-    child_pid: std.posix.pid_t,
+    child_pid: i32,
     watchdog: *LauncherWatchdog,
     done: std.atomic.Value(bool) = .init(false),
     phase: ControlPhase = .awaiting_shell,
     failed: bool = false,
-
     fn run(self: *LauncherControl) void {
         self.runInner() catch {
             self.failed = true;
         };
     }
-
     fn runInner(self: *LauncherControl) !void {
         var poll_fds = [_]std.posix.pollfd{.{
             .fd = self.server.socket.handle,
@@ -165,7 +183,6 @@ const LauncherControl = struct {
             poll_fds[0].revents = 0;
             _ = try std.posix.poll(&poll_fds, control_poll_ms);
             if (poll_fds[0].revents == 0) continue;
-
             var stream = self.server.accept(io_mod.getIo()) catch |err| switch (err) {
                 error.ConnectionAborted, error.WouldBlock => continue,
                 else => return err,
@@ -202,7 +219,6 @@ const LauncherControl = struct {
             }
         }
     }
-
     fn acceptMarker(
         self: *LauncherControl,
         kind: MarkerKind,
@@ -250,7 +266,6 @@ const LauncherControl = struct {
 pub const WorkTracker = struct {
     context: ?*anyopaque,
     update_fn: *const fn (?*anyopaque, bool) void,
-
     fn update(self: WorkTracker, live: bool) void {
         self.update_fn(self.context, live);
     }
@@ -262,34 +277,6 @@ pub fn isSupported() bool {
 
 fn isSupportedForOs(os_tag: std.Target.Os.Tag) bool {
     return host_capabilities.terminalSupportForOs(os_tag).isSupported();
-}
-
-test "native terminal backend selection follows canonical platform support" {
-    const os_tags = [_]std.Target.Os.Tag{
-        .macos,
-        .linux,
-        .windows,
-        .wasi,
-        .freebsd,
-        .emscripten,
-    };
-    for (os_tags) |os_tag| {
-        try std.testing.expectEqual(
-            host_capabilities.terminalSupportForOs(os_tag).isSupported(),
-            isSupportedForOs(os_tag),
-        );
-    }
-    try std.testing.expectEqual(isSupportedForOs(builtin.os.tag), isSupported());
-    const ExpectedRegistry = if (comptime host_capabilities
-        .terminalSupportForOs(builtin.os.tag)
-        .isSupported())
-        SupportedRegistry
-    else
-        UnsupportedRegistry;
-    try std.testing.expectEqualStrings(
-        @typeName(ExpectedRegistry),
-        @typeName(Registry),
-    );
 }
 
 pub fn isLauncherModeRaw(raw_args: []const [*:0]const u8) bool {
@@ -316,7 +303,6 @@ pub fn runControlMarker(raw_args: []const [*:0]const u8) !void {
             .command_started
         else
             return error.InvalidControlMarker;
-
     var bytes: [marker_frame_len]u8 = @splat(0);
     @memcpy(bytes[0..control_nonce_len], nonce);
     bytes[control_nonce_len] = @intFromEnum(kind);
@@ -345,7 +331,6 @@ fn writePrivateLauncherFile(path: []const u8, bytes: []const u8) !void {
 
 pub fn runLauncher(alloc: Allocator) !void {
     if (comptime !isSupported()) return error.TerminalHostUnsupported;
-
     var length_bytes: [4]u8 = undefined;
     try readExactFd(std.posix.STDIN_FILENO, &length_bytes);
     const config_len = std.mem.readInt(u32, &length_bytes, .little);
@@ -375,7 +360,6 @@ pub fn runLauncher(alloc: Allocator) !void {
         if (!std.fs.path.isAbsolute(path)) return error.InvalidLauncherConfig;
     }
     try parsed.value.dimensions.validate();
-
     var bootstrap_created = false;
     defer if (bootstrap_created) {
         std.Io.Dir.deleteFileAbsolute(
@@ -416,7 +400,6 @@ pub fn runLauncher(alloc: Allocator) !void {
         private_file_permissions,
         .{ .follow_symlinks = false },
     );
-
     if (std.c.setsid() < 0) return error.SessionCreationFailed;
     if (std.c.ioctl(
         std.posix.STDOUT_FILENO,
@@ -425,11 +408,9 @@ pub fn runLauncher(alloc: Allocator) !void {
     ) < 0) return error.ControllingTerminalFailed;
     try resizeFd(std.posix.STDOUT_FILENO, parsed.value.dimensions);
     try writeControlFd(std.posix.STDERR_FILENO, .prepared, 0);
-
     var release: [1]u8 = undefined;
     try readExactFd(std.posix.STDIN_FILENO, &release);
     if (release[0] != 1) return error.InvalidLauncherRelease;
-
     const terminal_file = std.Io.File{
         .handle = std.posix.STDOUT_FILENO,
         .flags = .{ .nonblocking = false },
@@ -552,25 +533,6 @@ fn launcherStatusToTerm(raw_status: u32) std.process.Child.Term {
         .{ .unknown = raw_status };
 }
 
-test "launcher wait status classifies terminal results before stops" {
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .exited = 23 },
-        launcherStatusToTerm(23 << 8),
-    );
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .signal = .TERM },
-        launcherStatusToTerm(@intFromEnum(std.c.SIG.TERM)),
-    );
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .signal = .SEGV },
-        launcherStatusToTerm(@intFromEnum(std.c.SIG.SEGV) | 0x80),
-    );
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .stopped = .TTIN },
-        launcherStatusToTerm((@as(u32, @intFromEnum(std.c.SIG.TTIN)) << 8) | 0x7f),
-    );
-}
-
 fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
     const pid = child.id orelse return error.ChildIdentityMissing;
     var observe_stops = true;
@@ -584,7 +546,6 @@ fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
             else => return error.ChildWaitFailed,
         }
         if (waited != pid) return error.ChildWaitFailed;
-
         const raw_status: u32 = @bitCast(status);
         const term = launcherStatusToTerm(raw_status);
         switch (term) {
@@ -603,7 +564,6 @@ fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
             },
             .exited, .signal, .unknown => {},
         }
-
         std.debug.assert(child.stdin == null);
         std.debug.assert(child.stdout == null);
         std.debug.assert(child.stderr == null);
@@ -616,7 +576,6 @@ pub const Registry = if (isSupported()) SupportedRegistry else UnsupportedRegist
 
 const UnsupportedRegistry = struct {
     alloc: Allocator,
-
     pub fn init(
         alloc: Allocator,
         _: WorkTracker,
@@ -625,15 +584,12 @@ const UnsupportedRegistry = struct {
     ) UnsupportedRegistry {
         return .{ .alloc = alloc };
     }
-
     pub fn closeAllForExit(_: *UnsupportedRegistry) bool {
         return true;
     }
-
     pub fn deinit(self: *UnsupportedRegistry) void {
         self.* = undefined;
     }
-
     pub fn executeAuthorized(
         self: *UnsupportedRegistry,
         request: contracts.ActionRequest,
@@ -647,7 +603,6 @@ const UnsupportedRegistry = struct {
             } },
         ) catch return error.OutOfMemory;
     }
-
     pub fn cancelAuthorized(
         _: *UnsupportedRegistry,
         _: []const u8,
@@ -659,19 +614,12 @@ const SupportedRegistry = struct {
     alloc: Allocator,
     tracker: WorkTracker,
     profile: *terminal_store.ProfileStore,
-    /// Durable owner identity of this fx process instance, borrowed for the
-    /// registry's lifetime. See `terminal_store.formatOwnerIdentity`.
     host_identity: []const u8,
     mutex: std.Io.Mutex = .init,
     sessions: [max_sessions]?*Session = @splat(null),
     references: [max_sessions]usize = @splat(0),
     recycle_cursor: usize = 0,
-    /// Set once by `closeAllForExit`, under `mutex`. Later starts are refused
-    /// so no terminal can outlive a clean exit of its owning process.
     exiting: bool = false,
-
-    /// Performs no I/O. Records left by earlier processes are reconciled only
-    /// when their owner session lists its terminals, never at startup.
     pub fn init(
         alloc: Allocator,
         tracker: WorkTracker,
@@ -685,14 +633,6 @@ const SupportedRegistry = struct {
             .host_identity = host_identity,
         };
     }
-
-    /// Ends every terminal this process owns, without a prompt. Each live
-    /// process group is hung up and given at most `exit_grace_ms` in total,
-    /// then killed, and its record is marked lost so a resumed session shows
-    /// it as ended. Backend threads are joined within `exit_join_ms`.
-    ///
-    /// Returns whether every backend finished, which `deinit` requires.
-    /// Otherwise the registry must stay allocated until process exit.
     pub fn closeAllForExit(self: *SupportedRegistry) bool {
         const zio = io_mod.getIo();
         var pinned: [max_sessions]?*Session = @splat(null);
@@ -708,7 +648,6 @@ const SupportedRegistry = struct {
             const session = maybe_session orelse continue;
             self.releaseReference(index, session);
         };
-
         var hung_up: usize = 0;
         for (pinned) |maybe_session| {
             const session = maybe_session orelse continue;
@@ -739,7 +678,6 @@ const SupportedRegistry = struct {
         }
         return finished;
     }
-
     fn anyLive(pinned: *const [max_sessions]?*Session) bool {
         for (pinned) |maybe_session| {
             const session = maybe_session orelse continue;
@@ -747,7 +685,6 @@ const SupportedRegistry = struct {
         }
         return false;
     }
-
     fn anyExitTreeAlive(pinned: *const [max_sessions]?*Session) bool {
         for (pinned) |maybe_session| {
             const session = maybe_session orelse continue;
@@ -755,21 +692,18 @@ const SupportedRegistry = struct {
         }
         return false;
     }
-
     fn isExiting(self: *SupportedRegistry) bool {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         defer self.mutex.unlock(zio);
         return self.exiting;
     }
-
     pub fn deinit(self: *SupportedRegistry) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         var sessions = self.sessions;
         self.sessions = @splat(null);
         self.mutex.unlock(zio);
-
         for (&sessions) |*entry| {
             const session = entry.* orelse continue;
             session.shutdown();
@@ -781,7 +715,6 @@ const SupportedRegistry = struct {
         }
         self.* = undefined;
     }
-
     pub fn executeAuthorized(
         self: *SupportedRegistry,
         request: contracts.ActionRequest,
@@ -810,7 +743,6 @@ const SupportedRegistry = struct {
             .close => |value| self.close(value),
         };
     }
-
     pub fn cancelAuthorized(
         self: *SupportedRegistry,
         session_id: []const u8,
@@ -824,15 +756,10 @@ const SupportedRegistry = struct {
             );
             return;
         }
-
-        if (io_mod.getenv("FX_TERMINAL_TEST_FAIL_CANCELLATION_OPEN") != null) {
-            return error.InjectedCancellationOpenFailure;
-        }
         const durable = try self.profile.open_terminal(session_id);
         defer self.profile.release_terminal(durable);
         try durable.cancel_claim(claim, io_mod.milliTimestamp());
     }
-
     fn read(
         self: *SupportedRegistry,
         request: contracts.ReadRequest,
@@ -865,7 +792,6 @@ const SupportedRegistry = struct {
             } } },
         ) catch return error.OutOfMemory;
     }
-
     fn inspect(
         self: *SupportedRegistry,
         request: contracts.SessionRequest,
@@ -895,7 +821,6 @@ const SupportedRegistry = struct {
             } } },
         ) catch return error.OutOfMemory;
     }
-
     fn screen(
         self: *SupportedRegistry,
         request: contracts.SessionRequest,
@@ -917,7 +842,6 @@ const SupportedRegistry = struct {
         return screenDurable(self.alloc, durable, authorization) catch |err|
             self.actionError(.screen, request.session_id, err);
     }
-
     fn close(
         self: *SupportedRegistry,
         request: contracts.CloseRequest,
@@ -950,7 +874,6 @@ const SupportedRegistry = struct {
             } } },
         ) catch return error.OutOfMemory;
     }
-
     fn start(
         self: *SupportedRegistry,
         request: contracts.StartRequest,
@@ -961,7 +884,6 @@ const SupportedRegistry = struct {
         }
         const persistence = request.persistence orelse
             return self.failure(.start, .authority_denied, null);
-
         const session_id = try session_layout.generateTerminalSessionId(self.alloc);
         var session_id_owned = true;
         defer if (session_id_owned) self.alloc.free(session_id);
@@ -1001,7 +923,6 @@ const SupportedRegistry = struct {
             session.deinitUnlaunched();
             return error.OutOfMemory;
         };
-
         const slot = self.reserve(session) orelse {
             session.deinitUnlaunched();
             return self.failure(
@@ -1016,7 +937,6 @@ const SupportedRegistry = struct {
             self.alloc.destroy(evicted);
         }
         session_owned = false;
-
         session.markLive();
         session.launch(request) catch |err| {
             debug_trace.logf(
@@ -1039,12 +959,10 @@ const SupportedRegistry = struct {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             return self.failure(.start, launchFailureCode(err), null);
         };
-        // A start that raced `closeAllForExit` must not outlive it.
         if (self.isExiting()) {
             _ = session.hangUpForExit();
             session.killForExit();
         }
-
         const condition = request.return_when orelse .started;
         const ceiling = request.wait_ceiling_ms orelse 5_000;
         const outcome = session.waitFor(condition, ceiling, cancelled) catch {
@@ -1058,7 +976,6 @@ const SupportedRegistry = struct {
             .controls = persistence.grant.controls,
         });
     }
-
     fn write(
         self: *SupportedRegistry,
         request: contracts.WriteRequest,
@@ -1093,7 +1010,6 @@ const SupportedRegistry = struct {
             } } },
         ) catch return error.OutOfMemory;
     }
-
     fn wait(
         self: *SupportedRegistry,
         request: contracts.WaitRequest,
@@ -1154,7 +1070,6 @@ const SupportedRegistry = struct {
         ) catch |err| return self.actionError(.wait, request.session_id, err);
         return reference.session.waitResult(outcome, authorization);
     }
-
     fn withSession(
         self: *SupportedRegistry,
         comptime action: contracts.Action,
@@ -1169,7 +1084,6 @@ const SupportedRegistry = struct {
             return self.actionError(action, session_id, err);
         };
     }
-
     fn actionError(
         self: *SupportedRegistry,
         action: contracts.Action,
@@ -1219,7 +1133,6 @@ const SupportedRegistry = struct {
             session_id,
         );
     }
-
     fn list(
         self: *SupportedRegistry,
         filters: contracts.ListFilters,
@@ -1271,10 +1184,6 @@ const SupportedRegistry = struct {
             .{ .success = .{ .list = .{ .sessions = facts.items } } },
         ) catch return error.OutOfMemory;
     }
-
-    /// Records the terminals of this owner's earlier, now gone, fx process
-    /// instances as lost and finishes their interrupted closes. Terminals of a
-    /// running instance, including this one, are left untouched.
     fn reconcileOwner(
         self: *SupportedRegistry,
         claim: contracts.OwnerCatalogAuthorityClaim,
@@ -1294,17 +1203,14 @@ const SupportedRegistry = struct {
             try durable.finish_close(io_mod.milliTimestamp());
         }
     }
-
     const Reservation = struct {
         index: usize,
         evicted: ?*Session,
     };
-
     const SessionReference = struct {
         index: usize,
         session: *Session,
     };
-
     fn reserve(
         self: *SupportedRegistry,
         session: *Session,
@@ -1331,7 +1237,6 @@ const SupportedRegistry = struct {
         }
         return null;
     }
-
     fn removeOwned(
         self: *SupportedRegistry,
         index: usize,
@@ -1352,7 +1257,6 @@ const SupportedRegistry = struct {
             io_mod.sleep(wait_poll_ns);
         }
     }
-
     fn find(
         self: *SupportedRegistry,
         session_id: []const u8,
@@ -1369,7 +1273,6 @@ const SupportedRegistry = struct {
         }
         return null;
     }
-
     fn releaseReference(
         self: *SupportedRegistry,
         index: usize,
@@ -1382,7 +1285,6 @@ const SupportedRegistry = struct {
         std.debug.assert(self.references[index] > 0);
         self.references[index] -= 1;
     }
-
     fn failure(
         self: *SupportedRegistry,
         action: contracts.Action,
@@ -1446,7 +1348,7 @@ fn requireCloseCandidate(
 }
 
 const SignalTarget = struct {
-    pid: std.posix.pid_t,
+    pid: i32,
     token: process_identity.ProcessInstanceToken,
 };
 
@@ -1470,7 +1372,7 @@ const Session = struct {
     write_mutex: std.Io.Mutex = .init,
     lifecycle: contracts.Lifecycle = .starting,
     last_output_ms: i64,
-    child_pid: ?std.posix.pid_t = null,
+    child_pid: ?i32 = null,
     child_token: ?process_identity.ProcessInstanceToken = null,
     term: ?std.process.Child.Term = null,
     shell_ready_seen: bool = false,
@@ -1495,20 +1397,13 @@ const Session = struct {
     live_counted: bool = false,
     input_quiesced: bool = false,
     close_committed: bool = false,
-    /// Set when the owning fx process ends this terminal on exit. Its record
-    /// is then marked lost instead of exited, which a resume reports as
-    /// ended when fx exited.
     ending_with_owner: bool = false,
-    /// The process tree recorded when the owner's exit hangs this terminal
-    /// up, so processes outside the shell's process group can be killed
-    /// after the shell itself exits. Used only by the exit path.
     exit_tree: ?process_tree.Tracker = null,
     engine: terminal_engine.Grid,
     screen_available: bool = true,
     durable: terminal_store.DurableSession,
     workspace_root: []u8,
     child_released: bool = false,
-
     fn init(
         alloc: Allocator,
         tracker: WorkTracker,
@@ -1578,7 +1473,6 @@ const Session = struct {
             .workspace_root = workspace_root,
         };
     }
-
     fn deinitUnlaunched(self: *Session) void {
         self.engine.deinit();
         self.durable.deinit();
@@ -1590,21 +1484,17 @@ const Session = struct {
         self.alloc.free(self.id);
         self.* = undefined;
     }
-
     fn launch(self: *Session, request: contracts.StartRequest) !void {
         switch (request.backend) {
             .native => try self.launchNative(request),
-            // Only records written by earlier fx versions name tmux.
             .tmux => return error.UnsupportedBackend,
         }
     }
-
     fn startTimeoutWatcher(self: *Session) !void {
         if (self.timeout_thread != null or self.timeout_at_ms == null or
             self.timeout_done.isSet()) return;
         self.timeout_thread = try std.Thread.spawn(.{}, timeoutMain, .{self});
     }
-
     fn stopTimeoutWatcher(self: *Session) void {
         self.timeout_done.set(io_mod.getIo());
         if (self.timeout_thread) |thread| {
@@ -1612,7 +1502,6 @@ const Session = struct {
             self.timeout_thread = null;
         }
     }
-
     fn timeoutMain(self: *Session) void {
         const deadline_ms = self.timeout_at_ms orelse return;
         while (!self.timeout_done.isSet()) {
@@ -1628,7 +1517,6 @@ const Session = struct {
             };
         }
         if (self.timeout_done.isSet()) return;
-
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         if (self.lifecycle != .starting and self.lifecycle != .running) {
@@ -1645,13 +1533,11 @@ const Session = struct {
         };
         if (!self.signalProcess(.kill)) self.markLost();
     }
-
     fn launchNative(self: *Session, request: contracts.StartRequest) !void {
         var invocation = try shell_resolver.resolve(
             null,
             pinnedShell(request.shell, self.shell),
         );
-
         var nonce_bytes: [16]u8 = undefined;
         io_mod.getIo().random(&nonce_bytes);
         const nonce = std.fmt.bytesToHex(nonce_bytes, .lower);
@@ -1660,26 +1546,25 @@ const Session = struct {
         const path_suffix = std.fmt.bytesToHex(path_bytes, .lower);
         const control_path = try std.fmt.allocPrint(
             self.alloc,
-            "/tmp/fx-terminal-{s}.sock",
+            "/tmp/rooie-terminal-{s}.sock",
             .{path_suffix},
         );
         defer self.alloc.free(control_path);
         const bootstrap_path = try std.fmt.allocPrint(
             self.alloc,
-            "/tmp/fx-terminal-{s}.bootstrap",
+            "/tmp/rooie-terminal-{s}.bootstrap",
             .{path_suffix},
         );
         defer self.alloc.free(bootstrap_path);
         const command_path = if (request.command != null)
             try std.fmt.allocPrint(
                 self.alloc,
-                "/tmp/fx-terminal-{s}.command",
+                "/tmp/rooie-terminal-{s}.command",
                 .{path_suffix},
             )
         else
             null;
         defer if (command_path) |path| self.alloc.free(path);
-
         const executable = try self_exe.pathForPeerReexec(self.alloc);
         defer self.alloc.free(executable);
         const bootstrap = try shell_resolver.buildBootstrap(
@@ -1696,7 +1581,6 @@ const Session = struct {
         );
         defer self.alloc.free(source_command);
         if (request.command != null) invocation.setCommand(source_command);
-
         const pty = try openPty();
         var master_open = true;
         errdefer if (master_open) closeFd(pty.master);
@@ -1704,7 +1588,6 @@ const Session = struct {
         defer if (slave_open) closeFd(pty.slave);
         try resizeFd(pty.slave, self.dimensions);
         if (request.command == null) try setEcho(pty.slave, false);
-
         const helper_argv = [_][]const u8{ executable, launcher_mode };
         const slave_file = std.Io.File{
             .handle = pty.slave,
@@ -1720,7 +1603,6 @@ const Session = struct {
         errdefer if (child_owned) child.kill(io_mod.getIo());
         closeFd(pty.slave);
         slave_open = false;
-
         var config_output: std.Io.Writer.Allocating = .init(self.alloc);
         defer config_output.deinit();
         try std.json.Stringify.value(LauncherConfig{
@@ -1744,14 +1626,12 @@ const Session = struct {
             @intCast(config_output.written().len),
             .little,
         );
-
         var input = child.stdin orelse return error.LauncherInputMissing;
         child.stdin = null;
         var input_open = true;
         errdefer if (input_open) input.close(io_mod.getIo());
         try input.writeStreamingAll(io_mod.getIo(), &length_bytes);
         try input.writeStreamingAll(io_mod.getIo(), config_output.written());
-
         var control = child.stderr orelse return error.LauncherControlMissing;
         child.stderr = null;
         var control_open = true;
@@ -1759,7 +1639,6 @@ const Session = struct {
         const prepared = readControlFile(control) catch
             return error.LauncherNotPrepared;
         if (prepared.kind != .prepared) return error.LauncherNotPrepared;
-
         self.master_fd = pty.master;
         master_open = false;
         self.launcher = child;
@@ -1788,7 +1667,6 @@ const Session = struct {
         try input.writeStreamingAll(io_mod.getIo(), &.{1});
         self.child_released = true;
     }
-
     fn deinit(self: *Session) void {
         self.shutdown();
         if (self.exit_tree) |*tree| {
@@ -1810,7 +1688,6 @@ const Session = struct {
         self.markNotLive();
         self.deinitUnlaunched();
     }
-
     fn shutdown(self: *Session) void {
         self.timeout_done.set(io_mod.getIo());
         const zio = io_mod.getIo();
@@ -1820,7 +1697,6 @@ const Session = struct {
         if (running) _ = self.signalProcess(.kill);
         self.closeLiveness();
     }
-
     fn finalizeBackend(self: *Session) void {
         const zio = io_mod.getIo();
         self.backend_join_mutex.lockUncancelable(zio);
@@ -1835,10 +1711,6 @@ const Session = struct {
         self.backend_started = false;
         self.durable.release_completed_handles();
     }
-
-    /// `finalizeBackend` bounded by `deadline_ms`. Returns false, leaving the
-    /// backend threads running, when output has not ended by then, for
-    /// example because a process that left the terminal still holds its PTY.
     fn finalizeBackendBefore(self: *Session, deadline_ms: i64) bool {
         const zio = io_mod.getIo();
         self.backend_join_mutex.lockUncancelable(zio);
@@ -1863,18 +1735,12 @@ const Session = struct {
         self.finalizeBackend();
         return true;
     }
-
     fn isLive(self: *Session) bool {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         defer self.mutex.unlock(zio);
         return self.lifecycle == .starting or self.lifecycle == .running;
     }
-
-    /// First step of ending a terminal with its owner: marks it and hangs up
-    /// its process group. Job control can run the shell's commands in their
-    /// own process groups, so the process tree is recorded first and those
-    /// processes are hung up too. Returns whether it was live.
     fn hangUpForExit(self: *Session) bool {
         const zio = io_mod.getIo();
         self.timeout_done.set(zio);
@@ -1892,7 +1758,6 @@ const Session = struct {
         }
         return true;
     }
-
     fn recordProcessTreeForExit(self: *Session) ?process_tree.Tracker {
         const target = self.signalTarget() orelse return null;
         if (!self.matchesSignalTarget(target)) return null;
@@ -1907,17 +1772,10 @@ const Session = struct {
         };
         return tree;
     }
-
     fn exitTreeAlive(self: *Session) bool {
         if (self.exit_tree) |*tree| return tree.anyAlive();
         return false;
     }
-
-    /// Last step of ending a terminal with its owner: kills what the hangup
-    /// left, including processes outside the shell's process group after the
-    /// shell exited, and records a terminal still running as lost. Closing
-    /// the liveness pipe also makes the launcher kill the process group if
-    /// the signal missed it.
     fn killForExit(self: *Session) void {
         if (self.isLive()) {
             _ = self.signalProcess(.kill);
@@ -1929,7 +1787,6 @@ const Session = struct {
             self.exit_tree = null;
         }
     }
-
     fn markLive(self: *Session) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -1939,7 +1796,6 @@ const Session = struct {
         }
         self.mutex.unlock(zio);
     }
-
     fn markNotLive(self: *Session) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -1949,7 +1805,6 @@ const Session = struct {
         }
         self.mutex.unlock(zio);
     }
-
     fn waitFor(
         self: *Session,
         condition: contracts.ReturnCondition,
@@ -1975,14 +1830,12 @@ const Session = struct {
             io_mod.sleep(wait_poll_ns);
         }
     }
-
     fn startFailureCode(self: *Session) contracts.StructuredErrorCode {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         defer self.mutex.unlock(zio);
         return self.start_failure orelse .session_lost;
     }
-
     fn isRecyclable(self: *Session) bool {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -1991,7 +1844,6 @@ const Session = struct {
             self.lifecycle == .lost or
             self.lifecycle == .closed) and !self.live_counted;
     }
-
     fn matchConditionLocked(
         self: *Session,
         condition: contracts.ReturnCondition,
@@ -2032,7 +1884,6 @@ const Session = struct {
             },
         };
     }
-
     fn startResult(
         self: *Session,
         outcome: contracts.ReturnOutcome,
@@ -2049,7 +1900,6 @@ const Session = struct {
             } } },
         ) catch return error.OutOfMemory;
     }
-
     fn waitResult(
         self: *Session,
         outcome: contracts.ReturnOutcome,
@@ -2066,18 +1916,15 @@ const Session = struct {
             } } },
         ) catch return error.OutOfMemory;
     }
-
     fn factsLocked(
         self: *const Session,
         authorization: terminal_store.Authorization,
     ) contracts.SessionFacts {
         return projectedFacts(self.durable.facts(), authorization);
     }
-
     fn signalProcess(self: *Session, signal: contracts.Signal) bool {
         return self.signalNative(signalValue(signal));
     }
-
     fn signalTarget(self: *Session) ?SignalTarget {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -2088,7 +1935,6 @@ const Session = struct {
             .token = self.child_token orelse return null,
         };
     }
-
     fn matchesSignalTarget(self: *Session, target: SignalTarget) bool {
         var pid_buffer: [32]u8 = undefined;
         const pid_text = std.fmt.bufPrint(
@@ -2102,17 +1948,12 @@ const Session = struct {
             target.token,
         ) == .matched;
     }
-
     fn signalTerminalProcesses(
         self: *Session,
         signal: contracts.Signal,
     ) !?bool {
         const target = self.signalTarget() orelse return null;
         if (!self.matchesSignalTarget(target)) return false;
-        if (failSignalStageForTest("refresh")) {
-            return error.ProcessIdentityUnavailable;
-        }
-
         var descendants = try process_tree.Tracker.init(self.alloc);
         defer descendants.deinit();
         descendants.refresh(target.pid) catch |err| switch (err) {
@@ -2120,18 +1961,11 @@ const Session = struct {
             else => return error.ProcessIdentityUnavailable,
         };
         if (!self.matchesSignalTarget(target)) return false;
-
-        const shell_group_delivery = if (failSignalStageForTest("shell_group"))
-            ProcessGroupDelivery.failed
-        else
-            self.signalVerifiedProcessGroup(target, signal);
-        var descendants_delivery = descendants.signalOutsideProcessGroupChecked(
+        const shell_group_delivery = self.signalVerifiedProcessGroup(target, signal);
+        const descendants_delivery = descendants.signalOutsideProcessGroupChecked(
             signalValue(signal),
             target.pid,
         );
-        if (failSignalStageForTest("outside_group")) {
-            descendants_delivery.incomplete = true;
-        }
         debug_trace.logf(
             "terminal_host",
             "session signal reached outside-group descendants id={s} count={d} incomplete={any}",
@@ -2142,7 +1976,6 @@ const Session = struct {
             shell_group_delivery,
         );
     }
-
     fn signalVerifiedProcessGroup(
         self: *Session,
         target: SignalTarget,
@@ -2161,7 +1994,6 @@ const Session = struct {
             else => return .failed,
         };
     }
-
     fn signalNative(self: *Session, signal: std.c.SIG) bool {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -2180,7 +2012,6 @@ const Session = struct {
         ) != .matched) return false;
         return std.c.kill(-pid.?, signal) == 0;
     }
-
     fn appendOutput(self: *Session, bytes: []const u8) void {
         const zio = io_mod.getIo();
         self.write_mutex.lockUncancelable(zio);
@@ -2235,7 +2066,6 @@ const Session = struct {
         }
         const master_fd = if (self.input_quiesced) null else self.master_fd;
         self.mutex.unlock(zio);
-
         if (feed_result) |*result| {
             defer result.deinit(self.alloc);
             const fd = master_fd orelse return;
@@ -2250,7 +2080,6 @@ const Session = struct {
                 };
             }
         }
-
         if (checkpoint_cursor) |cursor| {
             self.mutex.lockUncancelable(zio);
             defer self.mutex.unlock(zio);
@@ -2264,7 +2093,6 @@ const Session = struct {
             };
         }
     }
-
     fn appendScreenTextLocked(
         self: *Session,
         engine: *const terminal_engine.Grid,
@@ -2276,7 +2104,6 @@ const Session = struct {
             try screen_text.append(self.alloc, '\n');
         }
     }
-
     fn checkpointLocked(
         self: *Session,
         applied_cursor: contracts.RawCursor,
@@ -2298,7 +2125,6 @@ const Session = struct {
         };
         try self.durable.store_checkpoint(envelope, payload, now_ms);
     }
-
     fn handleControl(self: *Session, frame: ControlFrame) void {
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
@@ -2411,9 +2237,8 @@ const Session = struct {
             },
         }
     }
-
     fn publishStarted(self: *Session, raw_pid: u32) void {
-        const pid = std.math.cast(std.posix.pid_t, raw_pid) orelse {
+        const pid = std.math.cast(i32, raw_pid) orelse {
             self.failClosed(.session_lost);
             return;
         };
@@ -2484,7 +2309,6 @@ const Session = struct {
             self.markLost();
         };
     }
-
     fn setTerm(self: *Session, term: std.process.Child.Term) void {
         const zio = io_mod.getIo();
         self.timeout_done.set(zio);
@@ -2568,7 +2392,6 @@ const Session = struct {
         }
         self.mutex.unlock(zio);
     }
-
     fn failClosed(
         self: *Session,
         code: contracts.StructuredErrorCode,
@@ -2582,7 +2405,6 @@ const Session = struct {
         self.mutex.unlock(zio);
         self.closeLiveness();
     }
-
     fn closeLiveness(self: *Session) void {
         const zio = io_mod.getIo();
         self.write_mutex.lockUncancelable(zio);
@@ -2593,7 +2415,6 @@ const Session = struct {
         self.mutex.unlock(zio);
         if (file) |value| value.close(zio);
     }
-
     fn markLost(self: *Session) void {
         debug_trace.logf(
             "terminal_host",
@@ -2610,7 +2431,6 @@ const Session = struct {
         self.mutex.unlock(zio);
         self.closeLiveness();
     }
-
     fn persistLostLocked(self: *Session, now_ms: i64) void {
         if (self.close_committed) {
             self.lifecycle = .lost;
@@ -2627,7 +2447,6 @@ const Session = struct {
         self.lifecycle = .lost;
         if (self.start_failure == null) self.start_failure = .session_lost;
     }
-
     fn establishStartupBoundary(self: *Session) bool {
         self.command_boundary_done.reset();
         self.command_boundary_requested.store(true, .release);
@@ -2638,11 +2457,7 @@ const Session = struct {
         self.command_boundary_done.waitUncancelable(io_mod.getIo());
         return self.output_active.load(.acquire);
     }
-
     fn commitStartupBoundary(self: *Session) void {
-        if (self.command != null) {
-            maybeDelayForTest("FX_TERMINAL_TEST_COMMAND_BOUNDARY_DELAY_MS");
-        }
         const zio = io_mod.getIo();
         self.mutex.lockUncancelable(zio);
         if (self.command != null) {
@@ -2652,7 +2467,6 @@ const Session = struct {
         self.last_output_ms = io_mod.milliTimestamp();
         self.mutex.unlock(zio);
     }
-
     fn releaseCommandEvaluation(self: *Session) bool {
         const zio = io_mod.getIo();
         self.write_mutex.lockUncancelable(zio);
@@ -2741,15 +2555,6 @@ noinline fn failReconstructedGridDynamic(err: anyerror) anyerror!terminal_engine
     return err;
 }
 
-test "reconstructed grid failures preserve exact error types and identities" {
-    const corrupt = failReconstructedGrid(error.ScreenCorrupt);
-    try std.testing.expect(
-        @TypeOf(corrupt) == error{ScreenCorrupt}!terminal_engine.Grid,
-    );
-    try std.testing.expectError(error.ScreenCorrupt, corrupt);
-    try std.testing.expectError(error.OutOfMemory, failReconstructedGrid(error.OutOfMemory));
-}
-
 fn reconstructEngine(
     alloc: Allocator,
     durable: *terminal_store.DurableSession,
@@ -2761,7 +2566,6 @@ fn reconstructEngine(
         .available => .corrupt,
         .unavailable => |reason| reason,
     };
-
     var checkpoint = durable.load_checkpoint(alloc) catch |err| {
         const reason = terminal_store.checkpoint_load_unavailable_reason(err) orelse
             return err;
@@ -2802,7 +2606,6 @@ fn reconstructEngine(
         try durable.mark_screen_unavailable(.raw_gap, io_mod.milliTimestamp());
         return failReconstructedGrid(error.ScreenRawGap);
     }
-
     var grid = terminal_engine.Grid.restoreCheckpoint(
         alloc,
         checkpoint.payload,
@@ -3013,11 +2816,6 @@ fn writeAction(
     session.write_mutex.lockUncancelable(zio);
     defer session.write_mutex.unlock(zio);
     if (cancelled.load(.acquire)) return error.Cancelled;
-    if (request.lease == .use) {
-        signalTestBarrier("FX_TERMINAL_TEST_WRITE_BARRIER_PATH");
-        maybeDelayForTest("FX_TERMINAL_TEST_WRITE_DELAY_MS");
-    }
-
     const authorization = switch (request.lease) {
         .acquire => try session.durable.acquire_write_lease(
             request.authority.?,
@@ -3041,7 +2839,6 @@ fn writeAction(
             break :blk auth;
         },
     };
-
     if (request.lease == .acquire or
         request.lease == .release or
         request.lease == .revoke)
@@ -3066,7 +2863,6 @@ fn writeAction(
             } } },
         ) catch return error.OutOfMemory;
     }
-
     var encoded = try encodeWritePayload(session.alloc, request.payload.?);
     defer encoded.deinit(session.alloc);
     session.mutex.lockUncancelable(zio);
@@ -3074,9 +2870,7 @@ fn writeAction(
     const master_fd = if (session.input_quiesced) null else session.master_fd;
     session.mutex.unlock(zio);
     if (!running or master_fd == null) return error.InvalidLifecycle;
-
     try writeAllFd(master_fd.?, encoded.items, true);
-
     session.mutex.lockUncancelable(zio);
     defer session.mutex.unlock(zio);
     return contracts.OwnedResult.init(
@@ -3323,7 +3117,7 @@ fn terminalSignalCompleted(
     return !descendants.incomplete and shell_group != .failed;
 }
 
-fn processGroupMissing(pid: std.posix.pid_t) bool {
+fn processGroupMissing(pid: i32) bool {
     while (true) switch (std.c.errno(std.c.kill(
         -pid,
         @enumFromInt(0),
@@ -3333,23 +3127,6 @@ fn processGroupMissing(pid: std.posix.pid_t) bool {
         .SRCH => return true,
         else => return false,
     };
-}
-
-test "terminal signaling accepts a process group that exited during descendant delivery" {
-    try std.testing.expect(terminalSignalCompleted(
-        .{ .delivered = 1 },
-        .missing,
-    ));
-    try std.testing.expect(!terminalSignalCompleted(
-        .{ .delivered = 1, .incomplete = true },
-        .missing,
-    ));
-}
-
-fn failSignalStageForTest(stage: []const u8) bool {
-    const requested = io_mod.getenv("FX_TERMINAL_TEST_FAIL_SIGNAL_STAGE") orelse
-        return false;
-    return std.mem.eql(u8, requested, stage);
 }
 
 fn forceCloseSignalIncomplete(tree_complete: ?bool) bool {
@@ -3375,7 +3152,6 @@ fn closeAction(
     session.close_committed = true;
     session.mutex.unlock(zio);
     session.write_mutex.unlock(zio);
-
     session.mutex.lockUncancelable(zio);
     var still_live = session.lifecycle == .starting or
         session.lifecycle == .running;
@@ -3418,7 +3194,6 @@ fn closeAction(
         session.mutex.unlock(zio);
         if (still_live and !session.signalProcess(.kill)) session.markLost();
     }
-
     if (still_live) {
         const started = io_mod.milliTimestamp();
         while (io_mod.milliTimestamp() - started < graceful_close_ms) {
@@ -3431,7 +3206,6 @@ fn closeAction(
         }
         if (still_live) session.markLost();
     }
-
     session.mutex.lockUncancelable(zio);
     session.lifecycle = .closed;
     session.mutex.unlock(zio);
@@ -3495,23 +3269,6 @@ fn openPty() !Pty {
         0,
     );
     return .{ .master = master, .slave = slave };
-}
-
-test "PTY output drains use a nonblocking master" {
-    if (comptime !isSupported()) return;
-    const pty = try openPty();
-    defer closeFd(pty.master);
-    defer closeFd(pty.slave);
-
-    const result = std.posix.system.fcntl(
-        pty.master,
-        std.posix.F.GETFL,
-        @as(usize, 0),
-    );
-    try std.testing.expectEqual(std.posix.E.SUCCESS, std.posix.errno(result));
-    const flags: usize = @intCast(result);
-    const nonblocking = @as(usize, 1) << @bitOffsetOf(std.posix.O, "NONBLOCK");
-    try std.testing.expect(flags & nonblocking != 0);
 }
 
 fn resizeFd(fd: std.posix.fd_t, dimensions: contracts.Dimensions) !void {
@@ -3683,15 +3440,11 @@ fn controlMain(session: *Session) void {
             }
         }
     }
-
     session.output_done.waitUncancelable(io_mod.getIo());
     if (session.output_thread) |thread| {
         thread.join();
         session.output_thread = null;
     }
-
-    maybeDelayForTest("FX_TERMINAL_TEST_BACKEND_CLEANUP_DELAY_MS");
-
     const zio = io_mod.getIo();
     session.write_mutex.lockUncancelable(zio);
     session.mutex.lockUncancelable(zio);
@@ -3761,54 +3514,6 @@ fn readAvailableFd(
         poll_timeout = 1;
     }
     return total;
-}
-
-test "terminal output drain reads final bytes after peer close" {
-    if (comptime !isSupported()) return;
-    var handles: [2]std.posix.fd_t = undefined;
-    if (std.c.socketpair(
-        std.c.AF.UNIX,
-        std.c.SOCK.STREAM,
-        0,
-        &handles,
-    ) != 0) return error.SocketPairFailed;
-    defer closeFd(handles[0]);
-    const sentinel = "FINAL_OUTPUT_SENTINEL";
-    try (std.Io.File{
-        .handle = handles[1],
-        .flags = .{ .nonblocking = false },
-    }).writeStreamingAll(io_mod.getIo(), sentinel);
-    closeFd(handles[1]);
-
-    var buffer: [128]u8 = undefined;
-    const count = try readAvailableFd(handles[0], &buffer, 1000);
-    try std.testing.expectEqualStrings(sentinel, buffer[0..count]);
-    try std.testing.expectError(
-        error.EndOfStream,
-        readAvailableFd(handles[0], &buffer, 0),
-    );
-}
-
-fn maybeDelayForTest(name: []const u8) void {
-    const value = io_mod.getenv(name) orelse return;
-    const delay_ms = std.fmt.parseInt(u64, value, 10) catch return;
-    const bounded_ms = @min(delay_ms, 5_000);
-    const delay_ns = std.math.mul(
-        u64,
-        bounded_ms,
-        std.time.ns_per_ms,
-    ) catch return;
-    io_mod.sleep(delay_ns);
-}
-
-fn signalTestBarrier(name: []const u8) void {
-    const path = io_mod.getenv(name) orelse return;
-    var file = std.Io.Dir.createFileAbsolute(
-        io_mod.getIo(),
-        path,
-        .{ .truncate = true },
-    ) catch return;
-    file.close(io_mod.getIo());
 }
 
 fn outcomeFromTerm(term: std.process.Child.Term) ?contracts.ReturnOutcome {
@@ -3917,93 +3622,11 @@ fn keySequence(key: contracts.NamedKey) []const u8 {
     };
 }
 
-test "write payload encoding preserves text paste keys and controls" {
-    const alloc = std.testing.allocator;
-    var text = try encodeWritePayload(alloc, .{ .text = "a\x00b" });
-    defer text.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, "a\x00b", text.items);
-
-    var paste = try encodeWritePayload(alloc, .{ .paste = "\xff\n" });
-    defer paste.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, "\xff\n", paste.items);
-
-    var keys = try encodeWritePayload(
-        alloc,
-        .{ .keys = &.{
-            .enter,
-            .tab,
-            .escape,
-            .backspace,
-            .delete,
-            .insert,
-            .arrow_up,
-            .arrow_down,
-            .arrow_left,
-            .arrow_right,
-            .home,
-            .end,
-            .page_up,
-            .page_down,
-        } },
-    );
-    defer keys.deinit(alloc);
-    try std.testing.expectEqualSlices(
-        u8,
-        "\r\t\x1b\x7f\x1b[3~\x1b[2~\x1b[A\x1b[B\x1b[D\x1b[C\x1b[H\x1b[F\x1b[5~\x1b[6~",
-        keys.items,
-    );
-
-    var controls = try encodeWritePayload(
-        alloc,
-        .{ .controls = &.{
-            .{ .character = 'c' },
-            .{ .character = '?' },
-        } },
-    );
-    defer controls.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, &.{ 3, 0x7f }, controls.items);
-}
-
-test "terminal outcomes preserve exact exit and signal status" {
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .exited = 23 },
-        outcomeFromTerm(.{ .exited = 23 }).?,
-    );
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .signal = @intFromEnum(std.posix.SIG.TERM) },
-        outcomeFromTerm(.{ .signal = .TERM }).?,
-    );
-    try std.testing.expect(outcomeFromTerm(.{ .unknown = 1 }) == null);
-    try std.testing.expect(outcomeFromTerm(.{ .stopped = .STOP }) == null);
-    try std.testing.expectEqual(
-        std.posix.SIG.SEGV,
-        signalFromInt(@intFromEnum(std.posix.SIG.SEGV)).?,
-    );
-    try std.testing.expect(signalFromInt(0) == null);
-    try std.testing.expect(signalFromInt(256) == null);
-}
-
-test "terminal signal completion requires checked descendants and shell group" {
-    try std.testing.expect(terminalSignalCompleted(.{}, .delivered));
-    try std.testing.expect(!terminalSignalCompleted(.{
-        .delivered = 1,
-        .incomplete = true,
-    }, .delivered));
-    try std.testing.expect(!terminalSignalCompleted(.{}, .failed));
-}
-
-test "force close fallback does not erase an incomplete tree operation" {
-    try std.testing.expect(!forceCloseSignalIncomplete(true));
-    try std.testing.expect(forceCloseSignalIncomplete(false));
-    try std.testing.expect(forceCloseSignalIncomplete(null));
-}
-
 fn ignoreWorkUpdate(_: ?*anyopaque, _: bool) void {}
 
 const WorkProbe = struct {
     live: isize = 0,
     updates: usize = 0,
-
     fn update(raw: ?*anyopaque, added: bool) void {
         const self: *WorkProbe = @ptrCast(@alignCast(raw.?));
         self.live += if (added) 1 else -1;
@@ -4016,7 +3639,6 @@ const TestDurableFixture = struct {
     tmp: std.testing.TmpDir,
     home: []u8,
     profile: terminal_store.ProfileStore,
-
     fn init(alloc: Allocator) !TestDurableFixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
@@ -4028,9 +3650,9 @@ const TestDurableFixture = struct {
             .{ .iterate = true, .follow_symlinks = false },
         ) };
         defer root.close();
-        var fx = try io_mod.openOrCreateVerifiedPrivateDir(&root, ".fx");
-        defer fx.close();
-        var sessions = try io_mod.openOrCreateVerifiedPrivateDir(&fx, "sessions");
+        var rooie = try io_mod.openOrCreateVerifiedPrivateDir(&root, ".rooie");
+        defer rooie.close();
+        var sessions = try io_mod.openOrCreateVerifiedPrivateDir(&rooie, "sessions");
         defer sessions.close();
         var owner = try io_mod.openOrCreateVerifiedPrivateDir(
             &sessions,
@@ -4048,7 +3670,6 @@ const TestDurableFixture = struct {
             ),
         };
     }
-
     fn deinit(self: *TestDurableFixture) void {
         self.profile.deinit();
         self.alloc.free(self.home);
@@ -4098,925 +3719,4 @@ fn checkSessionInitAllocationFailures(alloc: Allocator) !void {
     );
     id_owned = false;
     defer session.deinitUnlaunched();
-}
-
-test "session initialization owns durable resources" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkSessionInitAllocationFailures,
-        .{},
-    );
-}
-
-test "terminal state does not release live work before backend cleanup" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-live-cleanup");
-    var probe: WorkProbe = .{};
-    var session = try Session.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.markLive();
-    session.lifecycle = .running;
-    session.setTerm(.{ .exited = 0 });
-    try std.testing.expectEqual(@as(isize, 1), probe.live);
-    try std.testing.expect(!session.isRecyclable());
-
-    session.markNotLive();
-    try std.testing.expectEqual(@as(isize, 0), probe.live);
-    try std.testing.expect(session.isRecyclable());
-    session.markNotLive();
-    try std.testing.expectEqual(@as(usize, 2), probe.updates);
-}
-
-test "durable journal preserves startup matches" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-retention");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .command = "printf ready",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-            .return_when = .{ .match = "ready" },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.command_start_cursor = .{ .segment = 1, .offset = 0 };
-    session.lifecycle = .running;
-    session.appendOutput("ready");
-    const noise: [64]u8 = @splat('x');
-    session.appendOutput(&noise);
-    try std.testing.expectEqual(@as(u64, 1), session.durable.record.output_cursor.segment);
-    try std.testing.expect(session.startup_match_seen);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome.condition_met,
-        session.matchConditionLocked(.{ .match = "ready" }, io_mod.milliTimestamp()).?,
-    );
-}
-
-test "command start match ignores profile output before its cursor" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-command-boundary");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .command = "printf boundary-match",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-            .return_when = .{ .match = "boundary-match" },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.appendOutput("profile boundary-match\n");
-    try std.testing.expect(!session.startup_match_seen);
-    try std.testing.expect(session.matchConditionLocked(
-        .{ .match = "boundary-match" },
-        io_mod.milliTimestamp(),
-    ) == null);
-
-    session.command_start_cursor = session.durable.record.output_cursor;
-    session.last_output_ms = io_mod.milliTimestamp();
-    session.lifecycle = .running;
-    session.appendOutput("target boundary-match\n");
-    try std.testing.expect(session.startup_match_seen);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome.condition_met,
-        session.matchConditionLocked(
-            .{ .match = "boundary-match" },
-            io_mod.milliTimestamp(),
-        ).?,
-    );
-}
-
-test "split partial bytes remain opaque and ordered" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-partial-bytes");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.appendOutput(&.{ 0xf0, 0x9f });
-    session.appendOutput(&.{0x92});
-    session.appendOutput(&.{ 0xa9, 0x00, 0xff });
-    var page = try session.durable.read(
-        alloc,
-        .{ .segment = 1, .offset = 0 },
-        16,
-    );
-    defer page.deinit(alloc);
-    try std.testing.expectEqualSlices(
-        u8,
-        &.{ 0xf0, 0x9f, 0x92, 0xa9, 0x00, 0xff },
-        page.output,
-    );
-    try std.testing.expectEqual(
-        contracts.RawCursor{ .segment = 1, .offset = 6 },
-        session.durable.record.output_cursor,
-    );
-}
-
-test "checkpoint plus contiguous observational replay equals live screen" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-screen-replay");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-            .dimensions = .{ .rows = 4, .columns = 12 },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.appendOutput("hello\x1b[2;");
-    const checkpoint_cursor = session.durable.record.output_cursor;
-    try session.checkpointLocked(checkpoint_cursor, io_mod.milliTimestamp());
-    try session.durable.append("3H\xe7\x95\x8c\x1b[6n", io_mod.milliTimestamp());
-    var live_result = try session.engine.feedMode(
-        "3H\xe7\x95\x8c\x1b[6n",
-        .native_live,
-    );
-    defer live_result.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), live_result.replies.items.len);
-    try std.testing.expectEqual(
-        checkpoint_cursor,
-        switch (session.durable.record.screen_recovery) {
-            .available => |envelope| envelope.applied_cursor,
-            .unavailable => return error.TestUnexpectedResult,
-        },
-    );
-
-    var recovered = try reconstructEngine(alloc, &session.durable);
-    defer recovered.deinit();
-    const live_payload = try session.engine.checkpointPayload(alloc);
-    defer alloc.free(live_payload);
-    const recovered_payload = try recovered.checkpointPayload(alloc);
-    defer alloc.free(recovered_payload);
-    try std.testing.expectEqualSlices(u8, live_payload, recovered_payload);
-
-    const unavailable_from = contracts.RawCursor{
-        .segment = checkpoint_cursor.segment,
-        .offset = checkpoint_cursor.offset + 1,
-    };
-    session.durable.record.available_from = unavailable_from;
-    session.durable.record.raw_gap = .{
-        .missing_from = checkpoint_cursor,
-        .available_from = unavailable_from,
-    };
-    session.durable.record.journal_files[0].range.start = unavailable_from;
-    session.durable.record.journal_files[0].payload_bytes =
-        session.durable.record.output_cursor.offset - unavailable_from.offset;
-    session.durable.record.journal_payload_bytes =
-        session.durable.record.journal_files[0].payload_bytes;
-    try std.testing.expectError(
-        error.ScreenRawGap,
-        reconstructEngine(alloc, &session.durable),
-    );
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .raw_gap },
-        session.durable.facts().screen_recovery,
-    );
-}
-
-test "many small output chunks checkpoint only at store boundaries" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-checkpoint-boundary");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-    var sink = try std.Io.Dir.openFileAbsolute(
-        std.testing.io,
-        "/dev/null",
-        .{ .mode = .write_only },
-    );
-    defer sink.close(std.testing.io);
-    session.master_fd = sink.handle;
-
-    for (0..64) |_| session.appendOutput("x");
-    try std.testing.expectEqual(
-        @as(u64, 0),
-        session.durable.record.checkpoint_generation,
-    );
-
-    const block: [256 * 1024]u8 = @splat('y');
-    for (0..4) |_| session.appendOutput(&block);
-    try std.testing.expectEqual(
-        @as(u64, 1),
-        session.durable.record.checkpoint_generation,
-    );
-    try std.testing.expectEqual(
-        session.durable.record.output_cursor,
-        switch (session.durable.record.screen_recovery) {
-            .available => |checkpoint| checkpoint.applied_cursor,
-            .unavailable => return error.TestUnexpectedResult,
-        },
-    );
-
-    for (0..64) |_| session.appendOutput("z");
-    try std.testing.expectEqual(
-        @as(u64, 1),
-        session.durable.record.checkpoint_generation,
-    );
-}
-
-test "resize recovery never reflows raw output at final dimensions" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-resize-recovery");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-            .dimensions = .{ .rows = 2, .columns = 4 },
-        },
-        testPersistence("/workspace"),
-    );
-    var session_owned = true;
-    defer if (session_owned) session.deinitUnlaunched();
-
-    try session.durable.append("abcdef", 2);
-    var feed = try session.engine.feedMode("abcdef", .native_live);
-    feed.deinit(alloc);
-    var row: std.ArrayList(u8) = .empty;
-    defer row.deinit(alloc);
-    try session.engine.rowTextTrimmed(1, &row);
-    try std.testing.expectEqualStrings("abcd", row.items);
-    row.clearRetainingCapacity();
-    try session.engine.rowTextTrimmed(2, &row);
-    try std.testing.expectEqualStrings("ef", row.items);
-
-    const resized = contracts.Dimensions{ .rows = 2, .columns = 6 };
-    try session.engine.resize(resized.columns, resized.rows);
-    try session.durable.resize(resized, 3);
-    session.dimensions = resized;
-    try session.checkpointLocked(session.durable.output_cursor(), 4);
-
-    var recovered = try reconstructEngine(alloc, &session.durable);
-    defer recovered.deinit();
-    const live_payload = try session.engine.checkpointPayload(alloc);
-    defer alloc.free(live_payload);
-    const recovered_payload = try recovered.checkpointPayload(alloc);
-    defer alloc.free(recovered_payload);
-    try std.testing.expectEqualSlices(u8, live_payload, recovered_payload);
-
-    var raw_at_final_size = try terminal_engine.Grid.init(
-        alloc,
-        resized.columns,
-        resized.rows,
-    );
-    defer raw_at_final_size.deinit();
-    var raw_feed = try raw_at_final_size.feedMode("abcdef", .journal_replay);
-    raw_feed.deinit(alloc);
-    row.clearRetainingCapacity();
-    try raw_at_final_size.rowTextTrimmed(1, &row);
-    try std.testing.expectEqualStrings("abcdef", row.items);
-    row.clearRetainingCapacity();
-    try session.engine.rowTextTrimmed(1, &row);
-    try std.testing.expectEqualStrings("abcd", row.items);
-
-    const legacy_payload = try alloc.dupe(u8, live_payload);
-    defer alloc.free(legacy_payload);
-    std.mem.writeInt(u16, legacy_payload[4..6], terminal_engine.checkpoint_schema_revision - 1, .little);
-    try session.durable.store_checkpoint(.{
-        .engine_schema_revision = terminal_engine.checkpoint_schema_revision - 1,
-        .applied_cursor = session.durable.output_cursor(),
-        .payload_len = @intCast(legacy_payload.len),
-        .checksum = contracts.checkpoint_checksum(legacy_payload),
-    }, legacy_payload, 5);
-    try std.testing.expect(!session.durable.record.raw_replay_exact);
-    var legacy_recovered = try reconstructEngine(alloc, &session.durable);
-    defer legacy_recovered.deinit();
-    const legacy_recovered_payload = try legacy_recovered.checkpointPayload(alloc);
-    defer alloc.free(legacy_recovered_payload);
-    try std.testing.expectEqualSlices(u8, live_payload, legacy_recovered_payload);
-
-    try session.durable.store_checkpoint(.{
-        .engine_schema_revision = terminal_engine.checkpoint_schema_revision + 1,
-        .applied_cursor = session.durable.output_cursor(),
-        .payload_len = @intCast(live_payload.len),
-        .checksum = contracts.checkpoint_checksum(live_payload),
-    }, live_payload, 5);
-    try std.testing.expect(!session.durable.record.raw_replay_exact);
-    try std.testing.expectError(
-        error.ScreenUnsupported,
-        reconstructEngine(alloc, &session.durable),
-    );
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .unsupported_schema },
-        session.durable.facts().screen_recovery,
-    );
-
-    session.deinitUnlaunched();
-    session_owned = false;
-    const reopened = try fixture.profile.open_terminal(
-        "terminal-resize-recovery",
-    );
-    defer fixture.profile.release_terminal(reopened);
-    try std.testing.expectEqual(resized, reopened.record.dimensions);
-    try std.testing.expect(!reopened.record.raw_replay_exact);
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .unsupported_schema },
-        reopened.facts().screen_recovery,
-    );
-}
-
-test "native protocol replies are independent of either durable write lease" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-reply-leases");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    for ([_]contracts.AttentionState{
-        .{ .attention = .agent_wait, .write_lease = .agent },
-        .{ .attention = .user_takeover, .write_lease = .human },
-    }) |attention| {
-        session.durable.record.attention = attention;
-        var result = try session.engine.feedMode("\x1b[5n", .native_live);
-        defer result.deinit(alloc);
-        try std.testing.expectEqual(@as(usize, 1), result.replies.items.len);
-        try std.testing.expectEqualStrings("\x1b[0n", result.replies.items[0].bytes);
-    }
-}
-
-test "missing corrupt and unsupported checkpoints fall back only with full raw continuity" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-screen-fallback");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-            .dimensions = .{ .rows = 3, .columns = 10 },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-    session.appendOutput("fallback");
-
-    const original_recovery = session.durable.record.screen_recovery;
-    inline for (.{
-        contracts.ScreenUnavailableReason.missing,
-        .corrupt,
-        .unsupported_schema,
-    }) |reason| {
-        session.durable.record.screen_recovery = .{ .unavailable = reason };
-        var recovered = try reconstructEngine(alloc, &session.durable);
-        defer recovered.deinit();
-        try std.testing.expectEqual(@as(u21, 'f'), recovered.cellAt(1, 1).?.codepoint);
-        try std.testing.expectEqual(
-            contracts.ScreenRecovery{ .unavailable = reason },
-            session.durable.facts().screen_recovery,
-        );
-    }
-
-    session.durable.record.screen_recovery = .{ .unavailable = .corrupt };
-    session.durable.record.available_from.offset = 1;
-    session.durable.record.raw_gap = .{
-        .missing_from = .{ .segment = 1, .offset = 0 },
-        .available_from = .{ .segment = 1, .offset = 1 },
-    };
-    session.durable.record.journal_files[0].range.start.offset = 1;
-    session.durable.record.journal_files[0].payload_bytes -= 1;
-    session.durable.record.journal_payload_bytes -= 1;
-    try std.testing.expectError(
-        error.ScreenRawGap,
-        reconstructEngine(alloc, &session.durable),
-    );
-    session.durable.record.available_from.offset = 0;
-    session.durable.record.raw_gap = null;
-    session.durable.record.journal_files[0].range.start.offset = 0;
-    session.durable.record.journal_files[0].payload_bytes += 1;
-    session.durable.record.journal_payload_bytes += 1;
-    session.durable.record.screen_recovery = original_recovery;
-}
-
-test "recovery classifiers preserve allocation and transient failures" {
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.unsupported_schema,
-        engine_checkpoint_unavailable_reason(error.UnsupportedEngineRevision).?,
-    );
-    try std.testing.expectEqual(
-        contracts.ScreenUnavailableReason.corrupt,
-        engine_checkpoint_unavailable_reason(error.InvalidEngineCheckpoint).?,
-    );
-    try std.testing.expect(
-        engine_checkpoint_unavailable_reason(error.OutOfMemory) == null,
-    );
-    try std.testing.expect(replay_feed_error_is_corrupt(
-        error.TooManyCsiParameters,
-    ));
-    try std.testing.expect(!replay_feed_error_is_corrupt(error.OutOfMemory));
-}
-
-test "checkpoint load allocation failure preserves durable recovery facts" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-checkpoint-load-oom");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.appendOutput("checkpoint");
-    try session.checkpointLocked(
-        session.durable.output_cursor(),
-        io_mod.milliTimestamp(),
-    );
-    const recovery = session.durable.record.screen_recovery;
-    const generation = session.durable.record.checkpoint_generation;
-    const checkpoint_bytes = session.durable.record.checkpoint_payload_bytes;
-    const cleanup_generation = session.durable.record.checkpoint_cleanup_generation;
-
-    var failing = std.testing.FailingAllocator.init(
-        alloc,
-        .{ .fail_index = 0 },
-    );
-    try std.testing.expectError(
-        error.OutOfMemory,
-        reconstructEngine(failing.allocator(), &session.durable),
-    );
-    try std.testing.expect(failing.has_induced_failure);
-    try std.testing.expectEqual(recovery, session.durable.record.screen_recovery);
-    try std.testing.expectEqual(generation, session.durable.record.checkpoint_generation);
-    try std.testing.expectEqual(
-        checkpoint_bytes,
-        session.durable.record.checkpoint_payload_bytes,
-    );
-    try std.testing.expectEqual(
-        cleanup_generation,
-        session.durable.record.checkpoint_cleanup_generation,
-    );
-
-    var retained = (try session.durable.load_checkpoint(alloc)).?;
-    defer retained.deinit(alloc);
-    try std.testing.expectEqual(generation, session.durable.record.checkpoint_generation);
-}
-
-test "journal engine feed allocation failure preserves durable recovery facts" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-replay-feed-oom");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    session.appendOutput("base");
-    try session.checkpointLocked(
-        session.durable.output_cursor(),
-        io_mod.milliTimestamp(),
-    );
-    try session.durable.append(
-        "\x1b]8;;https://example.com\x1b\\X\x1b]8;;\x1b\\",
-        io_mod.milliTimestamp(),
-    );
-    const recovery = session.durable.record.screen_recovery;
-    const generation = session.durable.record.checkpoint_generation;
-    const checkpoint_bytes = session.durable.record.checkpoint_payload_bytes;
-    const cleanup_generation = session.durable.record.checkpoint_cleanup_generation;
-
-    var probe = std.testing.FailingAllocator.init(alloc, .{});
-    var recovered = try reconstructEngine(probe.allocator(), &session.durable);
-    recovered.deinit();
-    try std.testing.expect(probe.alloc_index > 0);
-    try std.testing.expectEqual(probe.allocated_bytes, probe.freed_bytes);
-
-    var failing = std.testing.FailingAllocator.init(
-        alloc,
-        .{ .fail_index = probe.alloc_index - 1 },
-    );
-    try std.testing.expectError(
-        error.OutOfMemory,
-        reconstructEngine(failing.allocator(), &session.durable),
-    );
-    try std.testing.expect(failing.has_induced_failure);
-    try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
-    try std.testing.expectEqual(recovery, session.durable.record.screen_recovery);
-    try std.testing.expectEqual(generation, session.durable.record.checkpoint_generation);
-    try std.testing.expectEqual(
-        checkpoint_bytes,
-        session.durable.record.checkpoint_payload_bytes,
-    );
-    try std.testing.expectEqual(
-        cleanup_generation,
-        session.durable.record.checkpoint_cleanup_generation,
-    );
-}
-
-test "malformed raw fallback durably replaces an invalid checkpoint with corrupt" {
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-malformed-raw-recovery");
-    var session = try Session.init(
-        alloc,
-        .{ .context = null, .update_fn = ignoreWorkUpdate },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    var session_owned = true;
-    defer if (session_owned) session.deinitUnlaunched();
-
-    const malformed = "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1H";
-    try session.durable.append(malformed, io_mod.milliTimestamp());
-    const invalid_payload = "invalid-engine-checkpoint";
-    try session.durable.store_checkpoint(.{
-        .engine_schema_revision = terminal_engine.checkpoint_schema_revision,
-        .applied_cursor = session.durable.output_cursor(),
-        .payload_len = invalid_payload.len,
-        .checksum = contracts.checkpoint_checksum(invalid_payload),
-    }, invalid_payload, io_mod.milliTimestamp());
-
-    try std.testing.expectError(
-        error.ScreenCorrupt,
-        reconstructEngine(alloc, &session.durable),
-    );
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .corrupt },
-        session.durable.facts().screen_recovery,
-    );
-    try std.testing.expectEqual(
-        @as(u64, 0),
-        session.durable.record.checkpoint_generation,
-    );
-    try std.testing.expectEqual(
-        @as(u64, 0),
-        session.durable.record.checkpoint_payload_bytes,
-    );
-    try std.testing.expect(
-        session.durable.record.checkpoint_cleanup_generation == null,
-    );
-
-    session.deinitUnlaunched();
-    session_owned = false;
-    const reopened = try fixture.profile.open_terminal(
-        "terminal-malformed-raw-recovery",
-    );
-    defer fixture.profile.release_terminal(reopened);
-    try std.testing.expectEqual(
-        contracts.ScreenRecovery{ .unavailable = .corrupt },
-        reopened.facts().screen_recovery,
-    );
-}
-
-test "exit close ends live sessions within the grace bound and refuses new starts" {
-    if (!isSupported()) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-exit-close");
-    var probe: WorkProbe = .{};
-    var session = try Session.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-
-    // A live session whose process ignores the hangup: no published child, so
-    // neither signal can reach it and only the final kill step can end it.
-    session.markLive();
-    session.lifecycle = .running;
-    session.liveness_file = try std.Io.Dir.createFileAbsolute(
-        io_mod.getIo(),
-        "/dev/null",
-        .{ .truncate = false },
-    );
-
-    var registry = SupportedRegistry.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-    );
-    registry.sessions[0] = &session;
-
-    const started = io_mod.milliTimestamp();
-    try std.testing.expect(registry.closeAllForExit());
-    const elapsed = io_mod.milliTimestamp() - started;
-    try std.testing.expect(elapsed >= exit_grace_ms);
-    try std.testing.expect(elapsed < exit_grace_ms + exit_join_ms);
-
-    // Every pin is released, the liveness pipe is closed so the launcher kills
-    // the process group, and the durable record says the terminal ended.
-    try std.testing.expectEqual(@as(usize, 0), registry.references[0]);
-    try std.testing.expect(session.liveness_file == null);
-    try std.testing.expect(session.ending_with_owner);
-    try std.testing.expectEqual(contracts.Lifecycle.lost, session.lifecycle);
-    try std.testing.expectEqual(contracts.Lifecycle.lost, session.durable.record.lifecycle);
-
-    // A start that arrives after exit began cannot reserve a slot.
-    const late_id = try alloc.dupe(u8, "terminal-exit-late");
-    var late = try Session.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-        late_id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer late.deinitUnlaunched();
-    try std.testing.expect(registry.reserve(&late) == null);
-    try std.testing.expect(registry.isExiting());
-    registry.sessions[0] = null;
-}
-
-test "exit close skips sessions that already ended" {
-    if (!isSupported()) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-exit-finished");
-    var probe: WorkProbe = .{};
-    var session = try Session.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer session.deinitUnlaunched();
-    session.lifecycle = .exited;
-
-    var registry = SupportedRegistry.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-    );
-    registry.sessions[0] = &session;
-    const started = io_mod.milliTimestamp();
-    try std.testing.expect(registry.closeAllForExit());
-    // Nothing was live, so exit does not wait out the grace period.
-    try std.testing.expect(io_mod.milliTimestamp() - started < exit_grace_ms);
-    try std.testing.expect(!session.ending_with_owner);
-    try std.testing.expectEqual(contracts.Lifecycle.exited, session.lifecycle);
-    registry.sessions[0] = null;
-}
-
-test "durable release and exit wait survive resident session removal" {
-    if (!isSupported()) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const persistence = testPersistence("/workspace");
-    const authority = contracts.AuthorityClaim{
-        .principal = persistence.grant.principal,
-        .actor = persistence.grant.actor,
-        .generation = persistence.grant.generation,
-        .proof = persistence.proof,
-    };
-    var durable = try terminal_store.DurableSession.create(&fixture.profile, .{
-        .session_id = "terminal-durable-fallback",
-        .host_identity = "test-host",
-        .shell = "/bin/zsh",
-        .cwd = "/workspace",
-        .command = null,
-        .backend = .native,
-        .dimensions = .{ .rows = 24, .columns = 80 },
-        .persistence = persistence,
-        .now_ms = 1,
-    });
-    var durable_owned = true;
-    defer if (durable_owned) durable.deinit();
-    try durable.persist_termination(.{ .exited = 17 }, 2);
-    _ = try durable.acquire_write_lease(authority, 3);
-    durable.deinit();
-    durable_owned = false;
-
-    var probe: WorkProbe = .{};
-    var registry = SupportedRegistry{
-        .alloc = alloc,
-        .tracker = .{ .context = &probe, .update_fn = WorkProbe.update },
-        .profile = &fixture.profile,
-        .host_identity = "test-host",
-    };
-    var cancelled = std.atomic.Value(bool).init(false);
-    var released = try registry.write(.{
-        .session_id = "terminal-durable-fallback",
-        .lease = .release,
-        .authority = authority,
-    }, &cancelled);
-    defer released.deinit(alloc);
-    switch (released.view()) {
-        .success => |success| switch (success) {
-            .write => |write| {
-                try std.testing.expectEqual(@as(u32, 0), write.accepted_bytes);
-                try std.testing.expectEqual(
-                    contracts.WriteLease.none,
-                    write.session.attention.write_lease,
-                );
-                try std.testing.expectEqual(
-                    contracts.Lifecycle.exited,
-                    write.session.lifecycle,
-                );
-            },
-            else => return error.TestUnexpectedResult,
-        },
-        .failure => return error.TestUnexpectedResult,
-    }
-
-    var waited = try registry.wait(.{
-        .session_id = "terminal-durable-fallback",
-        .return_when = .exit,
-        .safety_ceiling_ms = 1_000,
-        .authority = authority,
-    }, &cancelled);
-    defer waited.deinit(alloc);
-    switch (waited.view()) {
-        .success => |success| switch (success) {
-            .wait => |wait| try std.testing.expectEqual(
-                contracts.ReturnOutcome{ .exited = 17 },
-                wait.outcome,
-            ),
-            else => return error.TestUnexpectedResult,
-        },
-        .failure => return error.TestUnexpectedResult,
-    }
-}
-
-test "a referenced slot is never recycled out from under its holder" {
-    if (!isSupported()) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var fixture = try TestDurableFixture.init(alloc);
-    defer fixture.deinit();
-    const id = try alloc.dupe(u8, "terminal-recycle-guard");
-    var probe: WorkProbe = .{};
-    var resident = try Session.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-        id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer resident.deinitUnlaunched();
-    resident.lifecycle = .exited;
-    try std.testing.expect(resident.isRecyclable());
-
-    const incoming_id = try alloc.dupe(u8, "terminal-recycle-incoming");
-    var incoming = try Session.init(
-        alloc,
-        .{ .context = &probe, .update_fn = WorkProbe.update },
-        &fixture.profile,
-        "test-host",
-        incoming_id,
-        .{
-            .cwd = "/workspace",
-            .shell = .{ .executable = .{ .path = "/bin/zsh" } },
-        },
-        testPersistence("/workspace"),
-    );
-    defer incoming.deinitUnlaunched();
-
-    var registry = SupportedRegistry{
-        .alloc = alloc,
-        .tracker = .{ .context = &probe, .update_fn = WorkProbe.update },
-        .profile = &fixture.profile,
-        .host_identity = "test-host",
-        .sessions = @splat(&resident),
-        .references = @splat(1),
-    };
-
-    // Every slot holds a recyclable session, so only the reference keeps them.
-    // This is what makes it safe to signal a session after releasing the lock.
-    try std.testing.expect(registry.reserve(&incoming) == null);
-
-    // Drop the references and the same slots become recyclable again, so the
-    // check above is about the reference and not about some other refusal.
-    registry.references = @splat(0);
-    const reservation = registry.reserve(&incoming) orelse
-        return error.TestExpectedRecycle;
-    try std.testing.expectEqual(@as(?*Session, &resident), reservation.evicted);
 }

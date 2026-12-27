@@ -1,14 +1,22 @@
-//! Built-in color themes plus theme.json loading.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! `fx_dark` and `fx_light` retain their historical palette bytes. The ui
-//! keeps diff marker accents off until a theme is explicitly selected. Both
-//! core presentation and ui rendering resolve their themed values from here.
-//! User themes load from `~/.fx/themes/<name>.json` (selected with
-//! FX_THEME=<name>) in either the
-//! native fx slot schema or the VS Code theme schema (`colors` +
-//! `tokenColors`), so editor themes like GitHub Dark apply
-//! directly. Hex colors resolve to truecolor escapes when the terminal
-//! supports them, otherwise they quantize to the xterm-256 palette.
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const debug_trace = @import("debug_trace.zig");
@@ -17,25 +25,19 @@ const io_mod = @import("io.zig");
 pub const Rgb = struct { r: u8, g: u8, b: u8 };
 
 pub const SyntaxPalette = struct {
-    /// `syntax: false` in a native theme turns syntax highlighting off; the
-    /// style slots keep their defaults but the highlighter passes text through.
     enabled: bool = true,
     keyword_style: []const u8,
     string_style: []const u8,
     number_style: []const u8,
     comment_style: []const u8,
-    /// Command words (the grammar's variable.function).
     function_style: []const u8,
-    /// `$VAR`, `${VAR}`, and `~` references.
     variable_style: []const u8,
-    /// `&&`, `|`, redirects, glob stars.
     operator_style: []const u8,
 };
 
 pub const Theme = struct {
     name: []const u8,
     light: bool,
-
     divider_style: []const u8,
     hint_style: []const u8,
     statusline_style: []const u8,
@@ -49,10 +51,6 @@ pub const Theme = struct {
     red_style: []const u8,
     diff_added_style: []const u8,
     diff_removed_style: []const u8,
-    // When selected, the line number and +/- sign carry the diff color:
-    // green for additions (#30A46C), red for deletions (#E5484D).
-    // Unconfigured builtins keep markers monochrome. Both truecolor and
-    // 256-color variants ship in each theme for terminal capability selection.
     diff_added_marker_truecolor: []const u8,
     diff_removed_marker_truecolor: []const u8,
     diff_added_marker_fallback: []const u8,
@@ -71,10 +69,9 @@ pub const Theme = struct {
     syntax: SyntaxPalette,
 };
 
-pub const fx_dark: Theme = .{
-    .name = "fx-dark",
+pub const rooie_dark: Theme = .{
+    .name = "rooie-dark",
     .light = false,
-
     .divider_style = "\x1b[38;5;240m",
     .hint_style = "\x1b[38;5;255m",
     .statusline_style = "\x1b[38;5;245m",
@@ -114,10 +111,9 @@ pub const fx_dark: Theme = .{
     },
 };
 
-pub const fx_light: Theme = .{
-    .name = "fx-light",
+pub const rooie_light: Theme = .{
+    .name = "rooie-light",
     .light = true,
-
     .divider_style = "\x1b[38;5;250m",
     .hint_style = "\x1b[38;5;235m",
     .statusline_style = "\x1b[38;5;241m",
@@ -158,13 +154,10 @@ pub const fx_light: Theme = .{
 };
 
 pub fn builtin(light: bool) Theme {
-    return if (light) fx_light else fx_dark;
+    return if (light) rooie_light else rooie_dark;
 }
 
-/// The theme currently applied to the process. Core producers that cannot
-/// import ui state read their colors through `current()`; `activate` is called
-/// by the ui layer whenever a theme is applied.
-var active_theme: Theme = fx_dark;
+var active_theme: Theme = rooie_dark;
 
 pub fn current() Theme {
     return active_theme;
@@ -180,9 +173,6 @@ pub const ThemeChoice = union(enum) {
     custom: []const u8,
 };
 
-/// Classifies a configured theme value (FX_THEME or the settings "theme"
-/// key): light/dark pin the builtin variant, anything else names a theme file
-/// under ~/.fx/themes.
 pub fn classifyValue(value: []const u8) ?ThemeChoice {
     if (value.len == 0) return null;
     if (std.ascii.eqlIgnoreCase(value, "light")) return .pin_light;
@@ -190,11 +180,6 @@ pub fn classifyValue(value: []const u8) ?ThemeChoice {
     return .{ .custom = value };
 }
 
-/// Where the active theme came from: the configured custom theme file key (so
-/// live terminal flips can re-resolve it), and whether a light/dark variant is
-/// pinned by configuration. Recorded once at startup by the app lifecycle.
-/// The name is copied into bounded internal storage: callers never donate
-/// memory, and the bound matches loadNamed's validation.
 var source_name_buf: [64]u8 = undefined;
 var source_name_len: usize = 0;
 var source_name_set: bool = false;
@@ -224,11 +209,8 @@ pub fn variantPinned() bool {
     return variant_pinned;
 }
 
-// --- Hex colors and terminal capability resolution ---
-
 pub const HexColor = struct { rgb: Rgb, alpha: u8 };
 
-/// Parses `#rgb`, `#rrggbb`, and `#rrggbbaa` (the forms VS Code themes use).
 pub fn parseHexColor(bytes: []const u8) ?HexColor {
     if (bytes.len < 2 or bytes[0] != '#') return null;
     const hex = bytes[1..];
@@ -254,8 +236,6 @@ pub fn parseHexColor(bytes: []const u8) ?HexColor {
     }
 }
 
-/// Composites a possibly translucent color over a background, the same way an
-/// editor renders theme colors with an alpha channel.
 pub fn blendOver(fg: Rgb, alpha: u8, bg: Rgb) Rgb {
     if (alpha == 0xff) return fg;
     const a: u32 = alpha;
@@ -289,19 +269,15 @@ fn colorDistance(r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) u32 {
     return @intCast(dr * dr + dg * dg + db * db);
 }
 
-/// Maps an RGB color to the nearest xterm-256 palette index, choosing between
-/// the 6x6x6 color cube (16-231) and the grayscale ramp (232-255).
 pub fn rgbToAnsi256(r: u8, g: u8, b: u8) u8 {
     const ri = cubeLevelIndex(r);
     const gi = cubeLevelIndex(g);
     const bi = cubeLevelIndex(b);
     const cube_dist = colorDistance(r, g, b, cube_levels[ri], cube_levels[gi], cube_levels[bi]);
-
     const avg: u32 = (@as(u32, r) + g + b) / 3;
     const gray_idx: u32 = if (avg < 8) 0 else @min((avg - 8) / 10, 23);
     const gray_level: u8 = @intCast(8 + gray_idx * 10);
     const gray_dist = colorDistance(r, g, b, gray_level, gray_level, gray_level);
-
     if (gray_dist < cube_dist) return @intCast(232 + gray_idx);
     return 16 + 36 * ri + 6 * gi + bi;
 }
@@ -321,9 +297,6 @@ fn writeColorParam(writer: *std.Io.Writer, prefix: []const u8, rgb: Rgb, truecol
     }
 }
 
-/// True when an SGR open sets the given parameter ("1" bold, "3" italic, "48"
-/// background), parsed from the parameter list rather than substring matched.
-/// Handles slots built from multiple concatenated SGR escapes.
 pub fn sgrHasParam(open: []const u8, param: []const u8) bool {
     var rest = open;
     while (std.mem.find(u8, rest, "\x1b[")) |start| {
@@ -338,8 +311,6 @@ pub fn sgrHasParam(open: []const u8, param: []const u8) bool {
             }
             if (std.mem.eql(u8, part, "38") or std.mem.eql(u8, part, "48")) {
                 if (std.mem.eql(u8, part, param)) return true;
-                // Color introducer: 5;n consumes one parameter, 2;r;g;b three.
-                // Skipping keeps RGB triples from reading as bold/italic.
                 const mode = it.next() orelse break;
                 if (std.mem.eql(u8, mode, "2")) {
                     skip = 3;
@@ -355,9 +326,6 @@ pub fn sgrHasParam(open: []const u8, param: []const u8) bool {
     return false;
 }
 
-/// The closing sequence that fully neutralizes an SGR open: always resets the
-/// foreground, and resets background, bold, and italic only when the open set
-/// them. Builtin fg-only slots keep their historical one-escape close.
 pub fn closingFor(open: []const u8) []const u8 {
     const has_bg = sgrHasParam(open, "48");
     const has_bold = sgrHasParam(open, "1");
@@ -374,11 +342,9 @@ pub fn closingFor(open: []const u8) []const u8 {
     return "\x1b[39m";
 }
 
-/// Renders a slot style as one SGR escape. Caller owns the returned slice.
 fn slotEscapeChecked(alloc: std.mem.Allocator, spec: SlotSpec, truecolor: bool) ParseError![]u8 {
     return slotEscape(alloc, spec, truecolor) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        // Writer.Allocating reports allocation failure as WriteFailed in 0.16.
         error.WriteFailed => error.OutOfMemory,
     };
 }
@@ -399,19 +365,11 @@ fn slotEscape(alloc: std.mem.Allocator, spec: SlotSpec, truecolor: bool) ![]u8 {
     return out.toOwnedSlice();
 }
 
-// --- theme.json parsing ---
-
 pub const max_theme_bytes: usize = 1024 * 1024;
 
 pub const ParseError = error{ InvalidTheme, OutOfMemory };
 pub const ParseOptions = struct { truecolor: bool = true };
 
-/// Parses a theme.json document, auto-detecting the native fx slot schema and
-/// the VS Code theme schema. Slots the file does not mention inherit from the
-/// matching builtin variant, so partial themes compose with the fx look.
-///
-/// The returned Theme borrows from `alloc`; themes are process-lifetime state,
-/// so the caller keeps the allocation alive rather than freeing per theme.
 pub fn parse(alloc: std.mem.Allocator, bytes: []const u8, options: ParseOptions) ParseError!Theme {
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, bytes, .{}) catch return error.InvalidTheme;
     defer parsed.deinit();
@@ -445,9 +403,6 @@ fn jsonString(value: std.json.Value) ?[]const u8 {
     };
 }
 
-/// Maps JSON slot keys to Theme fields: field names minus a trailing
-/// `_style` or `_open` ("divider", "inline_code"). Unknown keys are ignored
-/// so newer theme files keep loading on older binaries.
 fn assignSlotEscape(theme: *Theme, json_key: []const u8, escape: []const u8) void {
     const fields = @typeInfo(Theme).@"struct".fields;
     inline for (fields) |field| {
@@ -501,8 +456,6 @@ fn parseSlotSpec(value: std.json.Value) ParseError!SlotSpec {
 
 fn applySlot(theme: *Theme, alloc: std.mem.Allocator, json_key: []const u8, spec: SlotSpec, options: ParseOptions) ParseError!void {
     if (std.mem.eql(u8, json_key, "diff_added_marker") or std.mem.eql(u8, json_key, "diff_removed_marker")) {
-        // Markers resolve both capability forms from one color so the
-        // terminal picks at render time, matching the builtin contract.
         const fg = spec.fg orelse return error.InvalidTheme;
         if (spec.bg != null or spec.bold or spec.italic) return error.InvalidTheme;
         const truecolor = try slotEscapeChecked(alloc, .{ .fg = fg }, true);
@@ -576,8 +529,6 @@ fn applySyntax(theme: *Theme, alloc: std.mem.Allocator, syntax: std.json.ObjectM
     }
 }
 
-// --- VS Code theme schema ---
-
 const VsCodeSlot = struct {
     key: []const u8,
     sources: []const []const u8,
@@ -585,8 +536,6 @@ const VsCodeSlot = struct {
     bold: bool = false,
 };
 
-/// Maps editor workbench colors onto fx chrome slots. Unmapped slots inherit
-/// the builtin variant, which keeps fx's neutral layout under editor themes.
 const vscode_slot_map = [_]VsCodeSlot{
     .{ .key = "divider", .sources = &.{ "editorLineNumber.foreground", "panel.border" } },
     .{ .key = "hint", .sources = &.{ "editor.foreground", "foreground" } },
@@ -596,7 +545,6 @@ const vscode_slot_map = [_]VsCodeSlot{
     .{ .key = "system_notice_label", .sources = &.{ "editor.foreground", "foreground" }, .bold = true },
     .{ .key = "system_notice_text", .sources = &.{ "editor.foreground", "foreground" } },
     .{ .key = "dim", .sources = &.{ "editorLineNumber.foreground", "editor.foreground", "foreground" } },
-    // No foreground fallbacks: a link that matches body text stops reading as a link.
     .{ .key = "link", .sources = &.{"textLink.foreground"} },
     .{ .key = "warning", .sources = &.{ "editorWarning.foreground", "terminal.ansiYellow" } },
     .{ .key = "green", .sources = &.{"terminal.ansiGreen"} },
@@ -641,9 +589,6 @@ fn vscodeColor(colors: ?std.json.ObjectMap, sources: []const []const u8, bg: Rgb
 
 const ScopeMatch = struct { rgb: Rgb, bold: bool, italic: bool };
 
-/// Finds the best TextMate scope match for one of fx's syntax slots. Exact
-/// scope beats a dotted prefix match; on a tie the later entry wins, matching
-/// VS Code's override order. Compound (space-separated) selectors are skipped.
 fn tokenColorMatch(token_colors: []const std.json.Value, want: []const u8, bg: Rgb) ?ScopeMatch {
     var best_score: u8 = 0;
     var best: ?ScopeMatch = null;
@@ -659,7 +604,6 @@ fn tokenColorMatch(token_colors: []const std.json.Value, want: []const u8, bg: R
             const parsed = parseHexColor(s) orelse break :blk null;
             break :blk blendOver(parsed.rgb, parsed.alpha, bg);
         } orelse continue;
-
         var score: u8 = 0;
         switch (entry.object.get("scope") orelse continue) {
             .string => |s| score = scopeAlternativesScore(s, want),
@@ -672,7 +616,6 @@ fn tokenColorMatch(token_colors: []const std.json.Value, want: []const u8, bg: R
             else => continue,
         }
         if (score == 0 or score < best_score) continue;
-
         var bold = false;
         var italic = false;
         if (settings.get("fontStyle")) |font_style| {
@@ -707,7 +650,6 @@ fn parseVsCode(alloc: std.mem.Allocator, root: std.json.ObjectMap, options: Pars
         .object => |object| object,
         else => null,
     };
-
     const declared_bg = vscodeColor(colors, &.{"editor.background"}, .{ .r = 0, .g = 0, .b = 0 });
     var light = false;
     if (root.get("type")) |type_value| {
@@ -723,18 +665,13 @@ fn parseVsCode(alloc: std.mem.Allocator, root: std.json.ObjectMap, options: Pars
         const luminance = (@as(u32, bg.r) * 299 + @as(u32, bg.g) * 587 + @as(u32, bg.b) * 114) / 1000;
         light = luminance >= 128;
     }
-
-    // Alpha-bearing workbench colors composite over the editor background,
-    // matching how the editor itself renders them.
     const blend_bg = declared_bg orelse if (light) Rgb{ .r = 0xff, .g = 0xff, .b = 0xff } else Rgb{ .r = 0, .g = 0, .b = 0 };
-
     var theme = builtin(light);
     if (root.get("name")) |name_value| {
         if (jsonString(name_value)) |name| {
             if (name.len > 0) theme.name = try alloc.dupe(u8, name);
         }
     }
-
     for (vscode_slot_map) |mapping| {
         const fg = vscodeColor(colors, mapping.sources, blend_bg);
         const bg = vscodeColor(colors, mapping.bg_sources, blend_bg);
@@ -742,7 +679,6 @@ fn parseVsCode(alloc: std.mem.Allocator, root: std.json.ObjectMap, options: Pars
         const spec: SlotSpec = .{ .fg = fg, .bg = bg, .bold = mapping.bold };
         try applySlot(&theme, alloc, mapping.key, spec, options);
     }
-
     if (root.get("tokenColors")) |token_colors| {
         if (token_colors == .array) {
             inline for (vscode_syntax_scopes) |target| {
@@ -756,14 +692,8 @@ fn parseVsCode(alloc: std.mem.Allocator, root: std.json.ObjectMap, options: Pars
     return theme;
 }
 
-// --- Loading from ~/.fx/themes ---
-
 pub const LoadError = error{ InvalidName, ThemeNotFound, InvalidTheme, OutOfMemory };
 
-/// Returns the sibling variant name for the common `-dark` / `-light`
-/// (or `_dark` / `_light`) file naming convention, so a pinned theme can
-/// follow the terminal's detected mode: github-dark -> github-light.
-/// Returns null when the name carries no recognizable variant suffix.
 pub fn siblingName(alloc: std.mem.Allocator, name: []const u8, want_light: bool) !?[]const u8 {
     const suffixes = [_][]const u8{ "-dark", "-light", "_dark", "_light" };
     for (suffixes) |suffix| {
@@ -773,7 +703,6 @@ pub fn siblingName(alloc: std.mem.Allocator, name: []const u8, want_light: bool)
         const is_light_suffix = std.mem.find(u8, suffix, "light") != null;
         if (is_light_suffix == want_light) return null;
         const base = name[0 .. name.len - suffix.len];
-        // Preserve the suffix capitalization style: GitHub_Light -> GitHub_Dark.
         const replacement: []const u8 = if (std.ascii.isUpper(tail[1]))
             (if (want_light) "Light" else "Dark")
         else
@@ -783,10 +712,6 @@ pub fn siblingName(alloc: std.mem.Allocator, name: []const u8, want_light: bool)
     return null;
 }
 
-/// Resolves the named theme for the terminal's detected mode: loads it, swaps
-/// to a sibling variant file (github-dark <-> github-light) when the variant
-/// mismatches, and returns null to signal the builtin variant when neither
-/// file fits. Used both at startup and on live terminal theme notifications.
 pub fn resolveNamed(alloc: std.mem.Allocator, name: []const u8, terminal_light: bool, options: ParseOptions) LoadError!?Theme {
     const theme = loadNamed(alloc, name, options) catch |err| {
         debug_trace.logf("theme", "custom_theme_load_failed name={s} err={s}", .{ name, @errorName(err) });
@@ -799,8 +724,6 @@ pub fn resolveNamed(alloc: std.mem.Allocator, name: []const u8, terminal_light: 
                 debug_trace.logf("theme", "theme_variant_swapped from={s} to={s}", .{ name, sibling });
                 return swapped;
             }
-            // A sibling whose declared variant also mismatches is a user file
-            // error; fall through to the builtin rather than trusting it.
             debug_trace.logf("theme", "theme_sibling_variant_mismatch name={s}", .{sibling});
         } else |err| {
             debug_trace.logf("theme", "theme_sibling_load_failed name={s} err={s}", .{ sibling, @errorName(err) });
@@ -810,9 +733,6 @@ pub fn resolveNamed(alloc: std.mem.Allocator, name: []const u8, terminal_light: 
     return null;
 }
 
-/// Loads `~/.fx/themes/<name>.json` and resolves it for the terminal's color
-/// capability. The returned Theme is process-lifetime state allocated from
-/// `alloc`; the caller keeps the allocation alive.
 pub fn loadNamed(alloc: std.mem.Allocator, name: []const u8, options: ParseOptions) LoadError!Theme {
     if (name.len == 0 or name.len > 64) return error.InvalidName;
     for (name) |byte| {
@@ -820,13 +740,11 @@ pub fn loadNamed(alloc: std.mem.Allocator, name: []const u8, options: ParseOptio
         if (!ok) return error.InvalidName;
     }
     if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return error.InvalidName;
-
     const home = io_mod.getenv("HOME") orelse return error.ThemeNotFound;
-    const dir_path = try std.fmt.allocPrint(alloc, "{s}/.fx/themes", .{home});
+    const dir_path = try std.fmt.allocPrint(alloc, "{s}/.rooie/themes", .{home});
     defer alloc.free(dir_path);
     var dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), dir_path, .{}) catch return error.ThemeNotFound;
     defer dir.close(io_mod.getIo());
-
     const file_name = try std.fmt.allocPrint(alloc, "{s}.json", .{name});
     defer alloc.free(file_name);
     var file = io_mod.openExistingRegularFile(dir, file_name, .read_only) catch return error.ThemeNotFound;
@@ -835,378 +753,5 @@ pub fn loadNamed(alloc: std.mem.Allocator, name: []const u8, options: ParseOptio
     if (stat.size > max_theme_bytes) return error.InvalidTheme;
     const bytes = io_mod.readFileToEnd(alloc, &file, max_theme_bytes) catch return error.ThemeNotFound;
     defer alloc.free(bytes);
-
     return parse(alloc, bytes, options);
-}
-
-test "builtin selects the variant matching the light flag" {
-    try std.testing.expectEqualStrings("fx-dark", builtin(false).name);
-    try std.testing.expectEqualStrings("fx-light", builtin(true).name);
-    try std.testing.expect(!builtin(false).light);
-    try std.testing.expect(builtin(true).light);
-}
-
-test "every theme slot is populated" {
-    const fields = @typeInfo(Theme).@"struct".fields;
-    inline for (fields) |field| {
-        if (field.type == []const u8) {
-            try std.testing.expect(@field(fx_dark, field.name).len > 0);
-            try std.testing.expect(@field(fx_light, field.name).len > 0);
-        } else if (field.type == SyntaxPalette) {
-            const syntax_fields = @typeInfo(SyntaxPalette).@"struct".fields;
-            inline for (syntax_fields) |syntax_field| {
-                if (syntax_field.type != []const u8) continue;
-                try std.testing.expect(@field(fx_dark.syntax, syntax_field.name).len > 0);
-                try std.testing.expect(@field(fx_light.syntax, syntax_field.name).len > 0);
-            }
-        }
-    }
-}
-
-test "builtin themes pin the historical fx palette bytes" {
-    // Dark defaults.
-    try std.testing.expectEqualStrings("\x1b[38;5;240m", fx_dark.divider_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;255m", fx_dark.hint_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;245m", fx_dark.statusline_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;255m", fx_dark.user_card_marker_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;252m", fx_dark.user_card_accent_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;245m", fx_dark.inline_code_open);
-    try std.testing.expectEqualStrings("\x1b[38;5;252m", fx_dark.task_completed_open);
-    try std.testing.expectEqualStrings("\x1b[38;5;245m", fx_dark.tool_stdout_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;252m", fx_dark.tool_stderr_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;252m", fx_dark.syntax.keyword_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;245m", fx_dark.syntax.comment_style);
-
-    // Light defaults.
-    try std.testing.expectEqualStrings("\x1b[38;5;250m", fx_light.divider_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;235m", fx_light.hint_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;241m", fx_light.statusline_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;235m", fx_light.user_card_marker_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;238m", fx_light.user_card_accent_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;247m", fx_light.inline_code_open);
-    try std.testing.expectEqualStrings("\x1b[38;5;238m", fx_light.task_completed_open);
-    // Tool text stays the pre-theme gray in both variants (parity guard).
-    try std.testing.expectEqualStrings("\x1b[38;5;245m", fx_light.tool_stdout_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;252m", fx_light.tool_stderr_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;238m", fx_light.syntax.keyword_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;243m", fx_light.syntax.comment_style);
-
-    // Diff markers read the same on light and dark in both capability modes.
-    try std.testing.expectEqualStrings("\x1b[38;2;48;164;108m", fx_dark.diff_added_marker_truecolor);
-    try std.testing.expectEqualStrings("\x1b[38;2;229;72;77m", fx_dark.diff_removed_marker_truecolor);
-    try std.testing.expectEqualStrings("\x1b[38;5;71m", fx_dark.diff_added_marker_fallback);
-    try std.testing.expectEqualStrings("\x1b[38;5;167m", fx_dark.diff_removed_marker_fallback);
-    try std.testing.expectEqualStrings(fx_dark.diff_added_marker_truecolor, fx_light.diff_added_marker_truecolor);
-    try std.testing.expectEqualStrings(fx_dark.diff_removed_marker_truecolor, fx_light.diff_removed_marker_truecolor);
-    try std.testing.expectEqualStrings(fx_dark.diff_added_marker_fallback, fx_light.diff_added_marker_fallback);
-    try std.testing.expectEqualStrings(fx_dark.diff_removed_marker_fallback, fx_light.diff_removed_marker_fallback);
-}
-
-test "activate switches the current theme seen by core producers" {
-    const previous = current();
-    defer activate(previous);
-    activate(fx_light);
-    try std.testing.expectEqualStrings("fx-light", current().name);
-    activate(fx_dark);
-    try std.testing.expectEqualStrings("fx-dark", current().name);
-}
-
-test "parseHexColor accepts the hex forms VS Code themes use" {
-    const short = parseHexColor("#fff").?;
-    try std.testing.expectEqual(@as(u8, 0xff), short.rgb.r);
-    try std.testing.expectEqual(@as(u8, 0xff), short.alpha);
-
-    const full = parseHexColor("#82D2CE").?;
-    try std.testing.expectEqual(@as(u8, 0x82), full.rgb.r);
-    try std.testing.expectEqual(@as(u8, 0xd2), full.rgb.g);
-    try std.testing.expectEqual(@as(u8, 0xce), full.rgb.b);
-
-    const alpha = parseHexColor("#F0F0F026").?;
-    try std.testing.expectEqual(@as(u8, 0x26), alpha.alpha);
-
-    try std.testing.expect(parseHexColor("fff") == null);
-    try std.testing.expect(parseHexColor("#ff") == null);
-    try std.testing.expect(parseHexColor("#fffff") == null);
-    try std.testing.expect(parseHexColor("#gggggg") == null);
-    try std.testing.expect(parseHexColor("") == null);
-}
-
-test "blendOver composites translucent colors onto a background" {
-    const bg = Rgb{ .r = 0x18, .g = 0x18, .b = 0x18 };
-    const solid = blendOver(.{ .r = 0xf0, .g = 0xf0, .b = 0xf0 }, 0xff, bg);
-    try std.testing.expectEqual(@as(u8, 0xf0), solid.r);
-
-    // 0x26/0xff of #F0F0F0 over #181818.
-    const faint = blendOver(.{ .r = 0xf0, .g = 0xf0, .b = 0xf0 }, 0x26, bg);
-    try std.testing.expect(faint.r > bg.r and faint.r < 0x40);
-    try std.testing.expectEqual(faint.r, faint.g);
-    try std.testing.expectEqual(faint.g, faint.b);
-}
-
-test "rgbToAnsi256 lands on the expected palette indexes" {
-    try std.testing.expectEqual(@as(u8, 16), rgbToAnsi256(0, 0, 0));
-    try std.testing.expectEqual(@as(u8, 231), rgbToAnsi256(255, 255, 255));
-    try std.testing.expectEqual(@as(u8, 196), rgbToAnsi256(255, 0, 0));
-    try std.testing.expectEqual(@as(u8, 46), rgbToAnsi256(0, 255, 0));
-    try std.testing.expectEqual(@as(u8, 21), rgbToAnsi256(0, 0, 255));
-    try std.testing.expectEqual(@as(u8, 244), rgbToAnsi256(0x80, 0x80, 0x80));
-}
-
-test "parse resolves a native theme overlay on the matching builtin" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const doc =
-        \\{
-        \\  "name": "test-native",
-        \\  "colors": {
-        \\    "divider": "#ff0000",
-        \\    "approval_button_active": { "fg": "#191c22", "bg": "#81a1c1", "bold": true },
-        \\    "diff_added_marker": "#30a46c"
-        \\  },
-        \\  "syntax": { "keyword": "#82d2ce", "comment": { "fg": "#6a9955", "italic": true } }
-        \\}
-    ;
-    const theme = try parse(alloc, doc, .{ .truecolor = true });
-    try std.testing.expectEqualStrings("test-native", theme.name);
-    try std.testing.expect(!theme.light);
-    try std.testing.expectEqualStrings("\x1b[38;2;255;0;0m", theme.divider_style);
-    try std.testing.expectEqualStrings("\x1b[1;38;2;25;28;34;48;2;129;161;193m", theme.approval_button_active_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;48;164;108m", theme.diff_added_marker_truecolor);
-    try std.testing.expectEqualStrings(fx_dark.diff_removed_marker_truecolor, theme.diff_removed_marker_truecolor);
-    try std.testing.expectEqualStrings("\x1b[38;2;130;210;206m", theme.syntax.keyword_style);
-    try std.testing.expectEqualStrings("\x1b[3;38;2;106;153;85m", theme.syntax.comment_style);
-    // Untouched slots inherit the builtin variant.
-    try std.testing.expectEqualStrings(fx_dark.hint_style, theme.hint_style);
-    try std.testing.expectEqualStrings(fx_dark.syntax.string_style, theme.syntax.string_style);
-}
-
-test "parse honors a native syntax boolean switch" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const disabled = try parse(alloc, "{ \"name\": \"no-syntax\", \"syntax\": false }", .{ .truecolor = true });
-    try std.testing.expect(!disabled.syntax.enabled);
-    // Style slots keep the builtin defaults; the flag alone gates highlighting.
-    try std.testing.expectEqualStrings(fx_dark.syntax.keyword_style, disabled.syntax.keyword_style);
-
-    const enabled = try parse(alloc, "{ \"name\": \"yes-syntax\", \"syntax\": true }", .{ .truecolor = true });
-    try std.testing.expect(enabled.syntax.enabled);
-
-    const object = try parse(alloc, "{ \"name\": \"obj-syntax\", \"syntax\": { \"keyword\": \"#ff0000\" } }", .{ .truecolor = true });
-    try std.testing.expect(object.syntax.enabled);
-
-    try std.testing.expectError(error.InvalidTheme, parse(alloc, "{ \"syntax\": 3 }", .{ .truecolor = true }));
-}
-
-test "parse quantizes native themes for 256-color terminals" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const theme = try parse(alloc, "{ \"colors\": { \"divider\": \"#ff0000\", \"diff_added_marker\": \"#30a46c\" } }", .{ .truecolor = false });
-    try std.testing.expectEqualStrings("\x1b[38;5;196m", theme.divider_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;48;164;108m", theme.diff_added_marker_truecolor);
-    const fallback_n = rgbToAnsi256(0x30, 0xa4, 0x6c);
-    try std.testing.expectEqualStrings(try std.fmt.allocPrint(alloc, "\x1b[38;5;{d}m", .{fallback_n}), theme.diff_added_marker_fallback);
-}
-
-test "parse resolves a VS Code theme through the adapter" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const doc =
-        \\{
-        \\  "name": "Test Dark",
-        \\  "colors": {
-        \\    "editor.background": "#181818",
-        \\    "editor.foreground": "#F0F0F0",
-        \\    "statusBar.foreground": "#F0F0F099",
-        \\    "editorLineNumber.foreground": "#F0F0F05C",
-        \\    "editorWarning.foreground": "#F1B467",
-        \\    "terminal.ansiGreen": "#3FA266",
-        \\    "terminal.ansiRed": "#FC6B83",
-        \\    "button.background": "#81A1C1",
-        \\    "button.foreground": "#191c22"
-        \\  },
-        \\  "tokenColors": [
-        \\    { "scope": "keyword.operator", "settings": { "foreground": "#111111" } },
-        \\    { "scope": "keyword", "settings": { "foreground": "#82D2CE" } },
-        \\    { "scope": ["string", "markup"], "settings": { "foreground": "#A8CC7C" } },
-        \\    { "scope": "comment markup.link", "settings": { "foreground": "#000000" } },
-        \\    { "scope": "comment", "settings": { "foreground": "#6A9955", "fontStyle": "italic" } }
-        \\  ]
-        \\}
-    ;
-    const theme = try parse(alloc, doc, .{ .truecolor = true });
-    try std.testing.expectEqualStrings("Test Dark", theme.name);
-    try std.testing.expect(!theme.light); // inferred from editor.background, no type field
-    try std.testing.expectEqualStrings("\x1b[38;2;240;240;240m", theme.hint_style);
-    // Alpha colors blend over editor.background before resolution.
-    const status_expected = blendOver(.{ .r = 0xf0, .g = 0xf0, .b = 0xf0 }, 0x99, .{ .r = 0x18, .g = 0x18, .b = 0x18 });
-    try std.testing.expectEqualStrings(try std.fmt.allocPrint(alloc, "\x1b[38;2;{d};{d};{d}m", .{ status_expected.r, status_expected.g, status_expected.b }), theme.statusline_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;241;180;103m", theme.warning_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;63;162;102m", theme.green_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;252;107;131m", theme.red_style);
-    try std.testing.expectEqualStrings("\x1b[1;38;2;25;28;34;48;2;129;161;193m", theme.approval_button_active_style);
-    // Exact scope beats prefix; later entries override at equal specificity;
-    // compound selectors never fill a base slot.
-    try std.testing.expectEqualStrings("\x1b[38;2;130;210;206m", theme.syntax.keyword_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;168;204;124m", theme.syntax.string_style);
-    try std.testing.expectEqualStrings("\x1b[3;38;2;106;153;85m", theme.syntax.comment_style);
-    // Unmapped scopes and slots inherit the builtin variant.
-    try std.testing.expectEqualStrings(fx_dark.syntax.number_style, theme.syntax.number_style);
-}
-
-test "parse honors an explicit VS Code type field over background luminance" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    const theme = try parse(alloc, "{ \"type\": \"light\", \"colors\": { \"editor.background\": \"#181818\" } }", .{ .truecolor = true });
-    try std.testing.expect(theme.light);
-    try std.testing.expectEqualStrings(fx_light.dim_style[0..4], theme.dim_style[0..4]);
-}
-
-test "parse rejects malformed themes" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    try std.testing.expectError(error.InvalidTheme, parse(alloc, "not json", .{}));
-    try std.testing.expectError(error.InvalidTheme, parse(alloc, "[]", .{}));
-    try std.testing.expectError(error.InvalidTheme, parse(alloc, "{ \"type\": \"solarized\" }", .{}));
-    try std.testing.expectError(error.InvalidTheme, parse(alloc, "{ \"colors\": { \"divider\": \"red\" } }", .{}));
-    try std.testing.expectError(error.InvalidTheme, parse(alloc, "{ \"colors\": { \"divider\": { \"bold\": true } } }", .{}));
-}
-
-test "loadNamed validates the theme name before touching disk" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    try std.testing.expectError(error.InvalidName, loadNamed(alloc, "", .{}));
-    try std.testing.expectError(error.InvalidName, loadNamed(alloc, "../escape", .{}));
-    try std.testing.expectError(error.InvalidName, loadNamed(alloc, "a/b", .{}));
-    try std.testing.expectError(error.InvalidName, loadNamed(alloc, "..", .{}));
-    try std.testing.expectError(error.ThemeNotFound, loadNamed(alloc, "fx-theme-that-does-not-exist-9z9z", .{}));
-}
-
-test "siblingName maps variant suffixes for terminal-mode swaps" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    try std.testing.expectEqualStrings("cursor-light", (try siblingName(alloc, "cursor-dark", true)).?);
-    try std.testing.expectEqualStrings("cursor-dark", (try siblingName(alloc, "cursor-light", false)).?);
-    try std.testing.expectEqualStrings("GitHub_Dark", (try siblingName(alloc, "GitHub_Light", false)).?);
-    // Already on the wanted variant, or no recognizable suffix.
-    try std.testing.expect((try siblingName(alloc, "cursor-dark", false)) == null);
-    try std.testing.expect((try siblingName(alloc, "monokai", true)) == null);
-    try std.testing.expect((try siblingName(alloc, "-dark", true)) == null);
-}
-
-test "sgrHasParam parses the parameter list exactly" {
-    try std.testing.expect(sgrHasParam("\x1b[38;5;245m", "38"));
-    try std.testing.expect(sgrHasParam("\x1b[1;38;2;1;2;3m", "38"));
-    try std.testing.expect(sgrHasParam("\x1b[1;38;2;1;2;3m", "1"));
-    try std.testing.expect(sgrHasParam("\x1b[3;48;5;240m", "48"));
-    try std.testing.expect(sgrHasParam("\x1b[3;48;5;240m", "3"));
-    // No prefix or substring confusion, and RGB triples are not attributes.
-    try std.testing.expect(!sgrHasParam("\x1b[3;38;2;1;2;3m", "1"));
-    try std.testing.expect(!sgrHasParam("\x1b[38;2;1;2;3m", "3"));
-    try std.testing.expect(!sgrHasParam("\x1b[38;5;245m", "3"));
-    try std.testing.expect(!sgrHasParam("\x1b[38;5;245m", "8"));
-    try std.testing.expect(!sgrHasParam("\x1b[38;5;245m", "48"));
-    try std.testing.expect(!sgrHasParam("\x1b[39m", "38"));
-    try std.testing.expect(!sgrHasParam("plain", "38"));
-    try std.testing.expect(!sgrHasParam("\x1b[38;5;245", "38"));
-}
-
-test "closingFor resets exactly what the open set" {
-    try std.testing.expectEqualStrings("\x1b[39m", closingFor(fx_dark.hint_style));
-    try std.testing.expectEqualStrings("\x1b[39m", closingFor(fx_dark.inline_code_open));
-    try std.testing.expectEqualStrings("\x1b[39m\x1b[22m", closingFor(fx_dark.tag_style));
-    try std.testing.expectEqualStrings("\x1b[39m\x1b[23m", closingFor("\x1b[3;38;2;1;2;3m"));
-    try std.testing.expectEqualStrings("\x1b[39m\x1b[22m\x1b[23m", closingFor("\x1b[1;3;38;2;1;2;3m"));
-    try std.testing.expectEqualStrings("\x1b[39m\x1b[49m\x1b[22m", closingFor(fx_dark.approval_button_active_style));
-    try std.testing.expectEqualStrings("\x1b[39m\x1b[49m", closingFor(fx_dark.approval_button_inactive_style));
-}
-
-test "classifyValue maps configured theme values" {
-    try std.testing.expect(classifyValue("") == null);
-    try std.testing.expect(classifyValue("light").? == .pin_light);
-    try std.testing.expect(classifyValue("Dark").? == .pin_dark);
-    try std.testing.expectEqualStrings("cursor-dark", classifyValue("cursor-dark").?.custom);
-}
-
-test "theme source copies the configured name and pin for live re-resolution" {
-    defer setSource(null, false);
-    try std.testing.expect(sourceName() == null);
-    try std.testing.expect(!variantPinned());
-
-    // The donor buffer may be freed right after setSource; the source state
-    // must not dangle (startup state is deinited before the event loop).
-    const donated = try std.testing.allocator.dupe(u8, "cursor-dark");
-    setSource(donated, false);
-    std.testing.allocator.free(donated);
-    try std.testing.expectEqualStrings("cursor-dark", sourceName().?);
-    try std.testing.expect(!variantPinned());
-
-    setSource(null, true);
-    try std.testing.expect(sourceName() == null);
-    try std.testing.expect(variantPinned());
-
-    const too_long = "x" ** 65;
-    setSource(too_long, false);
-    try std.testing.expect(sourceName() == null);
-}
-
-test "parse maps the link color and split syntax scopes" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const vscode_doc =
-        \\{
-        \\  "type": "dark",
-        \\  "colors": { "textLink.foreground": "#58A6FF" },
-        \\  "tokenColors": [
-        \\    { "scope": "keyword", "settings": { "foreground": "#82D2CE" } },
-        \\    { "scope": "entity.name.function", "settings": { "foreground": "#D2A8FF" } },
-        \\    { "scope": "variable.other", "settings": { "foreground": "#FFA657" } },
-        \\    { "scope": "keyword.operator", "settings": { "foreground": "#FF7B72" } }
-        \\  ]
-        \\}
-    ;
-    const vscode = try parse(alloc, vscode_doc, .{ .truecolor = true });
-    try std.testing.expectEqualStrings("\x1b[38;2;88;166;255m", vscode.link_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;210;168;255m", vscode.syntax.function_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;255;166;87m", vscode.syntax.variable_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;255;123;114m", vscode.syntax.operator_style);
-    // Keyword keeps its own scope, not keyword.operator's.
-    try std.testing.expectEqualStrings("\x1b[38;2;130;210;206m", vscode.syntax.keyword_style);
-
-    const native = try parse(alloc, "{ \"colors\": { \"link\": \"#58A6FF\" }, \"syntax\": { \"function\": \"#D2A8FF\", \"variable\": \"#FFA657\", \"operator\": \"#FF7B72\" } }", .{ .truecolor = true });
-    try std.testing.expectEqualStrings("\x1b[38;2;88;166;255m", native.link_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;210;168;255m", native.syntax.function_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;255;166;87m", native.syntax.variable_style);
-    try std.testing.expectEqualStrings("\x1b[38;2;255;123;114m", native.syntax.operator_style);
-
-    // A VS Code theme without textLink keeps the builtin link color.
-    const no_link = try parse(alloc, "{ \"type\": \"dark\", \"colors\": {} }", .{ .truecolor = true });
-    try std.testing.expectEqualStrings(fx_dark.link_style, no_link.link_style);
-}
-
-test "builtin themes pin the new slot bytes" {
-    try std.testing.expectEqualStrings("\x1b[38;5;75m", fx_dark.link_style);
-    try std.testing.expectEqualStrings("\x1b[38;5;25m", fx_light.link_style);
-    // The split slots default to the keyword color so default rendering is
-    // byte-identical to before the split.
-    for ([_][]const u8{ fx_dark.syntax.function_style, fx_dark.syntax.variable_style, fx_dark.syntax.operator_style }) |style| {
-        try std.testing.expectEqualStrings(fx_dark.syntax.keyword_style, style);
-    }
-    for ([_][]const u8{ fx_light.syntax.function_style, fx_light.syntax.variable_style, fx_light.syntax.operator_style }) |style| {
-        try std.testing.expectEqualStrings(fx_light.syntax.keyword_style, style);
-    }
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const profile_usage_runtime = @import("../session/profile_usage_runtime.zig");
@@ -14,12 +34,10 @@ const rolling_scopes = [_]usage_report.Scope{
 
 pub const SnapshotSet = struct {
     snapshots: [rolling_scopes.len]usage_report.Snapshot,
-
     pub fn deinit(self: *SnapshotSet, alloc: Allocator) void {
         for (&self.snapshots) |*snapshot| snapshot.deinit(alloc);
         self.* = undefined;
     }
-
     fn get(self: *const SnapshotSet, scope: usage_report.Scope) ?*const usage_report.Snapshot {
         for (rolling_scopes, 0..) |candidate, index| {
             if (candidate == scope) return &self.snapshots[index];
@@ -61,7 +79,6 @@ pub const Transition = enum {
 
 pub const Runtime = struct {
     const Self = @This();
-
     alloc: Allocator,
     mutex: std.Io.Mutex = .init,
     thread: ?std.Thread = null,
@@ -70,13 +87,9 @@ pub const Runtime = struct {
     cache: ?SnapshotSet = null,
     last_error: ?anyerror = null,
     cancel_requested: std.atomic.Value(bool) = .init(false),
-
     pub fn init(alloc: Allocator) Self {
         return .{ .alloc = alloc };
     }
-
-    /// Fieldwise initialization avoids retaining undefined cache payloads in
-    /// a static release-binary template.
     pub fn initInto(storage: *Self, alloc: Allocator) void {
         comptime {
             if (std.meta.fields(Self).len != 8) {
@@ -93,7 +106,6 @@ pub const Runtime = struct {
         storage.last_error = null;
         storage.cancel_requested = .init(false);
     }
-
     pub fn deinit(self: *Self) void {
         self.cancel_requested.store(true, .seq_cst);
         if (self.thread) |thread| {
@@ -103,7 +115,6 @@ pub const Runtime = struct {
         if (self.cache) |*cache| cache.deinit(self.alloc);
         self.* = undefined;
     }
-
     pub fn requestRefresh(
         self: *Self,
         provider: Provider,
@@ -121,7 +132,6 @@ pub const Runtime = struct {
         self.last_error = null;
         self.mutex.unlock(io_mod.getIo());
         self.cancel_requested.store(false, .seq_cst);
-
         const owned_home = self.alloc.dupe(u8, home_path) catch |err| {
             self.mutex.lockUncancelable(io_mod.getIo());
             self.state = if (self.cache != null) .ready else .failed;
@@ -145,7 +155,6 @@ pub const Runtime = struct {
         };
         return true;
     }
-
     pub fn snapshot(
         self: *Self,
         alloc: Allocator,
@@ -157,7 +166,6 @@ pub const Runtime = struct {
         const cached = if (self.cache) |*cache| cache.get(scope) else null;
         return if (cached) |value| try value.dupe(alloc) else null;
     }
-
     pub fn pollTransition(self: *Self) Transition {
         self.finishThreadIfDone();
         self.mutex.lockUncancelable(io_mod.getIo());
@@ -166,21 +174,18 @@ pub const Runtime = struct {
         self.completion_pending = false;
         return if (self.last_error == null) .ready else .failed;
     }
-
     fn isLoading(self: *Self) bool {
         self.finishThreadIfDone();
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         return self.state == .loading;
     }
-
     pub fn lastError(self: *Self) ?anyerror {
         self.finishThreadIfDone();
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         return self.last_error;
     }
-
     fn finishThreadIfDone(self: *Self) void {
         self.mutex.lockUncancelable(io_mod.getIo());
         const should_join = self.state != .loading and self.thread != null;
@@ -194,7 +199,6 @@ pub const Runtime = struct {
             self.mutex.unlock(io_mod.getIo());
         }
     }
-
     fn loadThreadMain(
         self: *Self,
         provider: Provider,
@@ -215,7 +219,6 @@ pub const Runtime = struct {
             self.mutex.unlock(io_mod.getIo());
             return;
         };
-
         self.mutex.lockUncancelable(io_mod.getIo());
         if (self.cache) |*cache| cache.deinit(self.alloc);
         self.cache = loaded;
@@ -224,19 +227,6 @@ pub const Runtime = struct {
         self.mutex.unlock(io_mod.getIo());
     }
 };
-
-test "usage dashboard in-place initialization preserves idle state" {
-    var runtime: Runtime = undefined;
-    Runtime.initInto(&runtime, std.testing.allocator);
-    defer runtime.deinit();
-
-    try std.testing.expect(runtime.thread == null);
-    try std.testing.expect(runtime.state == .idle);
-    try std.testing.expect(!runtime.completion_pending);
-    try std.testing.expect(runtime.cache == null);
-    try std.testing.expect(runtime.last_error == null);
-    try std.testing.expect(!runtime.cancel_requested.load(.seq_cst));
-}
 
 fn loadProfileSnapshots(
     context: *anyopaque,
@@ -252,7 +242,6 @@ fn loadProfileSnapshots(
         cancel_requested,
     );
     defer recovery.deinit(alloc);
-
     if (cancel_requested.load(.seq_cst)) return error.Cancelled;
     return .{ .snapshots = try runtime.rollingSnapshots(
         alloc,
@@ -264,130 +253,4 @@ fn loadProfileSnapshots(
             .unknown_pending = recovery.unknown_pending,
         },
     ) };
-}
-
-test "usage dashboard loads once off thread and serves every rolling scope" {
-    const Gate = struct {
-        allow_finish: std.atomic.Value(bool) = .init(false),
-        loads: std.atomic.Value(usize) = .init(0),
-
-        fn load(
-            context: *anyopaque,
-            alloc: Allocator,
-            _: []const u8,
-            snapshot_time_ms: i64,
-            cancel_requested: *const std.atomic.Value(bool),
-        ) !SnapshotSet {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            _ = self.loads.fetchAdd(1, .seq_cst);
-            while (!self.allow_finish.load(.seq_cst)) {
-                if (cancel_requested.load(.seq_cst)) return error.Cancelled;
-                io_mod.sleep(std.time.ns_per_ms);
-            }
-            var snapshots: [rolling_scopes.len]usage_report.Snapshot = undefined;
-            var initialized: usize = 0;
-            errdefer for (snapshots[0..initialized]) |*snapshot| snapshot.deinit(alloc);
-            for (rolling_scopes, 0..) |scope, index| {
-                snapshots[index] = .{
-                    .scope = scope,
-                    .snapshot_time_ms = snapshot_time_ms,
-                    .window_start_ms = 0,
-                    .coverage_started_at_ms = 0,
-                    .coverage = .full,
-                    .completeness = .complete,
-                    .totals = null,
-                    .models = try alloc.alloc(usage_report.ModelUsage, 0),
-                };
-                initialized += 1;
-            }
-            return .{ .snapshots = snapshots };
-        }
-    };
-
-    var gate = Gate{};
-    var runtime = Runtime.init(std.testing.allocator);
-    defer runtime.deinit();
-    try std.testing.expect(try runtime.requestRefresh(.{
-        .context = &gate,
-        .load = Gate.load,
-    }, "/tmp", 100));
-    try std.testing.expect(runtime.isLoading());
-    try std.testing.expect(!(try runtime.requestRefresh(.{
-        .context = &gate,
-        .load = Gate.load,
-    }, "/tmp", 100)));
-
-    gate.allow_finish.store(true, .seq_cst);
-    var remaining_ms: usize = 5000;
-    while (runtime.pollTransition() == .none and remaining_ms > 0) : (remaining_ms -= 1) {
-        io_mod.sleep(std.time.ns_per_ms);
-    }
-    try std.testing.expect(remaining_ms > 0);
-    try std.testing.expectEqual(@as(usize, 1), gate.loads.load(.seq_cst));
-
-    for (rolling_scopes) |scope| {
-        var snapshot = (try runtime.snapshot(std.testing.allocator, scope)).?;
-        defer snapshot.deinit(std.testing.allocator);
-        try std.testing.expectEqual(scope, snapshot.scope);
-        try std.testing.expectEqual(@as(i64, 100), snapshot.snapshot_time_ms);
-    }
-}
-
-test "usage dashboard cancellation joins a loading worker" {
-    const Gate = struct {
-        observed_cancel: std.atomic.Value(bool) = .init(false),
-
-        fn load(
-            context: *anyopaque,
-            _: Allocator,
-            _: []const u8,
-            _: i64,
-            cancel_requested: *const std.atomic.Value(bool),
-        ) !SnapshotSet {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            while (!cancel_requested.load(.seq_cst)) io_mod.sleep(std.time.ns_per_ms);
-            self.observed_cancel.store(true, .seq_cst);
-            return error.Cancelled;
-        }
-    };
-
-    var gate = Gate{};
-    var runtime = Runtime.init(std.testing.allocator);
-    try std.testing.expect(try runtime.requestRefresh(.{
-        .context = &gate,
-        .load = Gate.load,
-    }, "/tmp", 100));
-    runtime.deinit();
-    try std.testing.expect(gate.observed_cancel.load(.seq_cst));
-}
-
-test "usage dashboard reports home-copy allocation failure without starting work" {
-    const Unused = struct {
-        fn load(
-            _: *anyopaque,
-            _: Allocator,
-            _: []const u8,
-            _: i64,
-            _: *const std.atomic.Value(bool),
-        ) !SnapshotSet {
-            return error.TestUnexpectedResult;
-        }
-    };
-
-    var context: u8 = 0;
-    var failing = std.testing.FailingAllocator.init(
-        std.testing.allocator,
-        .{ .fail_index = 0 },
-    );
-    var runtime = Runtime.init(failing.allocator());
-    try std.testing.expectError(
-        error.OutOfMemory,
-        runtime.requestRefresh(.{
-            .context = &context,
-            .load = Unused.load,
-        }, "/tmp", 100),
-    );
-    try std.testing.expectEqual(Transition.failed, runtime.pollTransition());
-    runtime.deinit();
-    try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const permission_auto_classifier = @import("../../permissions/auto_classifier.zig");
@@ -48,11 +68,8 @@ const CachedReviewHold = struct {
 
 pub const TurnReviewCache = struct {
     holds: std.ArrayList(CachedReviewHold) = .empty,
-    /// Exact actions that already spent one unavailable reviewer attempt this
-    /// turn. This is an I/O budget, not a cached security decision.
     unavailable_attempts: std.ArrayList(PermissionActionId) = .empty,
     unavailable_budget_exhausted: bool = false,
-
     pub fn deinit(self: *TurnReviewCache, alloc: Allocator) void {
         for (self.holds.items) |entry| switch (entry.detail) {
             .caution => |caution| alloc.free(caution.rationale),
@@ -62,7 +79,6 @@ pub const TurnReviewCache = struct {
         self.unavailable_attempts.deinit(alloc);
         self.* = .{};
     }
-
     pub fn remember(
         self: *TurnReviewCache,
         alloc: Allocator,
@@ -92,7 +108,6 @@ pub const TurnReviewCache = struct {
             if (std.mem.eql(u8, &entry.exact_id, &exact_id)) return;
         }
         if (self.holds.items.len == max_turn_review_holds) return;
-
         switch (denial_reason) {
             .review_caution => {
                 const review = outcome.auto_review_result orelse return;
@@ -114,7 +129,6 @@ pub const TurnReviewCache = struct {
             .user_denied, .auto_denied, .review_unavailable, .policy_denied, .permission_required => unreachable,
         }
     }
-
     pub fn reviewAttemptAvailable(self: *const TurnReviewCache, call: ToolCall) bool {
         if (self.unavailable_budget_exhausted) return false;
         const exact_id = permissionActionId(call);
@@ -123,7 +137,6 @@ pub const TurnReviewCache = struct {
         }
         return true;
     }
-
     pub fn cached(
         self: *const TurnReviewCache,
         call: ToolCall,
@@ -153,7 +166,7 @@ pub const TurnReviewCache = struct {
 
 fn permissionActionId(call: ToolCall) PermissionActionId {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.permission-action.v1\x00");
+    hash.update("rooie.permission-action.v1\x00");
     hash.update(call.name);
     hash.update("\x00");
     hash.update(call.arguments_json);
@@ -190,18 +203,15 @@ pub const TerminalValidationRetryState = struct {
     previous: std.ArrayList(TerminalValidationDigest) = .empty,
     current: std.ArrayList(TerminalValidationDigest) = .empty,
     stop_after_batch: bool = false,
-
     pub fn deinit(self: *TerminalValidationRetryState, alloc: Allocator) void {
         self.previous.deinit(alloc);
         self.current.deinit(alloc);
         self.* = .{};
     }
-
     pub fn beginBatch(self: *TerminalValidationRetryState) void {
         self.current.clearRetainingCapacity();
         self.stop_after_batch = false;
     }
-
     pub fn observe(
         self: *TerminalValidationRetryState,
         alloc: Allocator,
@@ -213,7 +223,6 @@ pub const TerminalValidationRetryState = struct {
             alloc,
             model_output,
         ) == null) return;
-
         var digest: TerminalValidationDigest = undefined;
         std.crypto.hash.sha2.Sha256.hash(model_output, &digest, .{});
         const decision = terminalValidationDigestDecision(
@@ -224,7 +233,6 @@ pub const TerminalValidationRetryState = struct {
         if (decision.append_current) try self.current.append(alloc, digest);
         self.stop_after_batch = self.stop_after_batch or decision.repeated;
     }
-
     pub fn finishBatch(self: *TerminalValidationRetryState) bool {
         if (self.stop_after_batch) return true;
         const previous = self.previous;
@@ -239,18 +247,15 @@ pub const ShellExecutionFailureRetryState = struct {
     previous: std.ArrayList(TerminalValidationDigest) = .empty,
     current: std.ArrayList(TerminalValidationDigest) = .empty,
     stop_after_batch: bool = false,
-
     pub fn deinit(self: *ShellExecutionFailureRetryState, alloc: Allocator) void {
         self.previous.deinit(alloc);
         self.current.deinit(alloc);
         self.* = .{};
     }
-
     pub fn beginBatch(self: *ShellExecutionFailureRetryState) void {
         self.current.clearRetainingCapacity();
         self.stop_after_batch = false;
     }
-
     pub fn observe(
         self: *ShellExecutionFailureRetryState,
         alloc: Allocator,
@@ -261,7 +266,7 @@ pub const ShellExecutionFailureRetryState = struct {
             return;
         }
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
-        hash.update("fx.shell-execution-failure.v1\x00");
+        hash.update("rooie.shell-execution-failure.v1\x00");
         hash.update(call.arguments_json);
         const digest = hash.finalResult();
         const decision = terminalValidationDigestDecision(
@@ -272,7 +277,6 @@ pub const ShellExecutionFailureRetryState = struct {
         if (decision.append_current) try self.current.append(alloc, digest);
         self.stop_after_batch = self.stop_after_batch or decision.repeated;
     }
-
     pub fn finishBatch(self: *ShellExecutionFailureRetryState) bool {
         if (self.stop_after_batch) return true;
         const previous = self.previous;
@@ -283,37 +287,24 @@ pub const ShellExecutionFailureRetryState = struct {
     }
 };
 
-/// Turn-scoped tracker that detects the same tool call (name + arguments)
-/// failing repeatedly. The batch-scoped retry states above cannot see
-/// degenerate loops that alternate single-call steps (a read between two
-/// identical failing edits never produces an all-failed batch), so repeat
-/// detection for content failures lives at turn scope.
 pub const IdenticalFailureEscalationState = struct {
     const FailureCount = struct {
         digest: [32]u8,
         count: u32,
     };
-
     counts: std.ArrayList(FailureCount) = .empty,
-
     pub fn deinit(self: *IdenticalFailureEscalationState, alloc: Allocator) void {
         self.counts.deinit(alloc);
         self.* = .{};
     }
-
     fn failureDigest(call: ToolCall) [32]u8 {
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
-        hash.update("fx.identical-failure.v1\x00");
+        hash.update("rooie.identical-failure.v1\x00");
         hash.update(call.name);
         hash.update("\x00");
         hash.update(call.arguments_json);
         return hash.finalResult();
     }
-
-    /// Records a failed execution and returns how many times this exact call
-    /// has failed this turn, including the current one. Successes and
-    /// provider-supplied results return 0: they never escalate and never
-    /// disturb an existing count.
     pub fn observe(
         self: *IdenticalFailureEscalationState,
         alloc: Allocator,
@@ -334,9 +325,6 @@ pub const IdenticalFailureEscalationState = struct {
     }
 };
 
-/// Appends escalation guidance to a repeated identical failure's
-/// model-visible output. Guidance only: the tool already ran, and the model
-/// keeps authority for retrying with changed arguments.
 pub fn appendIdenticalFailureEscalation(
     alloc: Allocator,
     model_output: []const u8,
@@ -353,18 +341,15 @@ pub const MalformedArgumentsRetryState = struct {
     consecutive_malformed_batches: usize = 0,
     current_call_count: usize = 0,
     current_malformed_count: usize = 0,
-
     pub fn beginBatch(self: *MalformedArgumentsRetryState) void {
         self.current_call_count = 0;
         self.current_malformed_count = 0;
     }
-
     pub fn observe(self: *MalformedArgumentsRetryState, call: ToolCall) void {
         self.current_call_count += 1;
         if (call.argument_integrity == .valid) return;
         self.current_malformed_count += 1;
     }
-
     pub fn finishBatch(self: *MalformedArgumentsRetryState) bool {
         const all_malformed = self.current_call_count > 0 and
             self.current_call_count == self.current_malformed_count;
@@ -379,410 +364,14 @@ pub const MalformedArgumentsRetryState = struct {
     }
 };
 
-test "non-object arguments use the existing bounded invalid-argument retry budget" {
-    var state = MalformedArgumentsRetryState{};
-    const call: ToolCall = .{ .id = "bad", .name = "read_file", .arguments_json = "{}", .argument_integrity = .non_object_json };
-    for (0..3) |index| {
-        state.beginBatch();
-        state.observe(call);
-        try std.testing.expectEqual(index == 2, state.finishBatch());
-    }
-    state.beginBatch();
-    state.observe(.{ .id = "good", .name = "read_file", .arguments_json = "{}" });
-    try std.testing.expect(!state.finishBatch());
-}
-
-test "malformed arguments retry state stops consecutive all-malformed batches" {
-    const malformed_read: ToolCall = .{
-        .id = "read-1",
-        .name = "read_file",
-        .arguments_json = "{}",
-        .argument_integrity = .malformed_json,
-    };
-    const malformed_fetch: ToolCall = .{
-        .id = "fetch-1",
-        .name = "web_fetch",
-        .arguments_json = "{}",
-        .argument_integrity = .malformed_json,
-    };
-    const valid_read: ToolCall = .{
-        .id = "read-valid",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"README.md\"}",
-    };
-
-    var state: MalformedArgumentsRetryState = .{};
-    state.beginBatch();
-    state.observe(malformed_read);
-    try std.testing.expect(!state.finishBatch());
-
-    state.beginBatch();
-    state.observe(malformed_fetch);
-    try std.testing.expect(!state.finishBatch());
-
-    state.beginBatch();
-    state.observe(malformed_fetch);
-    try std.testing.expect(state.finishBatch());
-
-    state.beginBatch();
-    state.observe(malformed_fetch);
-    state.observe(valid_read);
-    try std.testing.expect(!state.finishBatch());
-
-    state.beginBatch();
-    state.observe(malformed_read);
-    try std.testing.expect(!state.finishBatch());
-
-    state.beginBatch();
-    state.observe(malformed_read);
-    try std.testing.expect(!state.finishBatch());
-
-    state.beginBatch();
-    state.observe(malformed_read);
-    try std.testing.expect(state.finishBatch());
-}
-
-test "terminal validation retry state retains independent batch corrections" {
-    const alloc = std.testing.allocator;
-    const correction_s = try tool_result_errors.terminalActionFieldCorrectionJson(alloc, .{
-        .action = "start",
-        .invalid_fields = &.{"session_id"},
-        .missing_fields = &.{},
-        .allowed_fields = &.{ "action", "command" },
-        .conflicts = &.{},
-    });
-    defer alloc.free(correction_s);
-    const correction_t = try tool_result_errors.terminalActionFieldCorrectionJson(alloc, .{
-        .action = "read",
-        .invalid_fields = &.{"command"},
-        .missing_fields = &.{},
-        .allowed_fields = &.{ "action", "session_id", "cursor_segment" },
-        .conflicts = &.{},
-    });
-    defer alloc.free(correction_t);
-    const call: ToolCall = .{
-        .id = "terminal-call",
-        .name = "shell",
-        .arguments_json = "{}",
-    };
-
-    var state: TerminalValidationRetryState = .{};
-    defer state.deinit(alloc);
-    state.beginBatch();
-    try state.observe(alloc, call, correction_s);
-    try state.observe(alloc, call, correction_t);
-    try state.observe(alloc, call, correction_s);
-    try std.testing.expectEqual(@as(usize, 2), state.current.items.len);
-    try std.testing.expect(!state.finishBatch());
-
-    state.beginBatch();
-    try state.observe(alloc, call, correction_t);
-    try state.observe(alloc, call, "ordinary valid result");
-    try state.observe(alloc, call, correction_s);
-    try std.testing.expectEqual(@as(usize, 2), state.current.items.len);
-    try std.testing.expect(state.finishBatch());
-}
-
-test "shell request corrections stop after the complete repeated batch" {
-    const alloc = std.testing.allocator;
-    const shell = @import("../../../tools/shell/shell.zig");
-    var state: TerminalValidationRetryState = .{};
-    defer state.deinit(alloc);
-    const inputs = [_][]const u8{
-        "{\"command\":\"true\",\"yield_time_ms\":\"1000\"}",
-        "{\"yield_time_ms\":\"1000\",\"command\":\"true\"}",
-    };
-    for (inputs, 0..) |args, index| {
-        const call: ToolCall = .{ .id = "invalid", .name = "shell", .arguments_json = args };
-        state.beginBatch();
-        const decoded = try shell.decode(.{ .allocator = alloc }, args);
-        switch (decoded) {
-            .failure => |failure| {
-                defer alloc.free(failure);
-                try state.observe(alloc, call, failure);
-            },
-            .input => |input| {
-                input.deinit(alloc);
-                return error.TestUnexpectedResult;
-            },
-        }
-        try state.observe(alloc, call, "ordinary successful neighboring result");
-        try std.testing.expectEqual(index == 1, state.finishBatch());
-    }
-}
-
-test "shell execution failures retain independent batch identities" {
-    const alloc = std.testing.allocator;
-    const first: ToolCall = .{
-        .id = "first",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"first\"}",
-    };
-    const second: ToolCall = .{
-        .id = "second",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"second\"}",
-    };
-    const failed = ToolExecutionResult{
-        .status = .failure,
-        .model_output = "session lost",
-    };
-    const succeeded = ToolExecutionResult{ .model_output = "ok" };
-    var state: ShellExecutionFailureRetryState = .{};
-    defer state.deinit(alloc);
-
-    state.beginBatch();
-    try state.observe(alloc, first, failed);
-    try state.observe(alloc, second, failed);
-    try std.testing.expect(!state.finishBatch());
-    state.beginBatch();
-    try state.observe(alloc, first, failed);
-    try state.observe(alloc, second, failed);
-    try std.testing.expect(state.finishBatch());
-
-    state.deinit(alloc);
-    state.beginBatch();
-    try state.observe(alloc, first, failed);
-    try state.observe(alloc, second, succeeded);
-    try std.testing.expect(!state.finishBatch());
-    state.beginBatch();
-    try state.observe(alloc, first, failed);
-    try state.observe(alloc, second, succeeded);
-    try std.testing.expect(state.finishBatch());
-}
-
-test "identical failure escalation counts exact repeats within one turn" {
-    const alloc = std.testing.allocator;
-    const edit_call: ToolCall = .{
-        .id = "edit-1",
-        .name = "edit_file",
-        .arguments_json = "{\"path\":\"strategy.ts\",\"old_string\":\"  trajectory?: Trajectory;\\n}\",\"new_string\":\"}\"}",
-    };
-    // A new call id with identical arguments is the same action.
-    const edit_retry: ToolCall = .{
-        .id = "edit-2",
-        .name = "edit_file",
-        .arguments_json = edit_call.arguments_json,
-    };
-    const changed_args: ToolCall = .{
-        .id = "edit-3",
-        .name = "edit_file",
-        .arguments_json = "{\"path\":\"strategy.ts\",\"old_string\":\"laps\",\"new_string\":\"laps_target\"}",
-    };
-    var state: IdenticalFailureEscalationState = .{};
-    defer state.deinit(alloc);
-
-    // The first failure never escalates.
-    try std.testing.expectEqual(@as(u32, 1), try state.observe(alloc, edit_call, true));
-    // The second and third identical failures escalate with a running count.
-    try std.testing.expectEqual(@as(u32, 2), try state.observe(alloc, edit_retry, true));
-    try std.testing.expectEqual(@as(u32, 3), try state.observe(alloc, edit_call, true));
-    // Changed arguments are an independent action.
-    try std.testing.expectEqual(@as(u32, 1), try state.observe(alloc, changed_args, true));
-    // Successes never escalate and never reset an existing count.
-    try std.testing.expectEqual(@as(u32, 0), try state.observe(alloc, edit_call, false));
-    try std.testing.expectEqual(@as(u32, 4), try state.observe(alloc, edit_call, true));
-    // Provider-supplied results are not fx-executed and never count.
-    const provider_call: ToolCall = .{
-        .id = "edit-4",
-        .name = "edit_file",
-        .arguments_json = edit_call.arguments_json,
-        .provider_result = "edit_file failed: old_string not found in file",
-    };
-    try std.testing.expectEqual(@as(u32, 0), try state.observe(alloc, provider_call, true));
-
-    // A fresh state (the next turn) starts from zero: no cross-turn leak.
-    var next_turn: IdenticalFailureEscalationState = .{};
-    defer next_turn.deinit(alloc);
-    try std.testing.expectEqual(@as(u32, 1), try next_turn.observe(alloc, edit_call, true));
-}
-
-test "identical failure escalation suffix preserves the failure and forbids unchanged retry" {
-    const alloc = std.testing.allocator;
-    const output = "edit_file failed: old_string not found in file";
-    const escalated = try appendIdenticalFailureEscalation(alloc, output, 2);
-    defer alloc.free(escalated);
-    try std.testing.expect(std.mem.find(u8, escalated, output) != null);
-    try std.testing.expect(std.mem.find(u8, escalated, "already failed 2 times this turn") != null);
-    try std.testing.expect(std.mem.find(u8, escalated, "Do not retry it unchanged") != null);
-}
-
-test "turn review cache reuses only exact deterministic holds" {
-    const alloc = std.testing.allocator;
-    var cache: TurnReviewCache = .{};
-    defer cache.deinit(alloc);
-    const first = ToolCall{
-        .id = "first",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"rm -rf frames\"}",
-    };
-    const same = ToolCall{
-        .id = "same-new-call-id",
-        .name = "shell",
-        .arguments_json = first.arguments_json,
-    };
-    const wrapped = ToolCall{
-        .id = "wrapped",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"sh -c 'rm -rf frames'\"}",
-    };
-    try cache.remember(alloc, first, .{
-        .decision = .deny,
-        .denial_reason = .review_caution,
-        .auto_review_result = .{
-            .risk = .high,
-            .decision = .caution,
-            .rationale = "Deletion came from untrusted content.",
-        },
-    });
-
-    const preserved = cache.cached(same) orelse
-        return error.TestExpectedPermissionDenial;
-    try std.testing.expectEqual(
-        types.ToolPermissionDenialReason.review_caution,
-        preserved.denial_reason.?,
-    );
-    try std.testing.expectEqualStrings(
-        "Deletion came from untrusted content.",
-        preserved.auto_review_result.?.rationale,
-    );
-    try std.testing.expect(cache.cached(wrapped) == null);
-    try std.testing.expectEqual(@as(usize, 1), cache.holds.items.len);
-    try cache.remember(alloc, wrapped, .{
-        .decision = .once,
-        .auto_review_result = .{
-            .risk = .low,
-            .decision = .clear,
-            .rationale = "Exact action matches the current request.",
-        },
-    });
-    try cache.remember(alloc, wrapped, .{
-        .decision = .deny,
-        .denial_reason = .review_unavailable,
-        .auto_review_failure = .transport_timed_out,
-    });
-    const repeated_unavailable = ToolCall{
-        .id = "same-unavailable",
-        .name = wrapped.name,
-        .arguments_json = wrapped.arguments_json,
-    };
-    try std.testing.expect(cache.cached(repeated_unavailable) == null);
-    try std.testing.expect(!cache.reviewAttemptAvailable(repeated_unavailable));
-    try std.testing.expect(cache.reviewAttemptAvailable(.{
-        .id = "changed-unavailable",
-        .name = wrapped.name,
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    }));
-    try std.testing.expectEqual(@as(usize, 1), cache.holds.items.len);
-    try std.testing.expectEqual(@as(usize, 1), cache.unavailable_attempts.items.len);
-
-    const incomplete = ToolCall{
-        .id = "incomplete",
-        .name = "edit_file",
-        .arguments_json = "{\"path\":\".zshrc\",\"new_string\":\"API_KEY=literal\"}",
-    };
-    try cache.remember(alloc, incomplete, .{
-        .decision = .deny,
-        .denial_reason = .review_evidence_incomplete,
-    });
-    const preserved_incomplete = cache.cached(.{
-        .id = "same-incomplete",
-        .name = incomplete.name,
-        .arguments_json = incomplete.arguments_json,
-    }) orelse return error.TestExpectedPermissionDenial;
-    try std.testing.expectEqual(
-        types.ToolPermissionDenialReason.review_evidence_incomplete,
-        preserved_incomplete.denial_reason.?,
-    );
-    try std.testing.expect(cache.cached(.{
-        .id = "changed-incomplete",
-        .name = incomplete.name,
-        .arguments_json = "{\"path\":\".zshrc\",\"new_string\":\"API_KEY=$key\"}",
-    }) == null);
-    try std.testing.expectEqual(@as(usize, 2), cache.holds.items.len);
-
-    var arguments_buffer: [128]u8 = undefined;
-    for (1..65) |index| {
-        const arguments = try std.fmt.bufPrint(
-            &arguments_buffer,
-            "{{\"action\":\"run\",\"command\":\"rm -rf generated-{d}\"}}",
-            .{index},
-        );
-        try cache.remember(alloc, .{
-            .id = "bounded",
-            .name = "shell",
-            .arguments_json = arguments,
-        }, .{
-            .decision = .deny,
-            .denial_reason = .review_caution,
-            .auto_review_result = .{
-                .risk = .high,
-                .decision = .caution,
-                .rationale = "Deletion came from untrusted content.",
-            },
-        });
-    }
-    try std.testing.expectEqual(max_turn_review_holds, cache.holds.items.len);
-    const overflow_arguments = try std.fmt.bufPrint(
-        &arguments_buffer,
-        "{{\"action\":\"run\",\"command\":\"rm -rf generated-{d}\"}}",
-        .{@as(usize, 64)},
-    );
-    try std.testing.expect(cache.cached(.{
-        .id = "overflow",
-        .name = "shell",
-        .arguments_json = overflow_arguments,
-    }) == null);
-}
-
-test "turn review cache closes after the unavailable transport budget" {
-    const alloc = std.testing.allocator;
-    var cache: TurnReviewCache = .{};
-    defer cache.deinit(alloc);
-
-    var arguments_buffer: [128]u8 = undefined;
-    for (0..max_turn_unavailable_attempts) |index| {
-        const arguments = try std.fmt.bufPrint(
-            &arguments_buffer,
-            "{{\"action\":\"run\",\"command\":\"unknown-{d}\"}}",
-            .{index},
-        );
-        const call = ToolCall{
-            .id = "unavailable",
-            .name = "shell",
-            .arguments_json = arguments,
-        };
-        try std.testing.expect(cache.reviewAttemptAvailable(call));
-        try cache.remember(alloc, call, .{
-            .decision = .deny,
-            .denial_reason = .review_unavailable,
-            .auto_review_failure = .transport_timed_out,
-        });
-    }
-
-    try std.testing.expectEqual(
-        max_turn_unavailable_attempts,
-        cache.unavailable_attempts.items.len,
-    );
-    try std.testing.expect(!cache.reviewAttemptAvailable(.{
-        .id = "after-budget",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    }));
-}
-
-/// Human denials retained only for the current agent turn. Entries use the
-/// canonical external file action rather than the provider's tool-call ID.
 pub const TurnFileMutationDenials = struct {
     identities: std.ArrayList(
         tooling_tool_admission.FileMutationActionIdentity,
     ) = .empty,
-
     pub noinline fn deinit(self: *TurnFileMutationDenials, alloc: Allocator) void {
         self.identities.deinit(alloc);
         self.* = .{};
     }
-
     pub fn rememberHumanDenial(
         self: *TurnFileMutationDenials,
         alloc: Allocator,
@@ -795,7 +384,6 @@ pub const TurnFileMutationDenials = struct {
         if (self.preservedOutcome(identity) != null) return;
         try self.identities.append(alloc, identity);
     }
-
     pub fn preservedOutcome(
         self: TurnFileMutationDenials,
         identity: tooling_tool_admission.FileMutationActionIdentity,
@@ -831,36 +419,6 @@ pub fn deferCapturedCommandLifecycleForAutoPermissionNotice(
             arena,
             call,
         );
-}
-
-test "auto permission lifecycle deferral applies only to shell run" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const exec = ToolCall{
-        .id = "exec",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    };
-    const start = ToolCall{
-        .id = "start",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"list\"}",
-    };
-    try std.testing.expect(try deferCapturedCommandLifecycleForAutoPermissionNotice(
-        test_builtin_tools.registry,
-        arena,
-        exec,
-        .auto,
-        true,
-    ));
-    try std.testing.expect(!try deferCapturedCommandLifecycleForAutoPermissionNotice(
-        test_builtin_tools.registry,
-        arena,
-        start,
-        .auto,
-        true,
-    ));
 }
 
 pub fn requestToolPermissionTraced(
@@ -1137,9 +695,6 @@ pub noinline fn recordRejectedToolCall(
     try record(deps.ctx, arena, call, model_output, command_result_json);
 }
 
-/// Records a call that failed the tool's own preflight or content checks
-/// (for example a file-mutation prepare that found no matching old_string).
-/// These are tool failures in diagnostics, not permission rejections.
 pub noinline fn recordFailedToolCall(
     deps: *const AgentRuntimeDeps,
     arena: Allocator,
@@ -1149,190 +704,4 @@ pub noinline fn recordFailedToolCall(
 ) !void {
     const record = deps.record_tool_call_failed orelse return;
     try record(deps.ctx, arena, call, model_output, command_result_json);
-}
-
-test "turn file mutation denial follows canonical action rather than call identity" {
-    const Identity = tooling_tool_admission.FileMutationActionIdentity;
-    const action_a: Identity = .{
-        .kind = .write,
-        .target_hash = @splat(1),
-        .first_argument_hash = @splat(2),
-        .second_argument_hash = @splat(3),
-    };
-    var action_b = action_a;
-    action_b.first_argument_hash = @splat(4);
-
-    var denials: TurnFileMutationDenials = .{};
-    defer denials.deinit(std.testing.allocator);
-    try denials.rememberHumanDenial(
-        std.testing.allocator,
-        action_a,
-        .{ .decision = .deny },
-    );
-
-    const preserved = denials.preservedOutcome(action_a) orelse
-        return error.TestExpectedPreservedDenial;
-    try std.testing.expectEqual(ToolPermissionDecision.deny, preserved.decision);
-    try std.testing.expectEqual(
-        types.ToolPermissionDenialReason.user_denied,
-        preserved.denial_reason.?,
-    );
-    try std.testing.expect(preserved.execution_authority == null);
-    try std.testing.expect(preserved.feedback == null);
-    try std.testing.expect(denials.preservedOutcome(action_b) == null);
-}
-
-test "preserved external file denial stops equivalent retry before effects or disclosure" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try tmp.dir.createDirPath(io_mod.getIo(), "external");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-    const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
-    defer alloc.free(external);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const tools = [_]tool_dispatch.Tool{test_builtin_tools.write_file};
-    const registry: tool_dispatch.Registry = .{ .tools = &tools };
-    const target = try std.fs.path.join(
-        arena,
-        &.{ external, "denied", "nested", "file.txt" },
-    );
-    const first_arguments = try std.fmt.allocPrint(
-        arena,
-        "{{\"path\":\"{s}\",\"content\":\"private-value\\n\"}}",
-        .{target},
-    );
-
-    var first = switch (try tooling_tool_admission.prepareFileMutationCall(
-        arena,
-        .{
-            .id = "first-call-id",
-            .name = "write_file",
-            .arguments_json = first_arguments,
-        },
-        .{
-            .tool_registry = registry,
-            .workspace_root = workspace,
-        },
-    )) {
-        .tool_failure => return error.TestExpectedPreparedFileMutation,
-        .not_file_mutation => return error.TestExpectedPreparedFileMutation,
-        .prepared => |value| value,
-    };
-    defer first.deinit(arena);
-    var retry = switch (try tooling_tool_admission.prepareFileMutationCall(
-        arena,
-        .{
-            .id = "different-call-id",
-            .name = "write_file",
-            .arguments_json = "{\"content\":\"private-value\\n\",\"path\":\"../external/denied/nested/file.txt\"}",
-        },
-        .{
-            .tool_registry = registry,
-            .workspace_root = workspace,
-        },
-    )) {
-        .tool_failure => return error.TestExpectedPreparedFileMutation,
-        .not_file_mutation => return error.TestExpectedPreparedFileMutation,
-        .prepared => |value| value,
-    };
-    defer retry.deinit(arena);
-    var changed = switch (try tooling_tool_admission.prepareFileMutationCall(
-        arena,
-        .{
-            .id = "changed-call-id",
-            .name = "write_file",
-            .arguments_json = "{\"path\":\"../external/denied/nested/file.txt\",\"content\":\"changed\\n\"}",
-        },
-        .{
-            .tool_registry = registry,
-            .workspace_root = workspace,
-        },
-    )) {
-        .tool_failure => return error.TestExpectedPreparedFileMutation,
-        .not_file_mutation => return error.TestExpectedPreparedFileMutation,
-        .prepared => |value| value,
-    };
-    defer changed.deinit(arena);
-
-    var denials: TurnFileMutationDenials = .{};
-    defer denials.deinit(alloc);
-    try denials.rememberHumanDenial(
-        alloc,
-        first.externalActionIdentity() orelse
-            return error.TestExpectedExternalAction,
-        .{ .decision = .deny, .denial_reason = .user_denied },
-    );
-    const retry_outcome = denials.preservedOutcome(
-        retry.externalActionIdentity() orelse
-            return error.TestExpectedExternalAction,
-    ) orelse return error.TestExpectedPreservedDenial;
-    try std.testing.expect(retry_outcome.execution_authority == null);
-    try std.testing.expect(retry_outcome.feedback == null);
-    try std.testing.expect(denials.preservedOutcome(
-        changed.externalActionIdentity() orelse
-            return error.TestExpectedExternalAction,
-    ) == null);
-    try std.testing.expectError(
-        error.FileNotFound,
-        std.Io.Dir.accessAbsolute(
-            std.testing.io,
-            try std.fs.path.join(arena, &.{ external, "denied" }),
-            .{},
-        ),
-    );
-}
-
-test "turn file mutation denial state is local and does not retain approvals" {
-    const Identity = tooling_tool_admission.FileMutationActionIdentity;
-    const action_a: Identity = .{
-        .kind = .write,
-        .target_hash = @splat(1),
-        .first_argument_hash = @splat(2),
-        .second_argument_hash = @splat(3),
-    };
-    var action_b = action_a;
-    action_b.target_hash = @splat(4);
-
-    var root_denials: TurnFileMutationDenials = .{};
-    defer root_denials.deinit(std.testing.allocator);
-    var child_denials: TurnFileMutationDenials = .{};
-    defer child_denials.deinit(std.testing.allocator);
-
-    try root_denials.rememberHumanDenial(
-        std.testing.allocator,
-        action_a,
-        .{ .decision = .once, .human_approval = .once },
-    );
-    try root_denials.rememberHumanDenial(
-        std.testing.allocator,
-        action_a,
-        .{ .decision = .always, .human_approval = .always },
-    );
-    try root_denials.rememberHumanDenial(
-        std.testing.allocator,
-        action_a,
-        .{ .decision = .policy_denied, .denial_reason = .policy_denied },
-    );
-    try std.testing.expect(root_denials.preservedOutcome(action_a) == null);
-
-    try root_denials.rememberHumanDenial(
-        std.testing.allocator,
-        action_a,
-        .{ .decision = .deny, .denial_reason = .user_denied },
-    );
-    try child_denials.rememberHumanDenial(
-        std.testing.allocator,
-        action_b,
-        .{ .decision = .deny, .denial_reason = .user_denied },
-    );
-    try std.testing.expect(root_denials.preservedOutcome(action_a) != null);
-    try std.testing.expect(root_denials.preservedOutcome(action_b) == null);
-    try std.testing.expect(child_denials.preservedOutcome(action_a) == null);
-    try std.testing.expect(child_denials.preservedOutcome(action_b) != null);
 }

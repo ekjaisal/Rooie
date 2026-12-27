@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const catalog_freshness = @import("catalog_freshness.zig");
 const resources_feature = @import("features/resources.zig");
@@ -25,7 +45,6 @@ pub const ToolCatalogSnapshot = struct {
     metadata: ?catalog_freshness.SnapshotMetadata = null,
     auth_generation: u64 = 0,
     available: bool = true,
-
     pub fn deinit(self: *ToolCatalogSnapshot, alloc: Allocator) void {
         freeTools(alloc, self.tools.items);
         self.tools.deinit(alloc);
@@ -38,7 +57,6 @@ pub const ResourceCatalogSnapshot = struct {
     metadata: ?catalog_freshness.SnapshotMetadata = null,
     auth_generation: u64 = 0,
     available: bool = false,
-
     pub fn deinit(self: *ResourceCatalogSnapshot, alloc: Allocator) void {
         if (self.catalog) |*catalog| catalog.deinit(alloc);
         self.* = .{};
@@ -50,7 +68,6 @@ pub const ResourceTemplateCatalogSnapshot = struct {
     metadata: ?catalog_freshness.SnapshotMetadata = null,
     auth_generation: u64 = 0,
     available: bool = false,
-
     pub fn deinit(self: *ResourceTemplateCatalogSnapshot, alloc: Allocator) void {
         if (self.catalog) |*catalog| catalog.deinit(alloc);
         self.* = .{};
@@ -62,7 +79,6 @@ pub const PromptCatalogSnapshot = struct {
     metadata: ?catalog_freshness.SnapshotMetadata = null,
     auth_generation: u64 = 0,
     available: bool = false,
-
     pub fn deinit(self: *PromptCatalogSnapshot, alloc: Allocator) void {
         if (self.catalog) |*catalog| catalog.deinit(alloc);
         self.* = .{};
@@ -74,7 +90,6 @@ pub const ResourceReadCacheEntry = struct {
     result: resources_feature.ReadResult,
     metadata: catalog_freshness.SnapshotMetadata,
     auth_generation: u64,
-
     pub fn deinit(self: *ResourceReadCacheEntry, alloc: Allocator) void {
         alloc.free(self.uri);
         self.result.deinit(alloc);
@@ -89,7 +104,6 @@ pub const ServerCapabilities = struct {
     prompts: bool = false,
     prompts_list_changed: bool = false,
     completion: bool = false,
-
     pub fn exposesFeatures(self: ServerCapabilities) bool {
         return self.resources or self.prompts or self.completion;
     }

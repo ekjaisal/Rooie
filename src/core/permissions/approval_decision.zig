@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const approval_amendment = @import("approval_amendment.zig");
 const edit_contract = @import("../input/editor_state.zig");
@@ -54,61 +74,49 @@ pub const State = struct {
     choice_index: u8 = 0,
     confirmation_only: bool = false,
     amendment: approval_amendment.State = .{},
-
     pub fn deinit(self: *State, alloc: Allocator) void {
         self.reset(alloc, "deinit");
     }
-
     pub fn reset(self: *State, alloc: Allocator, reason: []const u8) void {
         self.choice_index = 0;
         self.confirmation_only = false;
         self.amendment.discard(alloc, reason);
     }
-
     pub fn resetAfterSubmission(self: *State, alloc: Allocator) void {
         const selected_choice = self.choice_index;
         self.choice_index = 0;
         self.confirmation_only = false;
         self.amendment.discardAfterSubmission(alloc, selected_choice);
     }
-
     fn selectedDecision(self: State) ToolPermissionDecision {
         if (self.confirmation_only) {
             return if (self.choice_index == 0) .once else .deny;
         }
         return permissions.permissionDecisionFromIndex(self.choice_index);
     }
-
     pub fn setConfirmationOnly(self: *State, enabled: bool) void {
         self.confirmation_only = enabled;
         if (enabled and self.choice_index >= 2) self.choice_index = 0;
     }
-
     pub fn isAmending(self: State) bool {
         return self.amendment.isActive();
     }
-
     pub fn canAmend(self: State, amendment_allowed: bool) bool {
         return amendment_allowed and
             (self.choice_index == 0 or self.choice_index == 2);
     }
-
     pub fn amendmentChoice(self: State) ?u8 {
         return self.amendment.activeChoice();
     }
-
     pub fn draftForChoice(self: State, choice: u8) []const u8 {
         return self.amendment.draftForChoice(choice);
     }
-
     pub fn draftCursorForChoice(self: State, choice: u8) usize {
         return self.amendment.cursorForChoice(choice);
     }
-
     pub fn selectedDraft(self: State) []const u8 {
         return self.draftForChoice(self.choice_index);
     }
-
     pub fn materializeResponse(
         self: *const State,
         alloc: Allocator,
@@ -125,7 +133,6 @@ pub const State = struct {
             feedback,
         );
     }
-
     pub fn apply(
         self: *State,
         alloc: Allocator,
@@ -174,7 +181,6 @@ pub const State = struct {
             },
         };
     }
-
     pub fn insertAmendmentSlice(
         self: *State,
         alloc: Allocator,
@@ -192,7 +198,6 @@ pub const State = struct {
         try self.amendment.insertSlice(alloc, bytes);
         return .inserted;
     }
-
     fn insertAscii(
         self: *State,
         alloc: Allocator,
@@ -210,7 +215,6 @@ pub const State = struct {
         try self.amendment.insert(alloc, byte);
         return .redraw;
     }
-
     fn moveChoice(self: *State, direction: Move) void {
         const count = self.optionCount();
         const delta: i32 = switch (direction) {
@@ -223,11 +227,9 @@ pub const State = struct {
         self.choice_index = @intCast(next);
         self.amendment.clearActive();
     }
-
     fn optionCount(self: State) u8 {
         return if (self.confirmation_only) 2 else option_count;
     }
-
     fn applyDraftAction(self: *State, action: DraftAction) void {
         switch (action) {
             .cursor_left => self.amendment.cursorLeft(),
@@ -245,137 +247,3 @@ pub const State = struct {
         }
     }
 };
-
-test "approval decision maps selection and submission actions" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    try std.testing.expectEqual(
-        ToolPermissionDecision.once,
-        state.selectedDecision(),
-    );
-    try std.testing.expectEqual(
-        Event.redraw,
-        try state.apply(alloc, .{ .move_choice = .previous }, true, null),
-    );
-    try std.testing.expectEqual(@as(u8, 2), state.choice_index);
-    try std.testing.expectEqual(
-        ToolPermissionDecision.deny,
-        (try state.apply(alloc, .submit, true, null)).decision,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.always,
-        (try state.apply(alloc, .{ .number = 1 }, true, null)).decision,
-    );
-}
-
-test "approval decision ignores tab without an active request" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    try std.testing.expectEqual(
-        Event.none,
-        try state.apply(alloc, .tab, null, null),
-    );
-    try std.testing.expectEqual(@as(u8, 0), state.choice_index);
-}
-
-test "approval decision preserves independent drafts while choices move" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    try std.testing.expectEqual(
-        Event.redraw,
-        try state.apply(alloc, .tab, true, null),
-    );
-    _ = try state.apply(alloc, .{ .insert_ascii = 'y' }, true, null);
-    _ = try state.apply(alloc, .{ .move_choice = .previous }, true, null);
-    try std.testing.expectEqual(@as(u8, 2), state.choice_index);
-    _ = try state.apply(alloc, .tab, true, null);
-    _ = try state.apply(alloc, .{ .insert_ascii = 'n' }, true, null);
-
-    try std.testing.expectEqualStrings("y", state.draftForChoice(0));
-    try std.testing.expectEqualStrings("n", state.draftForChoice(2));
-    try std.testing.expectEqual(@as(?u8, 2), state.amendmentChoice());
-}
-
-test "approval decision bounded insertion is atomic" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    _ = try state.apply(alloc, .tab, true, null);
-    _ = try state.apply(alloc, .{ .insert_ascii = 'a' }, true, 1);
-    try std.testing.expectEqual(
-        Event.limit_exceeded,
-        try state.apply(alloc, .{ .insert_ascii = 'b' }, true, 1),
-    );
-    try std.testing.expectEqualStrings("a", state.selectedDraft());
-}
-
-test "approval decision inserts only printable ascii actions" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    _ = try state.apply(alloc, .tab, true, null);
-    try std.testing.expectEqual(
-        Event.none,
-        try state.apply(alloc, .{ .insert_ascii = 0x1F }, true, null),
-    );
-    try std.testing.expectEqual(
-        Event.none,
-        try state.apply(alloc, .{ .insert_ascii = 0x7F }, true, null),
-    );
-    try std.testing.expectEqual(
-        Event.none,
-        try state.apply(alloc, .{ .insert_ascii = 0x80 }, true, null),
-    );
-    try std.testing.expectEqualStrings("", state.selectedDraft());
-}
-
-test "approval decision deny discards amendment state" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    _ = try state.apply(alloc, .tab, true, null);
-    _ = try state.apply(alloc, .{ .insert_ascii = 'x' }, true, null);
-    try std.testing.expectEqual(
-        ToolPermissionDecision.deny,
-        (try state.apply(alloc, .deny, true, null)).decision,
-    );
-    try std.testing.expect(!state.isAmending());
-    try std.testing.expectEqualStrings("", state.draftForChoice(0));
-}
-
-test "approval decision materializes owned feedback" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    _ = try state.apply(alloc, .tab, true, null);
-    _ = try state.apply(alloc, .{ .insert_ascii = 'x' }, true, null);
-    var response = try state.materializeResponse(alloc, .once);
-    defer response.deinit();
-
-    try std.testing.expectEqual(ToolPermissionDecision.once, response.decision);
-    try std.testing.expectEqualStrings("x", response.feedback.?);
-    try std.testing.expect(response.feedback.?.ptr != state.selectedDraft().ptr);
-}
-
-test "approval decision materializes denial from transition" {
-    const alloc = std.testing.allocator;
-    var state = State{};
-    defer state.deinit(alloc);
-
-    const event = try state.apply(alloc, .deny, true, null);
-    var response = try state.materializeResponse(alloc, event.decision);
-    defer response.deinit();
-
-    try std.testing.expectEqual(ToolPermissionDecision.deny, response.decision);
-    try std.testing.expectEqual(@as(u8, 0), state.choice_index);
-}

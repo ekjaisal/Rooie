@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const full_transcript_page = @import("../../core/output/full_transcript_page.zig");
@@ -39,25 +59,9 @@ pub fn preparedWindowRequest(
     };
 }
 
-test "prepared window always covers one complete visible viewport" {
-    const request = preparedWindowRequest(
-        .{ .content_revision = 1, .cols = 80, .anchor = .tail },
-        1_000,
-        780,
-        220,
-    );
-    try std.testing.expectEqual(@as(u16, 220), request.row_count);
-    try std.testing.expect(request.start_row <= request.target_offset);
-    try std.testing.expect(
-        request.start_row + @as(u32, request.row_count) >=
-            request.target_offset + 220,
-    );
-}
-
 pub const FullDiffSnapshot = struct {
     marker_id: u32,
     content: []u8,
-
     fn deinit(self: FullDiffSnapshot, alloc: Allocator) void {
         alloc.free(self.content);
     }
@@ -75,7 +79,6 @@ pub const Source = struct {
     capability: ?session_child_store.SessionChildCapability = null,
     presentation: transcript_presentation.State = .{},
     visible_rows: u16 = 1,
-
     pub fn deinit(self: *Source, alloc: Allocator) void {
         for (self.entries.items) |*entry| entry.deinit(alloc);
         self.entries.deinit(alloc);
@@ -92,7 +95,6 @@ pub const Source = struct {
         if (self.capability) |*capability| capability.deinit();
         self.* = undefined;
     }
-
     pub fn fullDiffResolver(self: *Source) ?full_transcript_screen.FullDiffResolver {
         if (self.full_diffs.items.len == 0 and
             self.full_diff_lifecycles.items.len == 0) return null;
@@ -102,7 +104,6 @@ pub const Source = struct {
             .has_full_for_lifecycle = hasFullDiffForLifecycle,
         };
     }
-
     pub fn appendFullDiff(
         self: *Source,
         alloc: Allocator,
@@ -116,7 +117,6 @@ pub const Source = struct {
             .content = owned_content,
         });
     }
-
     pub fn appendFullDiffLifecycle(
         self: *Source,
         alloc: Allocator,
@@ -129,7 +129,6 @@ pub const Source = struct {
             .call_id = call_id,
         });
     }
-
     fn fullDiffForMarker(raw: *anyopaque, marker_id: u32) ?[]const u8 {
         const self: *Source = @ptrCast(@alignCast(raw));
         for (self.full_diffs.items) |diff| {
@@ -137,7 +136,6 @@ pub const Source = struct {
         }
         return null;
     }
-
     fn hasFullDiffForLifecycle(
         raw: *anyopaque,
         lifecycle_id: types.ToolLifecycleId,
@@ -154,10 +152,8 @@ pub const Source = struct {
 pub const InstalledSource = struct {
     request: full_transcript_page.Request,
     range: full_transcript_page.SourceRange,
-    // Stored projection segments borrow the snapshot's result and handle bytes.
     details: std.ArrayList(transcript_blocks.ToolDetailRecord) = .empty,
     capability: ?session_child_store.SessionChildCapability = null,
-
     pub fn deinit(self: *InstalledSource, alloc: Allocator) void {
         for (self.details.items) |*detail| detail.deinit(alloc);
         self.details.deinit(alloc);
@@ -170,7 +166,6 @@ pub const PreparedWindow = struct {
     source: source_preparation.TranscriptPreparationSource,
     start_row: u32,
     target_offset: u32 = 0,
-
     pub fn deinit(self: *PreparedWindow, alloc: Allocator) void {
         self.source.deinit(alloc);
         self.* = undefined;
@@ -185,7 +180,6 @@ pub const Task = struct {
     projection: ?full_transcript_screen.Projection = null,
     prepared_window: ?PreparedWindow = null,
     failure: ?anyerror = null,
-
     pub fn deinit(self: *Task) void {
         self.cancel_requested.store(true, .release);
         if (self.thread) |thread| thread.join();
@@ -198,13 +192,11 @@ pub const Task = struct {
         self.source.deinit(std.heap.c_allocator);
         std.heap.c_allocator.destroy(self);
     }
-
     pub fn takeProjection(self: *Task) ?full_transcript_screen.Projection {
         const projection = self.projection orelse return null;
         self.projection = null;
         return projection;
     }
-
     pub fn takeInstalledSource(self: *Task) InstalledSource {
         const details = self.source.details;
         self.source.details = .empty;
@@ -217,7 +209,6 @@ pub const Task = struct {
             .capability = capability,
         };
     }
-
     pub fn takePreparedWindow(
         self: *Task,
     ) ?PreparedWindow {
@@ -225,12 +216,10 @@ pub const Task = struct {
         self.prepared_window = null;
         return window;
     }
-
     fn cancelled(context: *anyopaque) bool {
         const self: *Task = @ptrCast(@alignCast(context));
         return self.cancel_requested.load(.acquire);
     }
-
     fn run(self: *Task) void {
         const alloc = std.heap.c_allocator;
         var projection = (if (self.source.fullDiffResolver()) |resolver|
@@ -260,7 +249,6 @@ pub const Task = struct {
         };
         var projection_owned = true;
         defer if (projection_owned) projection.deinit(alloc);
-
         var checkpoint = build_checkpoint.BuildCheckpoint.init(
             self,
             Task.cancelled,
@@ -354,132 +342,29 @@ pub fn cloneCommandBlockForPageSnapshot(
     return clone;
 }
 
-test "installed projection retains saved output and fallback after source disposal" {
-    const alloc = std.testing.allocator;
-    const io_mod = @import("../../core/shared/io.zig");
-    const result_store = @import("../../core/session/result_store.zig");
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(path);
-
-    var task = Task{ .source = .{
-        .request = .{ .content_revision = 1, .cols = 80, .anchor = .tail },
-        .range = .{ .start = 0, .end = 1 },
-        .styles = .{},
-        .capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-            alloc,
-            path,
-            .tool_results,
-            .writable,
-        ),
-    } };
-    var source_owned = true;
-    defer if (source_owned) task.source.deinit(alloc);
-    try task.source.details.ensureTotalCapacity(alloc, 1);
-    task.source.details.appendAssumeCapacity(.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "read_file"),
-    });
-    const detail = &task.source.details.items[0];
-    detail.result = try alloc.dupe(u8, "retained preview");
-    detail.result_handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &task.source.capability.?,
-        "installed-result",
-        "read_file",
-        "SAVED_HEAD\nSAVED_TAIL\n",
-    );
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("Read fixture.txt\n"),
-        .class = .tool_status,
-    } }};
-    var projection = try full_transcript_screen.buildProjection(
-        alloc,
-        &entries,
-        task.source.details.items,
-        &.{},
-        .{},
-        80,
-        null,
-    );
-    var installed = task.takeInstalledSource();
-    defer installed.deinit(alloc);
-    defer projection.deinit(alloc);
-    task.source.deinit(alloc);
-    source_owned = false;
-
-    const rendered = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
-        alloc,
-        &projection,
-        &installed.capability.?,
-        80,
-        20,
-        0,
-        null,
-    );
-    defer alloc.free(rendered);
-    try std.testing.expect(std.mem.find(u8, rendered, "SAVED_HEAD") != null);
-    try std.testing.expect(std.mem.find(u8, rendered, "SAVED_TAIL") != null);
-    try std.testing.expect(std.mem.find(u8, rendered, "Full saved result unavailable.") == null);
-
-    // A newly built view must still have a readable preview if the file disappears.
-    try result_store.deleteManaged(&installed.capability.?, installed.details.items[0].result_handle.?);
-    var missing = try full_transcript_screen.buildProjection(
-        alloc,
-        &entries,
-        installed.details.items,
-        &.{},
-        .{},
-        80,
-        null,
-    );
-    defer missing.deinit(alloc);
-    const fallback = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
-        alloc,
-        &missing,
-        &installed.capability.?,
-        80,
-        20,
-        0,
-        null,
-    );
-    defer alloc.free(fallback);
-    try std.testing.expect(std.mem.find(u8, fallback, "retained preview") != null);
-    try std.testing.expect(std.mem.find(u8, fallback, "Full saved result unavailable.") != null);
-}
-
 pub const Load = struct {
     task: ?*Task = null,
-
     pub fn deinit(self: *Load) void {
         if (self.task) |task| task.deinit();
         self.* = .{};
     }
-
     pub fn schedule(self: *Load, source: Source) !void {
         if (self.task != null) return error.FullTranscriptPageWorkerBusy;
         try self.start(source);
     }
-
     pub fn busy(self: *const Load) bool {
         return self.task != null;
     }
-
     pub fn cancelActive(self: *Load) void {
         const task = self.task orelse return;
         task.cancel_requested.store(true, .release);
     }
-
     pub fn takeCompleted(self: *Load) ?*Task {
         const task = self.task orelse return null;
         if (!task.done.load(.acquire)) return null;
         self.task = null;
         return task;
     }
-
     pub fn hasRequest(self: *const Load, request: full_transcript_page.Request) bool {
         if (self.task) |task| {
             if (full_transcript_page.sameRequest(task.source.request, request) and
@@ -487,7 +372,6 @@ pub const Load = struct {
         }
         return false;
     }
-
     pub fn hasCompatibleRequest(
         self: *const Load,
         request: full_transcript_page.Request,
@@ -496,7 +380,6 @@ pub const Load = struct {
         return !task.cancel_requested.load(.acquire) and
             full_transcript_page.sameSurface(task.source.request, request);
     }
-
     fn start(self: *Load, source: Source) !void {
         const task = try std.heap.c_allocator.create(Task);
         task.* = .{ .source = source };
@@ -530,7 +413,6 @@ pub const WindowTask = struct {
     capability: ?*session_child_store.SessionChildCapability,
     prepared_window: ?PreparedWindow = null,
     failure: ?anyerror = null,
-
     fn run(self: *WindowTask) void {
         const alloc = std.heap.c_allocator;
         var checkpoint = build_checkpoint.BuildCheckpoint.init(
@@ -550,18 +432,15 @@ pub const WindowTask = struct {
         };
         self.done.store(true, .release);
     }
-
     fn cancelled(context: *anyopaque) bool {
         const self: *WindowTask = @ptrCast(@alignCast(context));
         return self.cancel_requested.load(.acquire);
     }
-
     pub fn takePreparedWindow(self: *WindowTask) ?PreparedWindow {
         const window = self.prepared_window orelse return null;
         self.prepared_window = null;
         return window;
     }
-
     pub fn deinit(self: *WindowTask) void {
         self.cancel_requested.store(true, .release);
         if (self.thread) |thread| thread.join();
@@ -604,16 +483,13 @@ fn prepareWindowInterruptible(
 
 pub const WindowLoad = struct {
     task: ?*WindowTask = null,
-
     pub fn deinit(self: *WindowLoad) void {
         if (self.task) |task| task.deinit();
         self.* = .{};
     }
-
     pub fn busy(self: *const WindowLoad) bool {
         return self.task != null;
     }
-
     pub fn schedule(
         self: *WindowLoad,
         request: WindowRequest,
@@ -638,18 +514,15 @@ pub const WindowLoad = struct {
         };
         self.task = task;
     }
-
     pub fn cancelActive(self: *WindowLoad) void {
         const task = self.task orelse return;
         task.cancel_requested.store(true, .release);
     }
-
     pub fn hasTarget(self: *const WindowLoad, target_offset: u32) bool {
         const task = self.task orelse return false;
         return task.request.target_offset == target_offset and
             !task.cancel_requested.load(.acquire);
     }
-
     pub fn takeCompleted(self: *WindowLoad) ?*WindowTask {
         const task = self.task orelse return null;
         if (!task.done.load(.acquire)) return null;

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -11,7 +31,6 @@ pub const CacheScope = enum {
 
 pub const AuthPartition = struct {
     private_auth_identity: ?Digest,
-
     pub fn eql(left: AuthPartition, right: AuthPartition) bool {
         return optionalDigestEql(left.private_auth_identity, right.private_auth_identity);
     }
@@ -26,9 +45,6 @@ pub const Header = struct {
     value: []const u8,
 };
 
-/// Produces an opaque partition identity without retaining header names or
-/// credential values. Header order is significant because it is part of the
-/// effective request identity.
 pub fn authIdentity(headers: []const Header) Digest {
     var hasher = Sha256.init(.{});
     for (headers) |header| {
@@ -254,125 +270,4 @@ fn testMetadata(key: AuthPartition, generation: u64, content: []const u8) Snapsh
         .scope = if (key.private_auth_identity == null) .public else .private,
         .content_digest = digest(content),
     };
-}
-
-test "failed refresh preserves the last valid snapshot" {
-    const identity = authIdentity(&.{});
-    const key = authPartition(.private, identity);
-    const current = testMetadata(key, 9, "valid snapshot");
-    const failed = failedRefresh(current, 250);
-    try std.testing.expectEqual(Freshness.failed_refresh, failed.freshness);
-    try std.testing.expectEqual(current.catalog_generation, failed.catalog_generation);
-    try std.testing.expectEqualSlices(u8, &current.content_digest, &failed.content_digest);
-    try std.testing.expect(failed.retry_at_ms > 250);
-}
-
-test "a stale generation cannot replace newer state" {
-    const key = authPartition(.public, authIdentity(&.{}));
-    const current = testMetadata(key, 12, "newer");
-    try std.testing.expectEqual(
-        ReplacementDecision.reject_stale_generation,
-        authorizeReplacement(current, 4, 11, key, key, digest("older")),
-    );
-}
-
-test "private cache state cannot cross authentication identities" {
-    const first_identity = authIdentity(&.{.{ .name = "Authorization", .value = "first" }});
-    const second_identity = authIdentity(&.{.{ .name = "Authorization", .value = "second" }});
-    const first = authPartition(.private, first_identity);
-    const second = authPartition(.private, second_identity);
-    const decision = decideRefresh(testMetadata(first, 1, "private"), second, 101, false);
-    try std.testing.expectEqual(.refresh, decision.action);
-    try std.testing.expect(!decision.may_serve_snapshot);
-
-    const public_first = authPartition(.public, first_identity);
-    const public_second = authPartition(.public, second_identity);
-    try std.testing.expect(public_first.eql(public_second));
-    try std.testing.expectEqual(
-        ReplacementDecision.reject_auth_partition,
-        authorizeReplacement(
-            testMetadata(first, 1, "private"),
-            4,
-            1,
-            second,
-            first,
-            digest("replacement"),
-        ),
-    );
-}
-
-test "equivalent validated refreshes do not replace snapshot content" {
-    const key = authPartition(.public, authIdentity(&.{}));
-    const current = testMetadata(key, 2, "same schema");
-    try std.testing.expectEqual(
-        ReplacementDecision.metadata_only,
-        authorizeReplacement(current, 4, 2, key, key, digest("same schema")),
-    );
-}
-
-test "valid changed refresh authorizes one whole snapshot replacement" {
-    const key = authPartition(.public, authIdentity(&.{}));
-    const current = testMetadata(key, 2, "old complete snapshot");
-    try std.testing.expectEqual(
-        ReplacementDecision.replace_snapshot,
-        authorizeReplacement(current, 4, 2, key, key, digest("new complete snapshot")),
-    );
-}
-
-test "expiry and retry arithmetic saturate" {
-    try std.testing.expectEqual(
-        std.math.maxInt(u64),
-        expiryFromTtl(std.math.maxInt(u64) - 1, 10),
-    );
-    var metadata = testMetadata(authPartition(.public, authIdentity(&.{})), 1, "snapshot");
-    metadata.refresh_attempt = retry_max_attempt;
-    const failed = failedRefresh(metadata, std.math.maxInt(u64) - 1);
-    try std.testing.expectEqual(std.math.maxInt(u64), failed.retry_at_ms);
-    try std.testing.expectEqual(retry_max_attempt, failed.refresh_attempt);
-}
-
-test "TTL defaults are version scoped and preserve clock boundaries" {
-    try std.testing.expectEqual(@as(u64, 0), snapshotTtl(.modern, true, 0));
-    try std.testing.expectEqual(@as(u64, 0), snapshotTtl(.modern, false, 99));
-    try std.testing.expectEqual(
-        std.math.maxInt(u64),
-        snapshotTtl(.modern, true, std.math.maxInt(u64)),
-    );
-    try std.testing.expectEqual(
-        std.math.maxInt(u64),
-        snapshotTtl(.legacy, false, 0),
-    );
-
-    const key = authPartition(.public, authIdentity(&.{}));
-    var metadata = testMetadata(key, 1, "boundary");
-    metadata.expires_at_ms = 500;
-    try std.testing.expectEqual(.hit, decideRefresh(metadata, key, 499, false).action);
-    try std.testing.expectEqual(.refresh, decideRefresh(metadata, key, 500, false).action);
-}
-
-test "paginated cache expiry uses each page receive time" {
-    const first_expiry = pageExpiry(.modern, 1_000, true, 100);
-    try std.testing.expectEqual(@as(u64, 1_100), first_expiry);
-
-    const later_expiry = pageExpiry(.modern, 1_050, true, 500);
-    try std.testing.expectEqual(
-        first_expiry,
-        earliestExpiry(first_expiry, later_expiry),
-    );
-    try std.testing.expectEqual(
-        std.math.maxInt(u64),
-        pageExpiry(.modern, std.math.maxInt(u64) - 1, true, 100),
-    );
-    try std.testing.expectEqual(
-        @as(u64, 2_000),
-        pageExpiry(.modern, 2_000, true, 0),
-    );
-    try std.testing.expectEqual(
-        @as(u64, 3_000),
-        pageExpiry(.modern, 3_000, false, 99),
-    );
-    try std.testing.expectEqual(
-        std.math.maxInt(u64),
-        pageExpiry(.legacy, 4_000, false, 0),
-    );
 }

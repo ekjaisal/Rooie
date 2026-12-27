@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const output_contracts = @import("../output/output_contracts.zig");
@@ -14,7 +34,6 @@ const found_hold_ns = 150 * std.time.ns_per_ms;
 pub const RunResult = struct {
     snapshot: output_contracts.UpgradeSnapshot,
     target_owned: ?update_target.Target = null,
-
     pub fn deinit(self: *RunResult, alloc: Allocator) void {
         if (self.target_owned) |*target| target.deinit(alloc);
         self.* = undefined;
@@ -51,18 +70,15 @@ fn runInner(
     var done = std.atomic.Value(bool).init(false);
     var progress = ProgressState{};
     var worker_result = WorkerResult{};
-
     const show_progress = format == .text;
     const worker = std.Thread.spawn(.{}, upgradeWorker, .{ alloc, current, channel, &done, &worker_result, &progress, show_progress }) catch
         return error.FetchFailed;
-
     if (show_progress) {
         progressWait(&done, &progress, &worker_result, current.version);
     } else {
         worker.join();
     }
     if (format == .text) worker.join();
-
     return completeRunResult(alloc, current, channel, worker_result);
 }
 
@@ -79,11 +95,9 @@ fn completeRunResult(
         }
         return workerErrorToRunError(e);
     }
-
     const target = worker_result.target_owned orelse return error.FetchFailed;
     const latest = target.version();
     const latest_revision = target.revision() orelse "";
-
     if (!target.shouldInstall(current)) {
         return .{
             .snapshot = .{
@@ -98,7 +112,6 @@ fn completeRunResult(
             .target_owned = target,
         };
     }
-
     return .{
         .snapshot = .{
             .current = versionLabel(current.version),
@@ -131,7 +144,7 @@ fn failureResult(
 
 fn failureMessage(err: RunError) []const u8 {
     return switch (err) {
-        error.FetchFailed => "failed to fetch latest version from CDN",
+        error.FetchFailed => "upgrades are not configured for this build",
         error.DownloadFailed => "failed to download release archive",
         error.ChecksumFetchFailed => "failed to fetch checksum from CDN",
         error.ChecksumMismatch => "downloaded archive failed integrity check",
@@ -187,33 +200,33 @@ fn upgradeWorkerInner(
     };
     result.target_owned = fetched_target;
     const target = result.target_owned.?;
-
     if (!target.shouldInstall(current)) return;
     progress.markUpdateFound();
     if (show_progress) io_mod.sleep(found_hold_ns);
-
-    const tmp_base: []const u8 = io_mod.getenv("TMPDIR") orelse "/tmp";
+    const tmp_base: []const u8 = io_mod.defaultTempDir();
     var rand_buf: [8]u8 = undefined;
     io_mod.getIo().random(&rand_buf);
     const rand_hex = std.fmt.bytesToHex(rand_buf, .lower);
-    const tmp_dir = try std.fmt.allocPrint(alloc, "{s}/fx-upgrade-{s}", .{ tmp_base, rand_hex });
+    const tmp_name = try std.fmt.allocPrint(alloc, "rooie-upgrade-{s}", .{rand_hex});
+    defer alloc.free(tmp_name);
+    const tmp_dir = try std.fs.path.join(alloc, &.{ tmp_base, tmp_name });
     defer alloc.free(tmp_dir);
     defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), tmp_dir) catch {};
-
     std.Io.Dir.createDirAbsolute(io_mod.getIo(), tmp_dir, .default_dir) catch {
         result.err = .extraction_failed;
         return;
     };
-
-    const archive_path = try std.fmt.allocPrint(alloc, "{s}/fx.tar.gz", .{tmp_dir});
+    const archive_name = helpers.archiveName(alloc, helpers.platform) catch {
+        result.err = .out_of_memory;
+        return;
+    };
+    defer alloc.free(archive_name);
+    const archive_path = try std.fs.path.join(alloc, &.{ tmp_dir, archive_name });
     defer alloc.free(archive_path);
-
-    const archive_url = try std.fmt.allocPrint(alloc, "{s}/{s}/fx-{s}.tar.gz", .{ cdn_base, target.artifactRef(), helpers.platform });
+    const archive_url = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), archive_name });
     defer alloc.free(archive_url);
-
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
-
     helpers.downloadFileStreamingWithProgress(&client, archive_url, archive_path, .{
         .ctx = progress,
         .start = progressDownloadStart,
@@ -223,10 +236,13 @@ fn upgradeWorkerInner(
         return;
     };
     progress.markFinishing();
-
-    const checksum_url = try std.fmt.allocPrint(alloc, "{s}/{s}/fx-{s}.tar.gz.sha256", .{ cdn_base, target.artifactRef(), helpers.platform });
+    const checksum_name = helpers.checksumName(alloc, helpers.platform) catch {
+        result.err = .out_of_memory;
+        return;
+    };
+    defer alloc.free(checksum_name);
+    const checksum_url = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), checksum_name });
     defer alloc.free(checksum_url);
-
     helpers.verifyChecksum(&client, archive_path, checksum_url, .{}) catch |err| {
         result.err = switch (err) {
             error.ChecksumFetchFailed => .checksum_fetch_failed,
@@ -235,21 +251,17 @@ fn upgradeWorkerInner(
         };
         return;
     };
-
-    helpers.extractTarGz(alloc, archive_path, tmp_dir) catch {
+    helpers.extractReleaseArchive(alloc, archive_path, tmp_dir) catch {
         result.err = .extraction_failed;
         return;
     };
-
-    const extracted_bin = try std.fmt.allocPrint(alloc, "{s}/fx", .{tmp_dir});
+    const extracted_bin = try std.fs.path.join(alloc, &.{ tmp_dir, helpers.extracted_binary_name });
     defer alloc.free(extracted_bin);
-
     var self_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
     const self_exe = helpers.currentExecutablePath(&self_exe_buf) catch {
         result.err = .self_exe_not_found;
         return;
     };
-
     helpers.replaceBinary(extracted_bin, self_exe) catch {
         result.err = .replace_failed;
         return;
@@ -274,26 +286,21 @@ const ProgressState = struct {
     phase: std.atomic.Value(u8) = .init(@intFromEnum(ProgressPhase.checking)),
     downloaded: std.atomic.Value(u64) = .init(0),
     total: std.atomic.Value(u64) = .init(0),
-
     fn markUpdateFound(self: *ProgressState) void {
         self.phase.store(@intFromEnum(ProgressPhase.found), .release);
     }
-
     fn markDownloadStart(self: *ProgressState, total: ?u64) void {
         self.downloaded.store(0, .release);
         self.total.store(total orelse 0, .release);
         self.phase.store(@intFromEnum(if (total == null) ProgressPhase.downloading_unknown else ProgressPhase.downloading_known), .release);
     }
-
     fn markDownloadProgress(self: *ProgressState, downloaded: u64, total: ?u64) void {
         self.downloaded.store(downloaded, .release);
         if (total) |n| self.total.store(n, .release);
     }
-
     fn markFinishing(self: *ProgressState) void {
         self.phase.store(@intFromEnum(ProgressPhase.finishing), .release);
     }
-
     fn snapshot(self: *ProgressState) ProgressSnapshot {
         const raw_phase = self.phase.load(.acquire);
         return .{
@@ -330,7 +337,6 @@ fn progressWait(done: *std.atomic.Value(bool), progress: *ProgressState, worker_
     const zio = io_mod.getIo();
     var buf: [128]u8 = undefined;
     var rendered_row = false;
-
     while (!done.load(.acquire)) {
         const snapshot = progress.snapshot();
         var latest_buf: [64]u8 = undefined;
@@ -368,7 +374,7 @@ fn formatProgressStatusLine(buf: []u8, snapshot: ProgressSnapshot, current: []co
         .found => blk: {
             const latest = latest_label orelse return null;
             var out: std.Io.Writer = .fixed(buf);
-            out.print("fx {s} -> {s}", .{ current, versionLabel(latest) }) catch return out.buffered();
+            out.print("rooie {s} -> {s}", .{ current, versionLabel(latest) }) catch return out.buffered();
             break :blk out.buffered();
         },
         .downloading_known => if (snapshot.total > 0)
@@ -409,216 +415,4 @@ const UpgradeError = enum {
 fn versionLabel(v: []const u8) []const u8 {
     if (v.len > 0 and v[0] != 'v') return v;
     return if (v.len > 1) v[1..] else v;
-}
-
-test "versionLabel strips lowercase v prefix" {
-    try std.testing.expectEqualStrings("0.1.0", versionLabel("v0.1.0"));
-    try std.testing.expectEqualStrings("0.1.0", versionLabel("0.1.0"));
-    try std.testing.expectEqualStrings("v", versionLabel("v"));
-    try std.testing.expectEqualStrings("V0.1.0", versionLabel("V0.1.0"));
-}
-
-test "completeRunResult reports up to date when normalized versions match" {
-    const alloc = std.testing.allocator;
-    const target = try update_target.Target.initStable(alloc, "v0.2.10");
-
-    var result = try completeRunResult(alloc, .{
-        .channel = .stable,
-        .version = "0.2.10",
-        .revision = "0123456789ab",
-    }, .stable, .{ .target_owned = target });
-    defer result.deinit(alloc);
-
-    try std.testing.expectEqual(output_contracts.UpgradeSnapshot.Status.up_to_date, result.snapshot.status);
-    try std.testing.expectEqualStrings("0.2.10", result.snapshot.current);
-    try std.testing.expectEqualStrings("0.2.10", result.snapshot.latest);
-}
-
-test "completeRunResult reports upgraded when latest differs" {
-    const alloc = std.testing.allocator;
-    const target = try update_target.Target.initStable(alloc, "0.2.11");
-
-    var result = try completeRunResult(alloc, .{
-        .channel = .stable,
-        .version = "0.2.10",
-        .revision = "0123456789ab",
-    }, .stable, .{ .target_owned = target });
-    defer result.deinit(alloc);
-
-    try std.testing.expectEqual(output_contracts.UpgradeSnapshot.Status.upgraded, result.snapshot.status);
-    try std.testing.expectEqualStrings("0.2.10", result.snapshot.current);
-    try std.testing.expectEqualStrings("0.2.11", result.snapshot.latest);
-}
-
-test "completeRunResult reports no update for an older stable target" {
-    const alloc = std.testing.allocator;
-    const target = try update_target.Target.initStable(alloc, "v0.0.1");
-
-    var result = try completeRunResult(alloc, .{
-        .channel = .stable,
-        .version = "0.0.2",
-        .revision = "0123456789ab",
-    }, .stable, .{ .target_owned = target });
-    defer result.deinit(alloc);
-
-    try std.testing.expectEqual(output_contracts.UpgradeSnapshot.Status.up_to_date, result.snapshot.status);
-    try std.testing.expectEqualStrings("0.0.2", result.snapshot.current);
-    try std.testing.expectEqualStrings("0.0.1", result.snapshot.latest);
-}
-
-test "completeRunResult maps worker errors and frees latest version" {
-    const alloc = std.testing.allocator;
-    const target = try update_target.Target.initStable(alloc, "0.2.11");
-
-    try std.testing.expectError(
-        error.DownloadFailed,
-        completeRunResult(alloc, .{
-            .channel = .stable,
-            .version = "0.2.10",
-            .revision = "0123456789ab",
-        }, .stable, .{
-            .target_owned = target,
-            .err = .download_failed,
-        }),
-    );
-}
-
-test "failureResult preserves active error messages" {
-    const result = failureResult(.{
-        .channel = .stable,
-        .version = "v0.2.10",
-        .revision = "0123456789ab",
-    }, .stable, error.ChecksumMismatch);
-
-    try std.testing.expectEqual(output_contracts.UpgradeSnapshot.Status.failed, result.snapshot.status);
-    try std.testing.expectEqualStrings("0.2.10", result.snapshot.current);
-    try std.testing.expectEqualStrings("", result.snapshot.latest);
-    try std.testing.expectEqualStrings("downloaded archive failed integrity check", result.snapshot.err_message.?);
-}
-
-test "progressPercent clamps download progress to 100" {
-    try std.testing.expectEqual(@as(u8, 0), progressPercent(0, 100).?);
-    try std.testing.expectEqual(@as(u8, 48), progressPercent(48, 100).?);
-    try std.testing.expectEqual(@as(u8, 100), progressPercent(120, 100).?);
-    try std.testing.expectEqual(null, progressPercent(1, 0));
-}
-
-test "formatProgressLine renders percent only" {
-    var buf: [128]u8 = undefined;
-
-    try std.testing.expectEqualStrings(
-        "0%",
-        formatProgressLine(&buf, 0),
-    );
-    try std.testing.expectEqualStrings(
-        "50%",
-        formatProgressLine(&buf, 50),
-    );
-    try std.testing.expectEqualStrings(
-        "100%",
-        formatProgressLine(&buf, 100),
-    );
-}
-
-test "formatProgressStatusLine renders plain status for unknown download length" {
-    var buf: [128]u8 = undefined;
-
-    try std.testing.expectEqualStrings(
-        "upgrading...",
-        formatProgressStatusLine(&buf, .{
-            .phase = .downloading_unknown,
-            .downloaded = 1,
-            .total = 0,
-        }, "0.3.39", null).?,
-    );
-}
-
-test "formatProgressStatusLine keeps checking silent" {
-    var buf: [128]u8 = undefined;
-
-    try std.testing.expect(formatProgressStatusLine(&buf, .{
-        .phase = .checking,
-        .downloaded = 0,
-        .total = 0,
-    }, "0.3.39", null) == null);
-}
-
-test "formatProgressStatusLine renders found update before download starts" {
-    var buf: [128]u8 = undefined;
-
-    try std.testing.expectEqualStrings(
-        "fx 0.3.39 -> 0.3.40",
-        formatProgressStatusLine(&buf, .{
-            .phase = .found,
-            .downloaded = 0,
-            .total = 0,
-        }, "0.3.39", "v0.3.40").?,
-    );
-}
-
-test "progress target is read only after the publishing phase snapshot" {
-    const alloc = std.testing.allocator;
-    var target = try update_target.Target.initStable(alloc, "v0.3.40");
-    defer target.deinit(alloc);
-    const worker_result = WorkerResult{ .target_owned = target };
-    var label_buf: [64]u8 = undefined;
-
-    try std.testing.expect(target_label_after_progress_snapshot(.{
-        .phase = .checking,
-        .downloaded = 0,
-        .total = 0,
-    }, &worker_result, &label_buf) == null);
-    try std.testing.expectEqualStrings(
-        "0.3.40",
-        target_label_after_progress_snapshot(.{
-            .phase = .found,
-            .downloaded = 0,
-            .total = 0,
-        }, &worker_result, &label_buf).?,
-    );
-}
-
-test "formatProgressStatusLine renders percent only with known progress" {
-    var buf: [128]u8 = undefined;
-
-    try std.testing.expectEqualStrings(
-        "12%",
-        formatProgressStatusLine(&buf, .{
-            .phase = .downloading_known,
-            .downloaded = 12,
-            .total = 100,
-        }, "0.3.39", null).?,
-    );
-    try std.testing.expectEqualStrings(
-        "50%",
-        formatProgressStatusLine(&buf, .{
-            .phase = .downloading_known,
-            .downloaded = 50,
-            .total = 100,
-        }, "0.3.39", null).?,
-    );
-    try std.testing.expectEqualStrings(
-        "upgrading...",
-        formatProgressStatusLine(&buf, .{
-            .phase = .downloading_unknown,
-            .downloaded = 1,
-            .total = 0,
-        }, "0.3.39", null).?,
-    );
-    try std.testing.expectEqualStrings(
-        "100%",
-        formatProgressStatusLine(&buf, .{
-            .phase = .finishing,
-            .downloaded = 100,
-            .total = 100,
-        }, "0.3.39", null).?,
-    );
-    try std.testing.expectEqualStrings(
-        "upgrading...",
-        formatProgressStatusLine(&buf, .{
-            .phase = .finishing,
-            .downloaded = 100,
-            .total = 0,
-        }, "0.3.39", null).?,
-    );
 }

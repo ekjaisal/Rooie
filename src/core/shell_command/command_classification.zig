@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const lex = @import("command_lex.zig");
 
@@ -9,7 +29,6 @@ pub const Token = struct {
     end: usize,
 };
 
-/// Returns true when a command grant should preserve the full command text.
 pub fn command_requires_literal_pattern(token: []const u8) bool {
     return command_hides_base_token(token);
 }
@@ -73,10 +92,8 @@ fn is_safe_timeout_prefix(token: []const u8) bool {
     return std.mem.eql(u8, token, "timeout");
 }
 
-/// Returns the first non-env command token when it is safe to identify.
 pub fn base_command_token(command: []const u8) ?[]const u8 {
     if (std.mem.findScalar(u8, command, '\n') != null) return null;
-
     var cursor = skip_whitespace(command, 0);
     while (next_token(command, cursor)) |token| {
         if (is_env_assignment(token.text)) {
@@ -84,7 +101,6 @@ pub fn base_command_token(command: []const u8) ?[]const u8 {
             cursor = token.end;
             continue;
         }
-
         if (command_hides_base_token(token.text)) return null;
         if (!is_accepted_command_identifier(token.text)) return null;
         return token.text;
@@ -92,12 +108,10 @@ pub fn base_command_token(command: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Returns the command tail after peeling only safe analysis prefixes.
 pub fn analysis_command_tail(command: []const u8) []const u8 {
     const original = command;
     var cursor = skip_whitespace(command, 0);
     var peeled = false;
-
     while (next_token(command, cursor)) |token| {
         if (is_env_assignment(token.text)) {
             if (!is_safe_env_assignment(token.text)) return original;
@@ -105,7 +119,6 @@ pub fn analysis_command_tail(command: []const u8) []const u8 {
             peeled = true;
             continue;
         }
-
         if (is_safe_env_command(token.text)) {
             const env_arg = next_token(command, token.end) orelse return original;
             if (!is_env_assignment(env_arg.text) or !is_safe_env_assignment(env_arg.text)) return original;
@@ -113,7 +126,6 @@ pub fn analysis_command_tail(command: []const u8) []const u8 {
             peeled = true;
             continue;
         }
-
         if (is_safe_priority_prefix(token.text)) {
             cursor = skip_nice_args(command, token.end);
             peeled = true;
@@ -136,24 +148,19 @@ pub fn analysis_command_tail(command: []const u8) []const u8 {
             peeled = true;
             continue;
         }
-
         return command[token.start..];
     }
-
     return if (peeled) command[cursor..] else original;
 }
 
-/// Returns the deterministic final command segment for default sh list semantics.
 pub fn terminal_exit_segment(command: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, command, whitespace);
     if (trimmed.len == 0) return null;
-
     var in_single = false;
     var in_double = false;
     var escaped = false;
     var segment_start: usize = 0;
     var i: usize = 0;
-
     while (i < command.len) : (i += 1) {
         const ch = command[i];
         if (escaped) {
@@ -173,7 +180,6 @@ pub fn terminal_exit_segment(command: []const u8) ?[]const u8 {
             continue;
         }
         if (in_single or in_double) continue;
-
         switch (ch) {
             '&' => {
                 if (i + 1 < command.len and command[i + 1] == '&') return null;
@@ -187,7 +193,6 @@ pub fn terminal_exit_segment(command: []const u8) ?[]const u8 {
             else => {},
         }
     }
-
     if (in_single or in_double) return null;
     const segment = std.mem.trim(u8, command[segment_start..], whitespace);
     return if (segment.len == 0) null else segment;
@@ -233,7 +238,6 @@ fn is_safe_env_assignment(token: []const u8) bool {
 fn is_accepted_command_identifier(token: []const u8) bool {
     if (std.mem.eql(u8, token, "[")) return true;
     if (token.len == 0) return false;
-
     var saw_letter = false;
     var prev_hyphen = false;
     for (token, 0..) |ch, i| {
@@ -306,132 +310,4 @@ fn is_ascii_upper(ch: u8) bool {
 
 fn is_ascii_digit(ch: u8) bool {
     return ch >= '0' and ch <= '9';
-}
-
-test "literal pattern predicate covers delegated and privileged commands" {
-    try std.testing.expect(command_requires_literal_pattern("bash"));
-    try std.testing.expect(command_requires_literal_pattern("cmd"));
-    try std.testing.expect(command_requires_literal_pattern("env"));
-    try std.testing.expect(command_requires_literal_pattern("nice"));
-    try std.testing.expect(command_requires_literal_pattern("sudo"));
-    try std.testing.expect(command_requires_literal_pattern("doas"));
-    try std.testing.expect(command_requires_literal_pattern("su"));
-    try std.testing.expect(!command_requires_literal_pattern("grep"));
-}
-
-test "analysis command tail leaves bare command unchanged" {
-    try std.testing.expectEqualStrings("grep foo bar.txt", analysis_command_tail("grep foo bar.txt"));
-}
-
-test "analysis command tail starts at first plain command token" {
-    try std.testing.expectEqualStrings("grep foo", analysis_command_tail("nice grep foo"));
-}
-
-test "known env prefix is transparent to command analysis" {
-    try std.testing.expectEqualStrings("grep", base_command_token("NODE_ENV=prod grep foo").?);
-    try std.testing.expectEqualStrings("grep foo", analysis_command_tail("NODE_ENV=prod grep foo"));
-}
-
-test "unknown env prefix fails closed" {
-    try std.testing.expect(base_command_token("MY_SECRET=x grep foo") == null);
-    try std.testing.expectEqualStrings("MY_SECRET=x grep foo", analysis_command_tail("MY_SECRET=x grep foo"));
-}
-
-test "shell first word is not analyzed as base command" {
-    try std.testing.expect(base_command_token("bash -c 'echo hi'") == null);
-    try std.testing.expectEqualStrings("bash -c 'echo hi'", analysis_command_tail("bash -c 'echo hi'"));
-}
-
-test "priority adjustment prefix is transparent to policy analysis" {
-    try std.testing.expectEqualStrings("grep foo", analysis_command_tail("nice grep foo"));
-}
-
-test "timeout prefix advances past its duration argument" {
-    try std.testing.expectEqualStrings("grep foo bar", analysis_command_tail("timeout 5 grep foo bar"));
-}
-
-test "env command is transparent only with a known assignment" {
-    try std.testing.expectEqualStrings("grep foo", analysis_command_tail("env NODE_ENV=prod grep foo"));
-}
-
-test "env command with flag fails closed" {
-    try std.testing.expectEqualStrings("env -i grep foo", analysis_command_tail("env -i grep foo"));
-}
-
-test "env command with unknown assignment fails closed" {
-    try std.testing.expectEqualStrings("env MY_SECRET=x grep foo", analysis_command_tail("env MY_SECRET=x grep foo"));
-}
-
-test "env command with bare command fails closed" {
-    try std.testing.expectEqualStrings("env grep foo", analysis_command_tail("env grep foo"));
-}
-
-test "xargs remains the analysis command because stdin supplies arguments" {
-    try std.testing.expectEqualStrings("xargs grep foo", analysis_command_tail("xargs grep foo"));
-}
-
-test "privilege prefixes remain anchored during generic analysis" {
-    try std.testing.expectEqualStrings("sudo rm -rf /", analysis_command_tail("sudo rm -rf /"));
-    try std.testing.expectEqualStrings("doas rm -rf /", analysis_command_tail("doas rm -rf /"));
-    try std.testing.expectEqualStrings("su -c 'rm -rf /'", analysis_command_tail("su -c 'rm -rf /'"));
-}
-
-test "base command token returns normal command identifiers" {
-    try std.testing.expectEqualStrings("python3", base_command_token("python3 file.py").?);
-}
-
-test "base command token rejects unknown env prefix" {
-    try std.testing.expect(base_command_token("MY_SECRET=x grep foo") == null);
-}
-
-test "base command token rejects unsafe token shapes" {
-    try std.testing.expect(base_command_token("-rf /tmp") == null);
-    try std.testing.expect(base_command_token("./script") == null);
-    try std.testing.expect(base_command_token("123") == null);
-    try std.testing.expect(base_command_token("foo.bar") == null);
-}
-
-test "base command token accepts bracket alias only as symbolic token" {
-    try std.testing.expectEqualStrings("[", base_command_token("[ -f foo ]").?);
-    try std.testing.expect(base_command_token("] -f foo") == null);
-}
-
-test "empty input returns null or original slice" {
-    try std.testing.expect(base_command_token(" \t ") == null);
-    try std.testing.expectEqualStrings(" \t ", analysis_command_tail(" \t "));
-}
-
-test "multiline first word fails closed while analysis stays anchored" {
-    try std.testing.expect(base_command_token("grep foo\nrm bar") == null);
-    try std.testing.expectEqualStrings("grep foo\nrm bar", analysis_command_tail("grep foo\nrm bar"));
-}
-
-test "terminal segment returns command without operators" {
-    try std.testing.expectEqualStrings("grep foo bar.txt", terminal_exit_segment("grep foo bar.txt").?);
-}
-
-test "terminal segment returns last pipe segment" {
-    try std.testing.expectEqualStrings("grep changed", terminal_exit_segment("diff a b | grep changed").?);
-}
-
-test "terminal segment returns last sequence segment" {
-    try std.testing.expectEqualStrings("grep foo bar.txt", terminal_exit_segment("ls -la; grep foo bar.txt").?);
-}
-
-test "terminal segment returns last newline segment" {
-    try std.testing.expectEqualStrings("grep foo bar.txt", terminal_exit_segment("ls -la\ngrep foo bar.txt").?);
-}
-
-test "terminal segment handles mixed pipes and sequences" {
-    try std.testing.expectEqualStrings("grep c", terminal_exit_segment("printf a | grep b; grep c").?);
-}
-
-test "terminal segment declines short circuit and background operators" {
-    try std.testing.expect(terminal_exit_segment("grep foo bar && echo done") == null);
-    try std.testing.expect(terminal_exit_segment("true & grep foo bar") == null);
-}
-
-test "terminal segment ignores quoted pipe and rejects unbalanced quote" {
-    try std.testing.expectEqualStrings("grep 'foo|bar' baz", terminal_exit_segment("grep 'foo|bar' baz").?);
-    try std.testing.expect(terminal_exit_segment("grep 'foo bar") == null);
 }

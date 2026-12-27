@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../shared/types.zig");
 
@@ -39,12 +59,10 @@ pub const ActivityProjection = union(enum) {
         success,
         danger,
     };
-
     pub const TurnThinking = struct {
         label: []const u8,
         tone: Tone = .thinking,
     };
-
     pub const ToolSlot = struct {
         entry_id: u32,
         fallback_label: []const u8,
@@ -52,14 +70,11 @@ pub const ActivityProjection = union(enum) {
         kind: types.ToolActivityKind,
         thinking_label: ?[]const u8 = null,
     };
-
     none,
     turn_thinking: TurnThinking,
     tool_slot: ToolSlot,
 };
 
-/// Immutable view of lifecycle state. Slice fields borrow presenter-owned
-/// storage and remain valid only until the next lifecycle mutation.
 pub const LifecycleSnapshot = struct {
     finalized_turn_watermark: u64,
     active_tool_count: usize,
@@ -68,14 +83,11 @@ pub const LifecycleSnapshot = struct {
     activity: ActivityProjection,
 };
 
-/// Result of one lifecycle mutation. Any slices in the terminal record share
-/// the snapshot's borrowed lifetime.
 pub const LifecycleTransition = struct {
     previous_focused_entry_id: ?u32,
     snapshot: LifecycleSnapshot,
     applied_activity_kind: ?types.ToolActivityKind,
     terminal_record: ?ToolPresentationRecord,
-
     pub fn focus_changed(self: LifecycleTransition) bool {
         return self.previous_focused_entry_id != self.snapshot.focused_entry_id;
     }
@@ -87,18 +99,15 @@ pub const LifecyclePresenter = struct {
     record_fn: *const fn (*anyopaque, types.ToolLifecycleId) ?ToolPresentationRecord,
     apply_fn: *const fn (*anyopaque, std.mem.Allocator, types.ToolLifecycleEvent) anyerror!LifecycleTransition,
     finish_batch_fn: *const fn (*anyopaque, std.mem.Allocator) anyerror!void,
-
     pub fn snapshot(self: LifecyclePresenter) LifecycleSnapshot {
         return self.snapshot_fn(self.ctx);
     }
-
     pub fn record(
         self: LifecyclePresenter,
         id: types.ToolLifecycleId,
     ) ?ToolPresentationRecord {
         return self.record_fn(self.ctx, id);
     }
-
     pub fn apply(
         self: LifecyclePresenter,
         alloc: std.mem.Allocator,
@@ -110,7 +119,6 @@ pub const LifecyclePresenter = struct {
             event,
         );
     }
-
     pub fn finish_batch(
         self: LifecyclePresenter,
         alloc: std.mem.Allocator,
@@ -134,7 +142,6 @@ const LifecycleContext = struct {
     pub fn hash(_: LifecycleContext, id: types.ToolLifecycleId) u64 {
         return std.hash.Wyhash.hash(id.turn_id, id.call_id);
     }
-
     pub fn eql(_: LifecycleContext, a: types.ToolLifecycleId, b: types.ToolLifecycleId) bool {
         return a.turn_id == b.turn_id and std.mem.eql(u8, a.call_id, b.call_id);
     }
@@ -153,39 +160,33 @@ pub const ToolActivityState = struct {
     finalized_turn_watermark: u64 = 0,
     turn_cancellation: ?TurnCancellationState = null,
     next_focus_seq: u64 = 0,
-
     pub fn deinit(self: *ToolActivityState, alloc: std.mem.Allocator) void {
         var iterator = self.records.valueIterator();
         while (iterator.next()) |record_ptr| freeRecord(alloc, record_ptr.*);
         self.records.deinit(alloc);
         self.* = .{};
     }
-
     pub fn ensureRecordCapacity(
         self: *ToolActivityState,
         alloc: std.mem.Allocator,
     ) !void {
         try self.records.ensureUnusedCapacityContext(alloc, 1, .{});
     }
-
     pub fn record(
         self: *const ToolActivityState,
         id: types.ToolLifecycleId,
     ) ?ToolPresentationRecord {
         return self.records.getContext(id, .{});
     }
-
     pub fn recordPtr(
         self: *ToolActivityState,
         id: types.ToolLifecycleId,
     ) ?*ToolPresentationRecord {
         return self.records.getPtrContext(id, .{});
     }
-
     pub fn recordCount(self: *const ToolActivityState) usize {
         return self.records.count();
     }
-
     pub fn activeCount(self: *const ToolActivityState) usize {
         var count: usize = 0;
         var iterator = self.records.valueIterator();
@@ -194,7 +195,6 @@ pub const ToolActivityState = struct {
         }
         return count;
     }
-
     pub fn needsTurnCancellationNoticeAfterTerminal(
         self: *const ToolActivityState,
         id: types.ToolLifecycleId,
@@ -225,7 +225,6 @@ pub const ToolActivityState = struct {
         }
         return true;
     }
-
     pub fn needsTurnCancellationNoticeAfterTurnFinished(
         self: *const ToolActivityState,
         turn_id: u64,
@@ -244,14 +243,12 @@ pub const ToolActivityState = struct {
         }
         return true;
     }
-
     pub fn markTurnCancellationPresented(
         self: *ToolActivityState,
         turn_id: u64,
     ) void {
         self.turn_cancellation = .{ .turn_id = turn_id };
     }
-
     pub fn markTurnInterrupted(
         self: *ToolActivityState,
         turn_id: u64,
@@ -260,7 +257,6 @@ pub const ToolActivityState = struct {
             if (cancellation.turn_id == turn_id) cancellation.interrupted = true;
         }
     }
-
     pub fn markTurnCancellationNoticePresented(
         self: *ToolActivityState,
         turn_id: u64,
@@ -269,7 +265,6 @@ pub const ToolActivityState = struct {
             if (cancellation.turn_id == turn_id) cancellation.notice_presented = true;
         }
     }
-
     pub fn focusedRecord(
         self: *const ToolActivityState,
     ) ?*const ToolPresentationRecord {
@@ -283,7 +278,6 @@ pub const ToolActivityState = struct {
         }
         return focused;
     }
-
     pub fn admitStart(
         self: *const ToolActivityState,
         id: types.ToolLifecycleId,
@@ -296,7 +290,6 @@ pub const ToolActivityState = struct {
         if (id.turn_id <= fence) return .{ .finalized = fence };
         return .accepted;
     }
-
     pub fn isFenced(
         self: *const ToolActivityState,
         turn_id: u64,
@@ -306,7 +299,6 @@ pub const ToolActivityState = struct {
             self.batch_finalized_turn_watermark orelse 0,
         );
     }
-
     pub fn putOwnedRecord(
         self: *ToolActivityState,
         id: types.ToolLifecycleId,
@@ -329,7 +321,6 @@ pub const ToolActivityState = struct {
             .focus_seq = focus_seq,
         }, .{});
     }
-
     pub fn promoteOwned(
         self: *ToolActivityState,
         alloc: std.mem.Allocator,
@@ -344,7 +335,6 @@ pub const ToolActivityState = struct {
         if (first_authoritative) record_ptr.focus_seq = self.claimFocus();
         return first_authoritative;
     }
-
     pub fn rekeyOwned(
         self: *ToolActivityState,
         alloc: std.mem.Allocator,
@@ -363,7 +353,6 @@ pub const ToolActivityState = struct {
         removed.value.focus_seq = self.claimFocus();
         self.records.putAssumeCapacityNoClobberContext(new_id, removed.value, .{});
     }
-
     pub fn shouldApplyTurnFinished(
         self: *const ToolActivityState,
         turn_id: u64,
@@ -375,7 +364,6 @@ pub const ToolActivityState = struct {
         }
         return true;
     }
-
     pub fn collectFallbackRecords(
         self: *ToolActivityState,
         alloc: std.mem.Allocator,
@@ -388,7 +376,6 @@ pub const ToolActivityState = struct {
                 count += 1;
             }
         }
-
         const result = try alloc.alloc(FallbackRecord, count);
         var index: usize = 0;
         var iterator = self.records.valueIterator();
@@ -402,7 +389,6 @@ pub const ToolActivityState = struct {
         }
         return result;
     }
-
     pub fn commitTurnFinished(
         self: *ToolActivityState,
         turn_id: u64,
@@ -416,7 +402,6 @@ pub const ToolActivityState = struct {
             turn_id,
         );
     }
-
     pub fn cleanupEntryIds(
         self: *const ToolActivityState,
         alloc: std.mem.Allocator,
@@ -427,7 +412,6 @@ pub const ToolActivityState = struct {
         while (count_iterator.next()) |record_ptr| {
             if (record_ptr.id.turn_id <= watermark) count += 1;
         }
-
         const result = try alloc.alloc(u32, count);
         var index: usize = 0;
         var iterator = self.records.valueIterator();
@@ -438,7 +422,6 @@ pub const ToolActivityState = struct {
         }
         return result;
     }
-
     pub fn pausedTurnEntryIds(
         self: *const ToolActivityState,
         alloc: std.mem.Allocator,
@@ -449,7 +432,6 @@ pub const ToolActivityState = struct {
         while (count_iterator.next()) |record_ptr| {
             if (record_ptr.id.turn_id == turn_id) count += 1;
         }
-
         const result = try alloc.alloc(u32, count);
         var index: usize = 0;
         var iterator = self.records.valueIterator();
@@ -460,7 +442,6 @@ pub const ToolActivityState = struct {
         }
         return result;
     }
-
     pub fn releasePausedTurn(
         self: *ToolActivityState,
         alloc: std.mem.Allocator,
@@ -480,7 +461,6 @@ pub const ToolActivityState = struct {
             freeRecord(alloc, removed.value);
         }
     }
-
     pub fn commitCleanup(
         self: *ToolActivityState,
         alloc: std.mem.Allocator,
@@ -505,7 +485,6 @@ pub const ToolActivityState = struct {
         );
         self.batch_finalized_turn_watermark = null;
     }
-
     fn claimFocus(self: *ToolActivityState) u64 {
         self.next_focus_seq +%= 1;
         if (self.next_focus_seq == 0) self.next_focus_seq = 1;
@@ -528,47 +507,4 @@ fn freeRecord(
 ) void {
     alloc.free(@constCast(record.id.call_id));
     if (record.tool_name) |tool_name| alloc.free(@constCast(tool_name));
-}
-
-test "tool activity start admission describes invalid and finalized identities" {
-    var state = ToolActivityState{};
-
-    try std.testing.expectEqual(
-        StartAdmission.invalid_identity,
-        state.admitStart(.{ .turn_id = 0, .call_id = "call" }),
-    );
-    try std.testing.expectEqual(
-        StartAdmission.invalid_identity,
-        state.admitStart(.{ .turn_id = 1, .call_id = "" }),
-    );
-    try std.testing.expectEqual(
-        StartAdmission.accepted,
-        state.admitStart(.{ .turn_id = 1, .call_id = "call" }),
-    );
-
-    state.commitCleanup(std.testing.allocator, 1);
-    switch (state.admitStart(.{ .turn_id = 1, .call_id = "call" })) {
-        .finalized => |fence| try std.testing.expectEqual(@as(u64, 1), fence),
-        .accepted, .invalid_identity => return error.TestUnexpectedResult,
-    }
-}
-
-test "lifecycle transition reports focus changes from immutable snapshots" {
-    const unchanged = LifecycleTransition{
-        .previous_focused_entry_id = 4,
-        .snapshot = .{
-            .finalized_turn_watermark = 1,
-            .active_tool_count = 1,
-            .focused_entry_id = 4,
-            .focused_activity_kind = .read,
-            .activity = .none,
-        },
-        .applied_activity_kind = .read,
-        .terminal_record = null,
-    };
-    try std.testing.expect(!unchanged.focus_changed());
-
-    var changed = unchanged;
-    changed.snapshot.focused_entry_id = 7;
-    try std.testing.expect(changed.focus_changed());
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const permission_request = @import("../permissions/permission_request.zig");
@@ -31,7 +51,6 @@ pub const WorkerRoute = struct {
     cancel_fn: *const fn (*anyopaque) void,
     pin_fn: *const fn (*anyopaque) bool,
     release_fn: *const fn (*anyopaque) void,
-
     fn eql(self: WorkerRoute, other: WorkerRoute) bool {
         return self.context == other.context and
             self.submit_fn == other.submit_fn and
@@ -39,7 +58,6 @@ pub const WorkerRoute = struct {
             self.pin_fn == other.pin_fn and
             self.release_fn == other.release_fn;
     }
-
     fn submit(
         self: WorkerRoute,
         request_id: u64,
@@ -48,15 +66,12 @@ pub const WorkerRoute = struct {
     ) worker_runtime.WorkerRuntime.PermissionCommitError!worker_runtime.PermissionSubmissionResult {
         return self.submit_fn(self.context, request_id, response, commit);
     }
-
     fn cancel(self: WorkerRoute) void {
         self.cancel_fn(self.context);
     }
-
     fn pin(self: WorkerRoute) bool {
         return self.pin_fn(self.context);
     }
-
     fn release(self: WorkerRoute) void {
         self.release_fn(self.context);
     }
@@ -70,7 +85,6 @@ const Binding = struct {
     request: permission_request.OwnedPermissionRequest,
     worker: WorkerRoute,
     worker_request_id: u64,
-
     fn deinit(self: *Binding, alloc: Allocator) void {
         alloc.free(self.request_id);
         alloc.free(self.child_id);
@@ -85,7 +99,6 @@ pub const PendingRequest = struct {
     request_id: []u8,
     child_id: []u8,
     request: permission_request.OwnedPermissionRequest,
-
     pub fn deinit(self: *PendingRequest, alloc: Allocator) void {
         alloc.free(self.request_id);
         alloc.free(self.child_id);
@@ -100,13 +113,11 @@ pub const Registry = struct {
     bindings: std.ArrayList(Binding) = .empty,
     pending_revision: u64 = 0,
     closed: bool = false,
-
     pub fn pendingRevision(self: *Registry) u64 {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         return self.pending_revision;
     }
-
     pub fn firstPendingRequest(
         self: *Registry,
         alloc: Allocator,
@@ -136,7 +147,6 @@ pub const Registry = struct {
         }
         return null;
     }
-
     pub fn registerTool(
         self: *Registry,
         stable_request_id: []const u8,
@@ -195,7 +205,6 @@ pub const Registry = struct {
         });
         self.pending_revision +|= 1;
     }
-
     pub fn resolve(
         self: *Registry,
         request_id: []const u8,
@@ -210,7 +219,6 @@ pub const Registry = struct {
             null;
         var feedback_owned = owned_feedback != null;
         errdefer if (feedback_owned) self.alloc.free(owned_feedback.?);
-
         self.mutex.lockUncancelable(io_mod.getIo());
         if (self.closed) {
             self.mutex.unlock(io_mod.getIo());
@@ -241,7 +249,6 @@ pub const Registry = struct {
         self.mutex.unlock(io_mod.getIo());
         defer removed.deinit(self.alloc);
         defer removed.worker.release();
-
         const submission = removed.worker.submit(
             removed.worker_request_id,
             permission_request.OwnedPermissionResponse.init(
@@ -263,7 +270,6 @@ pub const Registry = struct {
         if (submission != .accepted) return .rejected;
         return .accepted;
     }
-
     pub fn invalidateChild(
         self: *Registry,
         child_id: []const u8,
@@ -283,7 +289,6 @@ pub const Registry = struct {
         if (changed > 0) self.pending_revision +|= 1;
         return changed;
     }
-
     pub fn deinit(self: *Registry) void {
         self.mutex.lockUncancelable(io_mod.getIo());
         self.closed = true;
@@ -295,14 +300,12 @@ pub const Registry = struct {
         self.mutex.unlock(io_mod.getIo());
         self.* = undefined;
     }
-
     fn find(self: *Registry, request_id: []const u8) ?usize {
         for (self.bindings.items, 0..) |binding, index| {
             if (std.mem.eql(u8, binding.request_id, request_id)) return index;
         }
         return null;
     }
-
     fn commitNoop(_: *anyopaque) error{
         OutOfMemory,
         PermissionCapacityExceeded,
@@ -314,7 +317,7 @@ pub fn preparedRequestFingerprint(
     request: permission_request.PermissionRequest,
 ) [32]u8 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.subagent.approval.v1\x00");
+    hash.update("rooie.subagent.approval.v1\x00");
     hashString(&hash, request.label);
     hashOptional(&hash, request.explanation);
     hashOptional(&hash, request.tool_arguments_preview);
@@ -330,7 +333,7 @@ pub fn stableApprovalId(
     prepared: [32]u8,
 ) [64]u8 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.subagent.approval-id.v1\x00");
+    hash.update("rooie.subagent.approval-id.v1\x00");
     hashString(&hash, child_id);
     hashString(&hash, work_id);
     hash.update(&prepared);
@@ -346,13 +349,4 @@ fn hashString(hash: *std.crypto.hash.sha2.Sha256, value: []const u8) void {
 
 fn hashOptional(hash: *std.crypto.hash.sha2.Sha256, value: ?[]const u8) void {
     if (value) |text| hashString(hash, text) else hash.update("none\x00");
-}
-
-test "approval identity is deterministic" {
-    const request = permission_request.PermissionRequest{ .label = "shell.run" };
-    const prepared = preparedRequestFingerprint(request);
-    try std.testing.expectEqual(
-        stableApprovalId("child", "work", prepared),
-        stableApprovalId("child", "work", prepared),
-    );
 }

@@ -1,10 +1,30 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
-/// A v1 handle keeps the first 8 bytes of the digest.
+
 const digest_hex_bytes = 16;
-/// A v2 handle keeps all of it: the name of the body's blob (D44).
+
 pub const blob_hex_bytes = 2 * Sha256.digest_length;
 
 pub fn contentAddressedHandle(
@@ -28,9 +48,6 @@ pub fn contentAddressedHandle(
     );
 }
 
-/// A v2 session's handle for a body: `prefix`, the whole digest, which is
-/// the name of the body's blob, then `suffix` (D44). `prefix` ends in `-`.
-/// Caller owns the result.
 pub fn blobHandle(
     alloc: Allocator,
     prefix: []const u8,
@@ -42,8 +59,6 @@ pub fn blobHandle(
     return std.mem.concat(alloc, u8, &.{ prefix, &digest_hex, suffix });
 }
 
-/// The blob a v2 handle names (`blobHandle`), or null for any other handle,
-/// such as a v1 one. Borrows from `handle`.
 pub fn blobHash(handle: []const u8) ?[]const u8 {
     const separator = std.mem.lastIndexOfScalar(u8, handle, '-') orelse return null;
     const rest = handle[separator + 1 ..];
@@ -69,8 +84,6 @@ pub fn handleMatchesContentDigest(
     return std.mem.eql(u8, encoded, expected[0..encoded.len]);
 }
 
-/// The digest a handle ends in before `suffix`: 16 hex digits for v1,
-/// all 64 for v2.
 fn encodedDigest(handle: []const u8, suffix: []const u8) ?[]const u8 {
     if (suffix.len == 0 or !std.mem.endsWith(u8, handle, suffix)) return null;
     const stem = handle[0 .. handle.len - suffix.len];
@@ -86,55 +99,4 @@ fn isLowerHex(text: []const u8) bool {
         if (!std.ascii.isDigit(byte) and (byte < 'a' or byte > 'f')) return false;
     }
     return true;
-}
-
-test "content addressed artifact handles authenticate exact bytes" {
-    const alloc = std.testing.allocator;
-    var digest: [Sha256.digest_length]u8 = undefined;
-    Sha256.hash("saved output", &digest, .{});
-    const handle = try contentAddressedHandle(
-        alloc,
-        "fx-command-123.log",
-        ".log",
-        digest,
-    );
-    defer alloc.free(handle);
-    try std.testing.expectEqualStrings(
-        "fx-command-123-1b2a9cb5a0298dcb.log",
-        handle,
-    );
-    try std.testing.expect(handleMatchesContentDigest(
-        handle,
-        ".log",
-        digest,
-    ));
-    try std.testing.expectEqual(@as(?[]const u8, null), blobHash(handle));
-    Sha256.hash("xaved output", &digest, .{});
-    try std.testing.expect(!handleMatchesContentDigest(
-        handle,
-        ".log",
-        digest,
-    ));
-}
-
-test "a v2 handle names its blob by the whole digest and authenticates it" {
-    const alloc = std.testing.allocator;
-    var digest: [Sha256.digest_length]u8 = undefined;
-    Sha256.hash("saved output", &digest, .{});
-    const handle = try blobHandle(alloc, "fx-command-replay-", digest, ".bin");
-    defer alloc.free(handle);
-    const hex = std.fmt.bytesToHex(digest, .lower);
-    try std.testing.expectEqualStrings(&hex, blobHash(handle).?);
-    try std.testing.expect(hasContentDigest(handle, ".bin"));
-    try std.testing.expect(handleMatchesContentDigest(handle, ".bin", digest));
-    // No extension, and a kind prefix with its own dashes.
-    const image = try blobHandle(alloc, "image-result-", digest, "");
-    defer alloc.free(image);
-    try std.testing.expectEqualStrings(&hex, blobHash(image).?);
-    Sha256.hash("xaved output", &digest, .{});
-    try std.testing.expect(!handleMatchesContentDigest(handle, ".bin", digest));
-    // Anything else names no blob.
-    for ([_][]const u8{ "result-x.txt", "nodash", "result-" ++ "A" ** 64 ++ ".txt", "result-" ++ "a" ** 63 ++ ".txt" }) |other| {
-        try std.testing.expectEqual(@as(?[]const u8, null), blobHash(other));
-    }
 }

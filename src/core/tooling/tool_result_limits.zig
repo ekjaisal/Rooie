@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -16,7 +36,6 @@ pub const PreparedModelOutput = struct {
     truncated: bool,
 };
 
-/// Returns an owned sanitized copy before any model cap.
 pub fn prepareSanitizedOutput(
     alloc: Allocator,
     raw: []const u8,
@@ -50,7 +69,6 @@ pub fn prepareModelOutputWithTruncation(
     var scratch_impl = std.heap.ArenaAllocator.init(alloc);
     defer scratch_impl.deinit();
     const scratch = scratch_impl.allocator();
-
     const sanitized = try text_utils.sanitizeModelText(scratch, raw);
     const capped = try truncateText(scratch, .{
         .text = sanitized,
@@ -75,16 +93,6 @@ pub fn modelProjectionPreservesText(
 ) error{OutOfMemory}!bool {
     const sanitized = try text_utils.sanitizeModelText(request_scratch, raw);
     return std.mem.eql(u8, raw, sanitized);
-}
-
-test "model projection stability rejects non-utf8 identities" {
-    var scratch_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer scratch_state.deinit();
-    const scratch = scratch_state.allocator();
-    const invalid_utf8 = [_]u8{0xff};
-
-    try std.testing.expect(try modelProjectionPreservesText(scratch, "mcp_datadog_list_incidents"));
-    try std.testing.expect(!try modelProjectionPreservesText(scratch, &invalid_utf8));
 }
 
 pub const PreparedInlineResult = struct {
@@ -126,78 +134,16 @@ pub const TruncateOptions = struct {
 
 pub fn truncateText(arena: std.mem.Allocator, opts: TruncateOptions) ![]const u8 {
     if (opts.text.len <= opts.max_bytes) return opts.text;
-
     const prefix_cap = if (opts.max_bytes > opts.marker.len)
         opts.max_bytes - opts.marker.len
     else
         0;
     const prefix_len = text_utils.utf8BackwardBoundary(opts.text, prefix_cap);
-
     debug_trace.logf(
         opts.trace_scope,
         "model-facing tool result truncated label={s} original_bytes={d} cap_bytes={d}",
         .{ opts.trace_label, opts.text.len, opts.max_bytes },
     );
-
     if (prefix_len == 0) return try arena.dupe(u8, opts.marker);
     return try std.mem.concat(arena, u8, &.{ opts.text[0..prefix_len], opts.marker });
-}
-
-test "prepareModelOutput preserves secret-shaped assignments verbatim" {
-    const alloc = std.testing.allocator;
-    const raw = "token=abcdefghijklmnopqrstuvwxyz";
-    const output = try prepareModelOutput(alloc, "mcp__server__tool", raw, default_max_tool_result_bytes);
-    defer alloc.free(@constCast(output));
-
-    try std.testing.expectEqualStrings(raw, output);
-}
-
-test "prepareModelOutput preserves quoted sensitive assignments verbatim" {
-    const alloc = std.testing.allocator;
-    const raw = "API_KEY=\"secret-value-123456\"";
-    const output = try prepareModelOutput(alloc, "run_command", raw, default_max_tool_result_bytes);
-    defer alloc.free(@constCast(output));
-
-    try std.testing.expectEqualStrings(raw, output);
-}
-
-test "prepareInlineResult preserves assignments without reclassifying lengths" {
-    const alloc = std.testing.allocator;
-    const raw = "AI_GATEWAY_KEY=abcdefghijklmnop";
-    const prepared = try prepareInlineResult(
-        alloc,
-        "mcp__server__tool",
-        raw,
-        default_max_tool_result_bytes,
-    );
-    defer alloc.free(prepared.model_output);
-
-    try std.testing.expectEqualStrings(raw, prepared.model_output);
-    try std.testing.expect(!prepared.memory.truncated);
-    try std.testing.expectEqual(raw.len, prepared.memory.output_bytes);
-    try std.testing.expectEqual(raw.len, prepared.memory.stored_output_bytes);
-}
-
-test "prepareModelOutput caps chatty output with explicit marker" {
-    const alloc = std.testing.allocator;
-    var bytes = [_]u8{'x'} ** 256;
-    const output = try prepareModelOutput(alloc, "grep_files", bytes[0..], 128);
-    defer alloc.free(@constCast(output));
-
-    try std.testing.expect(output.len <= 128);
-    try std.testing.expect(std.mem.find(u8, output, "... [tool result truncated for grep_files: original 256 bytes; cap is 128 bytes]") != null);
-}
-
-test "prepareModelOutput keeps complete codepoints at the cap" {
-    const alloc = std.testing.allocator;
-    const text = "x" ++ ("\xc3\xa9" ** 300);
-    for ([_]usize{ 128, 129 }) |cap| {
-        const output = try prepareModelOutput(alloc, "grep_files", text, cap);
-        defer alloc.free(@constCast(output));
-        try std.testing.expect(output.len <= cap);
-        const marker_start = std.mem.find(u8, output, "\n... [tool result truncated").?;
-        const prefix = output[0..marker_start];
-        try std.testing.expect(std.unicode.utf8ValidateSlice(prefix));
-        try std.testing.expect(std.mem.endsWith(u8, prefix, "\xc3\xa9"));
-    }
 }

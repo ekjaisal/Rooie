@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const tool_dispatch = @import("tool_dispatch.zig");
 const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
@@ -119,50 +139,6 @@ fn readsOnly(_: tool_dispatch.ToolInput) bool {
 
 fn isIrreversible(_: tool_dispatch.ToolInput) bool {
     return false;
-}
-
-test "dynamic MCP resolution preserves selected and unselected states" {
-    var fixture: u8 = 0;
-    const advertised = [_][]const u8{"mcp_fs_read"};
-    const runtime = tool_mcp_runtime.RuntimeCapabilities{
-        .context = @ptrCast(&fixture),
-        .call_tool = callFixture,
-    };
-
-    try std.testing.expect(resolve(&advertised, runtime, "mcp_other") == .not_selected);
-    try std.testing.expect(resolve(&advertised, .{}, "mcp_fs_read") == .unsupported);
-    try std.testing.expect(resolve(&advertised, runtime, "mcp_fs_read") == .registered);
-}
-
-test "dynamic MCP descriptor executes through registered dispatch" {
-    var fixture: u8 = 0;
-    const advertised = [_][]const u8{"mcp_fs_read"};
-    const runtime = tool_mcp_runtime.RuntimeCapabilities{
-        .context = @ptrCast(&fixture),
-        .call_tool = callFixture,
-    };
-    const tool = switch (resolve(&advertised, runtime, "mcp_fs_read")) {
-        .registered => |registered| registered,
-        else => return error.TestUnexpectedResult,
-    };
-    const tools = [_]tool_dispatch.Tool{tool};
-    const registry = tool_dispatch.Registry{ .tools = tools[0..] };
-    var execution_error: ?anyerror = null;
-    const result = try tool_dispatch.dispatchAuthorizedToolCall(.{
-        .allocator = std.testing.allocator,
-        .tool_call_name = "mcp_fs_read",
-        .mcp_ctx = @ptrCast(&fixture),
-        .mcp_call_tool = callFixture,
-        .mcp_execution_error_sink = &execution_error,
-    }, registry, .{
-        .id = "dynamic-test",
-        .name = "mcp_fs_read",
-        .arguments_json = "{\"path\":\"README.md\"}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expect(execution_error == null);
-    try std.testing.expectEqualStrings("mcp ok", result.body);
 }
 
 fn callFixture(

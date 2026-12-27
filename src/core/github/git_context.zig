@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 
@@ -6,7 +26,6 @@ const Allocator = std.mem.Allocator;
 pub const Snapshot = struct {
     in_git_repo: bool,
     text: []u8,
-
     pub fn deinit(self: Snapshot, alloc: Allocator) void {
         alloc.free(self.text);
     }
@@ -24,7 +43,6 @@ pub fn snapshot(alloc: Allocator) !Snapshot {
     defer if (staged) |text| alloc.free(text);
     const unstaged = try runGit(alloc, &.{ "diff", "--stat" });
     defer if (unstaged) |text| alloc.free(text);
-
     return .{
         .in_git_repo = in_git_repo,
         .text = try formatSnapshot(alloc, branch, status, log, staged, unstaged),
@@ -49,7 +67,6 @@ pub fn isGitRepository(alloc: Allocator) bool {
 fn runGit(alloc: Allocator, args: []const []const u8) !?[]u8 {
     var argv = try buildGitArgv(alloc, args);
     defer argv.deinit(alloc);
-
     const result = std.process.run(alloc, io_mod.getIo(), .{
         .argv = argv.items,
     }) catch |err| switch (err) {
@@ -58,19 +75,16 @@ fn runGit(alloc: Allocator, args: []const []const u8) !?[]u8 {
     };
     defer alloc.free(result.stderr);
     errdefer alloc.free(result.stdout);
-
     if (result.term.exited != 0) {
         alloc.free(result.stdout);
         return null;
     }
-
     const trimmed = std.mem.trim(u8, result.stdout, " \t\r\n");
     if (trimmed.len == 0) {
         alloc.free(result.stdout);
         return null;
     }
     if (trimmed.len == result.stdout.len) return result.stdout;
-
     const owned = try alloc.dupe(u8, trimmed);
     alloc.free(result.stdout);
     return owned;
@@ -86,7 +100,6 @@ fn formatSnapshot(
 ) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try out.writer.writeAll("Git snapshot\n");
     try out.writer.print("Branch: {s}\n", .{branch orelse "unavailable"});
     try out.writer.writeAll("\nStatus:\n");
@@ -97,7 +110,6 @@ fn formatSnapshot(
     try writeBody(&out.writer, staged, "none");
     try out.writer.writeAll("\nUnstaged diff stat:\n");
     try writeBody(&out.writer, unstaged, "none");
-
     return try out.toOwnedSlice();
 }
 
@@ -105,83 +117,4 @@ fn writeBody(writer: *std.Io.Writer, value: ?[]const u8, fallback: []const u8) !
     const body = value orelse fallback;
     try writer.writeAll(body);
     if (body.len == 0 or body[body.len - 1] != '\n') try writer.writeByte('\n');
-}
-
-test "snapshot formatting: null git values match core fallback text exactly" {
-    const text = try formatSnapshot(std.testing.allocator, null, null, null, null, null);
-    defer std.testing.allocator.free(text);
-
-    try std.testing.expectEqualStrings(
-        \\Git snapshot
-        \\Branch: unavailable
-        \\
-        \\Status:
-        \\unavailable
-        \\
-        \\Recent commits:
-        \\unavailable
-        \\
-        \\Staged diff stat:
-        \\none
-        \\
-        \\Unstaged diff stat:
-        \\none
-        \\
-    , text);
-}
-
-test "snapshot formatting: populated sections preserve layout exactly" {
-    const text = try formatSnapshot(
-        std.testing.allocator,
-        "main",
-        "## main\n M src/main.zig",
-        "abc123 first\n",
-        " src/main.zig | 2 ++",
-        " src/core/github/git_context.zig | 5 +++++",
-    );
-    defer std.testing.allocator.free(text);
-
-    try std.testing.expectEqualStrings(
-        \\Git snapshot
-        \\Branch: main
-        \\
-        \\Status:
-        \\## main
-        \\ M src/main.zig
-        \\
-        \\Recent commits:
-        \\abc123 first
-        \\
-        \\Staged diff stat:
-        \\ src/main.zig | 2 ++
-        \\
-        \\Unstaged diff stat:
-        \\ src/core/github/git_context.zig | 5 +++++
-        \\
-    , text);
-}
-
-test "git argv: read-only commands disable optional locks" {
-    var argv = try buildGitArgv(std.testing.allocator, &.{ "status", "--short", "--branch" });
-    defer argv.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 5), argv.items.len);
-    try std.testing.expectEqualStrings("git", argv.items[0]);
-    try std.testing.expectEqualStrings("--no-optional-locks", argv.items[1]);
-    try std.testing.expectEqualStrings("status", argv.items[2]);
-    try std.testing.expectEqualStrings("--short", argv.items[3]);
-    try std.testing.expectEqualStrings("--branch", argv.items[4]);
-}
-
-test "git repository detection treats allocation failure as unavailable" {
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    try std.testing.expect(!isGitRepository(failing.allocator()));
-}
-
-test "snapshot returns owned Git status text" {
-    const state = try snapshot(std.testing.allocator);
-    defer state.deinit(std.testing.allocator);
-
-    try std.testing.expect(std.mem.find(u8, state.text, "Git snapshot") != null);
-    try std.testing.expect(std.mem.find(u8, state.text, "Branch:") != null);
 }

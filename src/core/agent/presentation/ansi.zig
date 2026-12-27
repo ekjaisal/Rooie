@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const shared_theme = @import("../../shared/theme.zig");
 const Allocator = std.mem.Allocator;
@@ -10,11 +30,11 @@ pub const dim_open = "\x1b[2m";
 pub const dim_close = "\x1b[22m";
 pub const underline_open = "\x1b[4m";
 pub const underline_close = "\x1b[24m";
-pub var task_completed_open: []const u8 = shared_theme.fx_dark.task_completed_open;
+pub var task_completed_open: []const u8 = shared_theme.rooie_dark.task_completed_open;
 pub var task_completed_close: []const u8 = "\x1b[39m";
 pub const strike_open = "\x1b[9m";
 pub const strike_close = "\x1b[29m";
-pub var inline_code_open: []const u8 = shared_theme.fx_dark.inline_code_open;
+pub var inline_code_open: []const u8 = shared_theme.rooie_dark.inline_code_open;
 pub var inline_code_close: []const u8 = "\x1b[39m";
 
 pub fn setInlineCodeTheme(light: bool) void {
@@ -24,13 +44,10 @@ pub fn setInlineCodeTheme(light: bool) void {
 pub fn applyTheme(theme: shared_theme.Theme) void {
     inline_code_open = theme.inline_code_open;
     task_completed_open = theme.task_completed_open;
-    // Themed slots may carry bold/italic/background; the close must reset
-    // everything the open sets or attributes bleed into following text.
     inline_code_close = shared_theme.closingFor(theme.inline_code_open);
     task_completed_close = shared_theme.closingFor(theme.task_completed_open);
 }
 
-// Keeps table intersections aligned with row separators.
 pub const table_column_sep = " \xe2\x94\x82 ";
 pub const table_horiz = "\xe2\x94\x80";
 pub const table_junction = "\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80";
@@ -41,7 +58,7 @@ pub const task_completed_marker = "\xe2\x9c\x93";
 
 pub const max_pipe_buffer_bytes: usize = 32 * 1024;
 pub const horizontal_rule_width: usize = 60;
-/// OSC 8 links longer than this fall back to literal rendering.
+
 pub const max_link_url_bytes: usize = 2083;
 
 pub fn writeDim(alloc: Allocator, out: *std.ArrayList(u8), bytes: []const u8) !void {

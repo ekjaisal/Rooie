@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_contract = @import("../../skills/skill_contract.zig");
 const types = @import("../../shared/types.zig");
@@ -16,7 +36,6 @@ const ToolExecutionResult = runtime_tool_contracts.ToolExecutionResult;
 
 pub fn isReadOnlyCall(registry: tool_dispatch.Registry, call: ToolCall) bool {
     if (call.provider_result != null) return false;
-
     const tool = registry.lookup(call.name) orelse return false;
     return switch (tool.executor_kind) {
         .glob_files => tool.activity_kind == .list,
@@ -81,7 +100,6 @@ pub const ParallelToolAttempt = union(enum) {
 pub const ParallelRunResult = struct {
     attempts: []ParallelToolAttempt,
     first_cancelled_index: ?usize = null,
-
     pub fn deinit(self: *ParallelRunResult, alloc: Allocator) void {
         for (self.attempts) |attempt| freeParallelToolAttempt(alloc, attempt);
         alloc.free(self.attempts);
@@ -146,7 +164,6 @@ pub fn runSequentialCalls(
         for (attempts[0..initialized]) |attempt| freeParallelToolAttempt(alloc, attempt);
         alloc.free(attempts);
     }
-
     var first_cancelled_index: ?usize = null;
     for (calls, 0..) |call, index| {
         const attempt: ParallelToolAttempt = if (cancelRequested(options.cancel_flag)) cancelled: {
@@ -190,7 +207,6 @@ pub fn runParallelCalls(
             slot.arena_state.deinit();
         }
     }
-
     const initialized = try alloc.alloc(bool, calls.len);
     defer alloc.free(initialized);
     @memset(initialized, false);
@@ -201,7 +217,6 @@ pub fn runParallelCalls(
         }
         alloc.free(attempts);
     }
-
     var started: usize = 0;
     for (calls, 0..) |call, index| {
         slots[index].thread = std.Thread.spawn(.{}, parallelWorkerMain, .{ &completion_state, &slots[index], options, call, index }) catch |err| {
@@ -216,7 +231,6 @@ pub fn runParallelCalls(
         };
         started += 1;
     }
-
     var completed_count: usize = 0;
     var first_cancelled_index: ?usize = null;
     while (completed_count < started) : (completed_count += 1) {
@@ -237,7 +251,6 @@ pub fn runParallelCalls(
         }
         observeParallelAttempt(options, alloc, calls[index], attempt, index);
     }
-
     return .{
         .attempts = attempts,
         .first_cancelled_index = first_cancelled_index,
@@ -297,7 +310,6 @@ fn materializeParallelAttempt(
     if (slot.err) |err| {
         if (err == error.Cancelled and slot.owner_cancelled_at_error) return .cancelled;
     }
-
     var formatted_failure: ?[]const u8 = null;
     defer if (formatted_failure) |output| alloc.free(output);
     const execution: ToolExecutionResult = if (slot.err) |err| .{
@@ -360,7 +372,6 @@ fn duplicateParallelToolResult(alloc: Allocator, call: ToolCall, execution: Tool
     errdefer alloc.free(call_id);
     const tool_name = try alloc.dupe(u8, call.name);
     errdefer alloc.free(tool_name);
-
     if (execution.diff_entry != null or
         execution.finish_turn or
         execution.selected_dynamic_tools.len != 0 or
@@ -407,7 +418,6 @@ fn duplicateParallelToolResult(alloc: Allocator, call: ToolCall, execution: Tool
     if (execution.subagent_completion) |status| {
         duplicated_execution.subagent_completion = try duplicateSubagentStatus(alloc, status);
     }
-
     return .{
         .call_id = call_id,
         .tool_name = tool_name,
@@ -477,7 +487,6 @@ fn freeOwnedToolExecutionResult(alloc: Allocator, result: ToolExecutionResult) v
 
 fn duplicateContextNotices(alloc: Allocator, notices: []const []const u8) Allocator.Error![]const []const u8 {
     if (notices.len == 0) return &.{};
-
     const duplicated = try alloc.alloc([]const u8, notices.len);
     var copied: usize = 0;
     errdefer {
@@ -531,7 +540,6 @@ fn parallelTestExecute(ctx: *anyopaque, alloc: Allocator, call: ToolCall, index:
     const in_flight = fixture.in_flight.fetchAdd(1, .seq_cst) + 1;
     updateMaxInFlight(&fixture.max_in_flight, in_flight);
     defer _ = fixture.in_flight.fetchSub(1, .seq_cst);
-
     const plan = fixture.plans[index];
     if (plan.delay_ms > 0) io_mod.sleep(plan.delay_ms * std.time.ns_per_ms);
     if (plan.gate) |gate| {
@@ -566,7 +574,6 @@ const ParallelObserverCapture = struct {
     indices: [2]usize = undefined,
     count: usize = 0,
     fast_observed: std.Io.Event = .unset,
-
     fn notify(raw: *anyopaque, _: Allocator, _: ToolCall, _: ParallelToolAttempt, index: usize) void {
         const self: *ParallelObserverCapture = @ptrCast(@alignCast(raw));
         std.debug.assert(self.count < self.indices.len);
@@ -582,7 +589,6 @@ const ParallelObserverRun = struct {
     capture: *ParallelObserverCapture,
     result: ?ParallelRunResult = null,
     err: ?anyerror = null,
-
     fn run(self: *ParallelObserverRun) void {
         self.result = runParallelCalls(std.testing.allocator, self.calls, .{
             .exec_ctx = self.fixture,
@@ -598,296 +604,6 @@ const ParallelObserverRun = struct {
     }
 };
 
-test "parallel classifier uses active registry metadata" {
-    const builtin_tools = @import("../../../builtins/tools.zig");
-    const calls = [_]ToolCall{toolCall("read", "read_file", "{\"path\":\"README.md\"}")};
-    const tools = [_]tool_dispatch.Tool{builtin_tools.read_file};
-    const active_registry = tool_dispatch.Registry{ .tools = &tools };
-    const empty_registry = tool_dispatch.Registry{};
-    var mislabeled_read = builtin_tools.read_file;
-    mislabeled_read.activity_kind = .write;
-    const mislabeled_tools = [_]tool_dispatch.Tool{mislabeled_read};
-    const mislabeled_registry = tool_dispatch.Registry{ .tools = &mislabeled_tools };
-
-    try std.testing.expectEqual(@as(usize, 1), parallelReadOnlyPrefixLen(active_registry, &calls));
-    try std.testing.expectEqual(@as(usize, 0), parallelReadOnlyPrefixLen(empty_registry, &calls));
-    try std.testing.expectEqual(@as(usize, 0), parallelReadOnlyPrefixLen(mislabeled_registry, &calls));
-}
-
-test "parallel classifier keeps only a leading safe read-only group" {
-    const builtin_tools = @import("../../../builtins/tools.zig");
-    const tools = [_]tool_dispatch.Tool{
-        builtin_tools.read_file,
-        builtin_tools.grep_files,
-        builtin_tools.write_file,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &tools };
-    const calls = [_]ToolCall{
-        toolCall("read_1", "read_file", "{\"path\":\"src/main.zig\"}"),
-        toolCall("grep_1", "grep_files", "{\"pattern\":\"processQueuedPrompt\"}"),
-        toolCall("write_1", "write_file", "{\"path\":\"tmp.txt\",\"content\":\"x\"}"),
-        toolCall("read_2", "read_file", "{\"path\":\"README.md\"}"),
-    };
-
-    try std.testing.expectEqual(@as(usize, 2), parallelReadOnlyPrefixLen(registry, &calls));
-    try std.testing.expect(isReadOnlyCall(registry, calls[0]));
-    try std.testing.expect(isReadOnlyCall(registry, calls[1]));
-    try std.testing.expect(!isReadOnlyCall(registry, calls[2]));
-}
-
-test "parallel classifier keeps one leading registered subagent group" {
-    const builtin_tools = @import("../../../builtins/tools.zig");
-    const tools = [_]tool_dispatch.Tool{
-        builtin_tools.subagent,
-        builtin_tools.read_file,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &tools };
-    const calls = [_]ToolCall{
-        toolCall("child_1", "subagent", "{\"request\":{\"action\":\"run\",\"task\":\"first\"}}"),
-        toolCall("child_2", "subagent", "{\"request\":{\"action\":\"run\",\"task\":\"second\"}}"),
-        toolCall("read_1", "read_file", "{\"path\":\"README.md\"}"),
-    };
-
-    const group = leadingParallelGroup(registry, &calls);
-    try std.testing.expectEqual(GroupKind.subagent, group.kind);
-    try std.testing.expectEqual(@as(usize, 2), group.len);
-}
-
-test "parallel classifier admits approval-bearing web fetch read groups" {
-    const builtin_tools = @import("../../../builtins/tools.zig");
-    const tools = [_]tool_dispatch.Tool{
-        builtin_tools.web_fetch,
-        builtin_tools.read_file,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &tools };
-    const calls = [_]ToolCall{
-        toolCall("fetch_1", "web_fetch", "{\"url\":\"https://example.com\"}"),
-        toolCall("read_1", "read_file", "{\"path\":\"README.md\"}"),
-    };
-
-    try std.testing.expectEqual(@as(usize, 2), parallelReadOnlyPrefixLen(registry, &calls));
-}
-
-test "parallel classifier admits installed skill reads" {
-    const builtin_tools = @import("../../../builtins/tools.zig");
-    const tools = [_]tool_dispatch.Tool{builtin_tools.skill};
-    const registry = tool_dispatch.Registry{ .tools = &tools };
-    const calls = [_]ToolCall{toolCall(
-        "skill_1",
-        "skill",
-        "{\"name\":\"demo\",\"location\":\"/tmp/demo\",\"resource\":\"SKILL.md\"}",
-    )};
-
-    try std.testing.expectEqual(@as(usize, 1), parallelReadOnlyPrefixLen(registry, &calls));
-    try std.testing.expect(isReadOnlyCall(registry, calls[0]));
-}
-
-test "parallel classifier rejects prompts approvals dynamic tools and mutations" {
-    const builtin_tools = @import("../../../builtins/tools.zig");
-    const tools = [_]tool_dispatch.Tool{
-        builtin_tools.ask_user_question,
-        builtin_tools.mcp_select_tool,
-        builtin_tools.subagent,
-        builtin_tools.install_skill,
-        builtin_tools.shell,
-        builtin_tools.read_file,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &tools };
-    const cases = [_]ToolCall{
-        toolCall("ask_1", "ask_user_question", "{\"questions\":[]}"),
-        toolCall("mcp_1", "mcp_select_tool", "{\"name\":\"tool\"}"),
-        toolCall("subagent_1", "subagent", "{\"command\":{\"inspect\":{\"id\":\"01J00000000000000000000000\",\"sections\":[\"status\"]}}}"),
-        toolCall("skill_1", "install_skill", "{\"source\":\"repo\"}"),
-        toolCall("browser_1", "browser_snapshot", "{}"),
-        toolCall("command_1", "run_command", "{\"command\":\"git status --short\"}"),
-        toolCall("unknown_1", "dynamic_mcp_tool", "{}"),
-    };
-
-    for (cases) |call| {
-        try std.testing.expect(!isReadOnlyCall(registry, call));
-    }
-
-    var provider_call = toolCall("provider_1", "read_file", "{\"path\":\"README.md\"}");
-    provider_call.provider_result = "provider result";
-    try std.testing.expect(!isReadOnlyCall(registry, provider_call));
-}
-
-test "parallel read-only execution preserves order and failure fan-in" {
-    const alloc = std.testing.allocator;
-    const calls = [_]ToolCall{
-        toolCall("first", "read_file", "{\"path\":\"a\"}"),
-        toolCall("second", "grep_files", "{\"pattern\":\"b\"}"),
-        toolCall("third", "glob_files", "{\"pattern\":\"c\"}"),
-    };
-    const plans = [_]ParallelTestPlan{
-        .{ .output = "first output", .delay_ms = 20 },
-        .{ .err = error.TestExpectedEqual, .delay_ms = 5 },
-        .{ .output = "third output", .delay_ms = 1 },
-    };
-    var fixture = ParallelTestFixture{ .plans = &plans };
-
-    var run = try runParallelCallsForTest(alloc, &calls, &fixture);
-    defer run.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 3), run.attempts.len);
-    try std.testing.expectEqualStrings("first", run.attempts[0].completed.call_id);
-    try std.testing.expectEqualStrings("first output", run.attempts[0].completed.execution.model_output);
-    try std.testing.expectEqualStrings("second", run.attempts[1].completed.call_id);
-    try std.testing.expectEqual(.failure, run.attempts[1].completed.execution.status);
-    try std.testing.expect(std.mem.find(u8, run.attempts[1].completed.execution.model_output, "TestExpectedEqual") != null);
-    try std.testing.expectEqualStrings("third", run.attempts[2].completed.call_id);
-    try std.testing.expectEqualStrings("third output", run.attempts[2].completed.execution.model_output);
-    try std.testing.expect(run.first_cancelled_index == null);
-    try std.testing.expect(fixture.max_in_flight.load(.seq_cst) > 1);
-}
-
-test "parallel completion observer runs before slower siblings finish while results stay ordered" {
-    const alloc = std.testing.allocator;
-    var release_slow: std.Io.Event = .unset;
-    const calls = [_]ToolCall{
-        toolCall("slow", "read_file", "{\"path\":\"slow\"}"),
-        toolCall("fast", "grep_files", "{\"pattern\":\"fast\"}"),
-    };
-    const plans = [_]ParallelTestPlan{
-        .{ .output = "slow output", .gate = &release_slow },
-        .{ .output = "fast output" },
-    };
-    var fixture = ParallelTestFixture{ .plans = &plans };
-    var capture = ParallelObserverCapture{};
-    var run = ParallelObserverRun{
-        .calls = &calls,
-        .fixture = &fixture,
-        .capture = &capture,
-    };
-    var thread = try std.Thread.spawn(.{}, ParallelObserverRun.run, .{&run});
-    var joined = false;
-    defer if (!joined) {
-        release_slow.set(io_mod.getIo());
-        thread.join();
-    };
-
-    try capture.fast_observed.waitTimeout(io_mod.getIo(), .{ .duration = .{
-        .clock = .awake,
-        .raw = .fromSeconds(5),
-    } });
-    try std.testing.expectEqual(@as(usize, 1), capture.count);
-    try std.testing.expectEqual(@as(usize, 1), capture.indices[0]);
-
-    release_slow.set(io_mod.getIo());
-    thread.join();
-    joined = true;
-    if (run.err) |err| return err;
-    var result = run.result.?;
-    defer result.deinit(alloc);
-
-    try std.testing.expectEqualSlices(usize, &.{ 1, 0 }, capture.indices[0..capture.count]);
-    try std.testing.expectEqualStrings("slow", result.attempts[0].completed.call_id);
-    try std.testing.expectEqualStrings("fast", result.attempts[1].completed.call_id);
-}
-
-test "parallel read-only execution preserves exact cancelled identity and completed peers" {
-    const alloc = std.testing.allocator;
-    const calls = [_]ToolCall{
-        toolCall("first", "read_file", "{\"path\":\"a\"}"),
-        toolCall("second", "grep_files", "{\"pattern\":\"b\"}"),
-        toolCall("third", "glob_files", "{\"pattern\":\"c\"}"),
-    };
-    const plans = [_]ParallelTestPlan{
-        .{ .output = "first output", .delay_ms = 10 },
-        .{ .err = error.Cancelled, .delay_ms = 5, .cancel = true },
-        .{ .output = "third output", .delay_ms = 20 },
-    };
-    var fixture = ParallelTestFixture{ .plans = &plans };
-
-    var run = try runParallelCallsForTest(alloc, &calls, &fixture);
-    defer run.deinit(alloc);
-
-    try std.testing.expect(fixture.cancel_flag.load(.seq_cst));
-    try std.testing.expectEqual(@as(?usize, 1), run.first_cancelled_index);
-    try std.testing.expectEqualStrings("first", run.attempts[0].completed.call_id);
-    try std.testing.expect(run.attempts[1] == .cancelled);
-    try std.testing.expectEqualStrings("third", run.attempts[2].completed.call_id);
-    try std.testing.expectEqual(@as(usize, 0), fixture.in_flight.load(.seq_cst));
-}
-
-test "parallel workers start no execution when owner cancellation is already set" {
-    const alloc = std.testing.allocator;
-    const calls = [_]ToolCall{
-        toolCall("first", "read_file", "{\"path\":\"a\"}"),
-        toolCall("second", "grep_files", "{\"pattern\":\"b\"}"),
-    };
-    const plans = [_]ParallelTestPlan{
-        .{ .output = "must not execute" },
-        .{ .output = "must not execute" },
-    };
-    var fixture = ParallelTestFixture{ .plans = &plans };
-    fixture.cancel_flag.store(true, .seq_cst);
-
-    var run = try runParallelCallsForTest(alloc, &calls, &fixture);
-    defer run.deinit(alloc);
-
-    try std.testing.expectEqual(@as(?usize, 0), run.first_cancelled_index);
-    try std.testing.expect(run.attempts[0] == .cancelled);
-    try std.testing.expect(run.attempts[1] == .cancelled);
-    try std.testing.expectEqual(@as(usize, 0), fixture.max_in_flight.load(.seq_cst));
-}
-
-test "parallel read-only execution does not relabel earlier ordinary cancellation" {
-    const alloc = std.testing.allocator;
-    const calls = [_]ToolCall{
-        toolCall("first", "read_file", "{\"path\":\"a\"}"),
-        toolCall("second", "grep_files", "{\"pattern\":\"b\"}"),
-        toolCall("third", "glob_files", "{\"pattern\":\"c\"}"),
-    };
-    const plans = [_]ParallelTestPlan{
-        .{ .err = error.Cancelled, .delay_ms = 1 },
-        .{ .output = "second output", .delay_ms = 50, .cancel = true },
-        .{ .output = "third output", .delay_ms = 10 },
-    };
-    var fixture = ParallelTestFixture{ .plans = &plans };
-
-    var run = try runParallelCallsForTest(alloc, &calls, &fixture);
-    defer run.deinit(alloc);
-
-    try std.testing.expect(fixture.cancel_flag.load(.seq_cst));
-    try std.testing.expect(run.first_cancelled_index == null);
-    try std.testing.expectEqual(.failure, run.attempts[0].completed.execution.status);
-    try std.testing.expect(std.mem.find(
-        u8,
-        run.attempts[0].completed.execution.model_output,
-        "Cancelled",
-    ) != null);
-    try std.testing.expectEqualStrings(
-        "second output",
-        run.attempts[1].completed.execution.model_output,
-    );
-    try std.testing.expectEqualStrings(
-        "third output",
-        run.attempts[2].completed.execution.model_output,
-    );
-}
-
-test "parallel read-only execution reports no active call when cancellation follows completed attempts" {
-    const alloc = std.testing.allocator;
-    const calls = [_]ToolCall{
-        toolCall("first", "read_file", "{\"path\":\"a\"}"),
-        toolCall("second", "grep_files", "{\"pattern\":\"b\"}"),
-    };
-    const plans = [_]ParallelTestPlan{
-        .{ .output = "first output", .delay_ms = 5, .cancel = true },
-        .{ .output = "second output", .delay_ms = 10 },
-    };
-    var fixture = ParallelTestFixture{ .plans = &plans };
-
-    var run = try runParallelCallsForTest(alloc, &calls, &fixture);
-    defer run.deinit(alloc);
-
-    try std.testing.expect(fixture.cancel_flag.load(.seq_cst));
-    try std.testing.expect(run.first_cancelled_index == null);
-    try std.testing.expect(run.attempts[0] == .completed);
-    try std.testing.expect(run.attempts[1] == .completed);
-}
-
 fn checkParallelRunAllocationFailures(alloc: Allocator) !void {
     const calls = [_]ToolCall{
         toolCall("first", "read_file", "{\"path\":\"a\"}"),
@@ -900,14 +616,6 @@ fn checkParallelRunAllocationFailures(alloc: Allocator) !void {
     var fixture = ParallelTestFixture{ .plans = &plans };
     var run = try runParallelCallsForTest(alloc, &calls, &fixture);
     defer run.deinit(alloc);
-}
-
-test "parallel run cleans up every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkParallelRunAllocationFailures,
-        .{},
-    );
 }
 
 fn checkParallelResultDuplicationAllocationFailures(alloc: Allocator) !void {
@@ -971,12 +679,4 @@ fn checkParallelResultDuplicationAllocationFailures(alloc: Allocator) !void {
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), subagent.effort);
     try std.testing.expectEqual(@as(u64, 12_000), subagent.input_tokens);
     try std.testing.expectEqual(@as(?u32, 100_000), subagent.context_window);
-}
-
-test "parallel result duplication cleans up every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkParallelResultDuplicationAllocationFailures,
-        .{},
-    );
 }

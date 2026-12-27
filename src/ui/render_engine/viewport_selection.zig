@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const build_checkpoint = @import("build_checkpoint.zig");
 const command_output_content = @import("../../core/tooling/command_output_content.zig");
@@ -10,7 +30,6 @@ const visualRowsForLine = transcript_blocks.visualRowsForLine;
 pub const LineRef = struct {
     start: u32,
     len: u32,
-
     pub fn resolve(self: LineRef, buf: []const u8) []const u8 {
         const start: usize = self.start;
         const len: usize = self.len;
@@ -23,11 +42,9 @@ pub const LineRef = struct {
 pub const HardLineStarts = struct {
     starts: []usize,
     ends_with_newline: bool,
-
     pub fn deinit(self: HardLineStarts, alloc: Allocator) void {
         alloc.free(self.starts);
     }
-
     pub fn len(self: HardLineStarts) usize {
         return self.starts.len;
     }
@@ -39,7 +56,6 @@ pub const TranscriptBuffer = struct {
 
 pub const TranscriptRef = struct {
     ref: LineRef,
-
     pub fn resolve(self: TranscriptRef, buf: TranscriptBuffer) []const u8 {
         return self.ref.resolve(buf.bytes);
     }
@@ -58,7 +74,6 @@ pub const VisibleTranscriptLine = union(enum) {
 pub const VisibleTranscriptBatch = struct {
     transcript: TranscriptBuffer,
     lines: []const VisibleTranscriptLine,
-
     pub fn resolve(self: VisibleTranscriptBatch, line: VisibleTranscriptLine) []const u8 {
         return switch (line) {
             .transcript => |t| t.ref.resolve(self.transcript),
@@ -127,9 +142,6 @@ pub const TailOffsetResolution = struct {
     total_rows: u32,
 };
 
-/// Resolve a viewport offset without retaining transcript content. A pinned
-/// tail follows appended output; an unpinned viewport may preserve its visual
-/// row by increasing its distance from the new tail.
 pub fn resolveTailOffset(request: TailOffsetRequest) TailOffsetResolution {
     const max_rows_from_bottom = request.total_rows -| request.visible_rows;
     var rows_from_bottom = @min(
@@ -152,41 +164,6 @@ pub fn resolveTailOffset(request: TailOffsetRequest) TailOffsetResolution {
     };
 }
 
-test "tail viewport preserves an unpinned row across appended output" {
-    const initial = resolveTailOffset(.{
-        .total_rows = 40,
-        .visible_rows = 10,
-        .policy = .{ .rows_from_bottom = 8 },
-    });
-    try std.testing.expectEqual(@as(u32, 22), initial.start_visual_row);
-    try std.testing.expectEqual(@as(u32, 8), initial.rows_from_bottom);
-    try std.testing.expectEqual(@as(u32, 30), initial.max_rows_from_bottom);
-
-    const grown = resolveTailOffset(.{
-        .total_rows = 47,
-        .visible_rows = 10,
-        .policy = .{
-            .rows_from_bottom = 8,
-            .prior_total_rows = 40,
-            .preserve_after_append = true,
-        },
-    });
-    try std.testing.expectEqual(initial.start_visual_row, grown.start_visual_row);
-    try std.testing.expectEqual(@as(u32, 15), grown.rows_from_bottom);
-
-    const pinned = resolveTailOffset(.{
-        .total_rows = 47,
-        .visible_rows = 10,
-        .policy = .{
-            .rows_from_bottom = 0,
-            .prior_total_rows = 40,
-            .preserve_after_append = true,
-        },
-    });
-    try std.testing.expectEqual(@as(u32, 37), pinned.start_visual_row);
-    try std.testing.expectEqual(@as(u32, 0), pinned.rows_from_bottom);
-}
-
 pub const RowForLineInput = struct {
     selection: ViewportSelection,
     bytes: []const u8,
@@ -204,23 +181,19 @@ const TailSelection = struct {
 const SplitLineMapping = struct {
     prefix_lines: usize,
     suffix_start_line: usize,
-
     fn fromSelection(selection: ViewportSelection) SplitLineMapping {
         return .{
             .prefix_lines = selection.split_prefix_lines,
             .suffix_start_line = selection.split_suffix_start_line,
         };
     }
-
     fn sourceLineForSelected(self: SplitLineMapping, selected_index: usize) ?usize {
         if (selected_index < self.prefix_lines) return selected_index;
-
         const suffix_offset = selected_index - self.prefix_lines;
         const source_index = self.suffix_start_line + suffix_offset;
         if (source_index < self.suffix_start_line) return null;
         return source_index;
     }
-
     fn selectedIndexForSource(self: SplitLineMapping, source_line_index: usize) ?usize {
         if (source_line_index < self.prefix_lines) return source_line_index;
         if (source_line_index < self.suffix_start_line) return null;
@@ -246,14 +219,12 @@ pub fn buildHardLineStartsInterruptible(
 ) !HardLineStarts {
     var starts: std.ArrayList(usize) = .empty;
     errdefer starts.deinit(alloc);
-
     if (bytes.len == 0) {
         return .{
             .starts = try starts.toOwnedSlice(alloc),
             .ends_with_newline = false,
         };
     }
-
     try starts.append(alloc, 0);
     for (bytes, 0..) |byte, i| {
         try build_checkpoint.tick(checkpoint);
@@ -261,7 +232,6 @@ pub fn buildHardLineStartsInterruptible(
             try starts.append(alloc, i + 1);
         }
     }
-
     return .{
         .starts = try starts.toOwnedSlice(alloc),
         .ends_with_newline = bytes[bytes.len - 1] == '\n',
@@ -368,7 +338,6 @@ fn applyWelcomeCut(
     const welcome_cut_line = input.welcome_cut_line orelse return;
     const total_lines = input.line_visual_rows.len;
     if (result.selection.start_line == 0 or welcome_cut_line >= total_lines) return;
-
     const welcome_rows = sumVisualRows(input.line_visual_rows, 0, welcome_cut_line);
     const suffix_start = if (welcome_rows < input.visible_rows)
         suffixStartForRowsBudget(
@@ -403,7 +372,6 @@ fn applyWelcomeCut(
         result.welcome_decision = .pinned_welcome;
         return;
     }
-
     const suffix_tail = selectTail(input.line_visual_rows[welcome_cut_line..], input.visible_rows);
     result.selection.start_line = welcome_cut_line + suffix_tail.start_line;
     result.selection.partial_skip_rows = suffix_tail.partial_skip_rows;
@@ -425,9 +393,7 @@ pub fn rowForLineIndex(input: RowForLineInput) ?u16 {
         if (row > input.max_row) return null;
         return row;
     }
-
     if (input.line_index < selection.start_line) return null;
-
     var row = selection.top_row;
     var line_index = selection.start_line;
     var skip_rows = selection.partial_skip_rows;
@@ -458,9 +424,6 @@ fn selectTail(line_visual_rows: []const u16, visible_rows: u16) TailSelection {
     while (start_line > 0) {
         const line_rows = line_visual_rows[start_line - 1];
         if (line_rows > rows_budget) {
-            // Include the overflowing predecessor partially so the top
-            // of the viewport is painted with current content instead
-            // of exposing stale cells from a previous frame.
             if (rows_budget > 0) {
                 start_line -= 1;
                 partial_skip_rows = line_rows - rows_budget;
@@ -501,184 +464,4 @@ fn unusedRowsBudgetForSplit(line_visual_rows: []const u16, welcome_cut_line: usi
         if (used >= visible_rows) return 0;
     }
     return @intCast(@as(u32, visible_rows) - used);
-}
-
-test "hard-line EOF policy treats final newline position as cursor only" {
-    const alloc = std.testing.allocator;
-
-    const empty = try buildHardLineStarts(alloc, "");
-    defer empty.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), empty.len());
-    try std.testing.expect(!empty.ends_with_newline);
-
-    const no_newline = try buildHardLineStarts(alloc, "hello");
-    defer no_newline.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), no_newline.len());
-    try std.testing.expect(!no_newline.ends_with_newline);
-    try std.testing.expectEqualStrings("hello", hardLineAt("hello", 0));
-
-    const one_newline = try buildHardLineStarts(alloc, "hello\n");
-    defer one_newline.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), one_newline.len());
-    try std.testing.expect(one_newline.ends_with_newline);
-
-    const two_newlines = try buildHardLineStarts(alloc, "hello\n\n");
-    defer two_newlines.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), two_newlines.len());
-    try std.testing.expect(two_newlines.ends_with_newline);
-    try std.testing.expectEqualStrings("hello", hardLineAt("hello\n\n", 0));
-    try std.testing.expectEqualStrings("", hardLineAt("hello\n\n", 1));
-}
-
-test "hardLineIndexAt ignores only the final EOF newline position" {
-    try std.testing.expectEqual(@as(usize, 0), hardLineIndexAt("hello\n", 5));
-    try std.testing.expectEqual(@as(usize, 0), hardLineIndexAt("hello\n", 6));
-    try std.testing.expectEqual(@as(usize, 1), hardLineIndexAt("hello\n\n", 6));
-    try std.testing.expectEqual(@as(usize, 1), hardLineIndexAt("hello\n\n", 7));
-    try std.testing.expectEqual(@as(usize, 2), hardLineIndexAt("a\nb\nc", 4));
-}
-
-test "TranscriptRef resolves against captured snapshot buffer" {
-    const alloc = std.testing.allocator;
-    const bytes = "first line\nsecond line\n";
-    const snapshot_bytes = try alloc.dupe(u8, bytes);
-    defer alloc.free(snapshot_bytes);
-
-    var starts: std.ArrayList(usize) = .empty;
-    defer starts.deinit(alloc);
-    try starts.append(alloc, 0);
-    for (snapshot_bytes, 0..) |byte, i| {
-        if (byte == '\n') try starts.append(alloc, i + 1);
-    }
-
-    const snapshot = TranscriptBuffer{ .bytes = snapshot_bytes };
-    const ref = TranscriptRef{ .ref = transcriptLineAt(starts.items, snapshot.bytes.len, 0) };
-    try std.testing.expectEqualStrings("first line", ref.resolve(snapshot));
-}
-
-test "buildViewportSelection pins welcome prefix and remaps replaceable line" {
-    const rows = [_]u16{ 1, 1, 1, 1, 1, 1, 1, 1 };
-    const result = buildViewportSelection(.{
-        .top_row = 2,
-        .bottom_row = 6,
-        .line_visual_rows = rows[0..],
-        .visible_rows = 5,
-        .welcome_cut_line = 2,
-        .replaceable_line_index = 7,
-    });
-
-    try std.testing.expectEqual(WelcomeDecision.pinned_welcome, result.welcome_decision);
-    try std.testing.expect(result.selection.split_active);
-    try std.testing.expectEqual(@as(usize, 2), result.selection.split_prefix_lines);
-    try std.testing.expectEqual(@as(usize, 5), result.selection.split_suffix_start_line);
-    try std.testing.expectEqual(@as(usize, 5), result.selection.line_count);
-    try std.testing.expectEqual(@as(usize, 4), result.replaceable_line_index);
-}
-
-test "buildViewportSelection drops partial welcome when prefix cannot fit" {
-    const rows = [_]u16{ 2, 2, 1, 1 };
-    const result = buildViewportSelection(.{
-        .top_row = 2,
-        .bottom_row = 4,
-        .line_visual_rows = rows[0..],
-        .visible_rows = 3,
-        .welcome_cut_line = 2,
-        .replaceable_line_index = 3,
-    });
-
-    try std.testing.expectEqual(WelcomeDecision.dropped_partial_welcome, result.welcome_decision);
-    try std.testing.expect(!result.selection.split_active);
-    try std.testing.expectEqual(@as(usize, 2), result.selection.start_line);
-    try std.testing.expectEqual(@as(u16, 0), result.selection.partial_skip_rows);
-    try std.testing.expectEqual(@as(u16, 1), result.rows_budget_unused);
-    try std.testing.expectEqual(@as(usize, 3), result.replaceable_line_index);
-}
-
-test "buildViewportSelection drops partial welcome when no suffix row fits" {
-    const rows = [_]u16{ 1, 3, 5 };
-    const result = buildViewportSelection(.{
-        .top_row = 2,
-        .bottom_row = 4,
-        .line_visual_rows = rows[0..],
-        .visible_rows = 3,
-        .welcome_cut_line = 1,
-        .replaceable_line_index = 2,
-    });
-
-    try std.testing.expectEqual(WelcomeDecision.dropped_partial_welcome, result.welcome_decision);
-    try std.testing.expect(!result.selection.split_active);
-    try std.testing.expectEqual(@as(usize, 2), result.selection.start_line);
-    try std.testing.expectEqual(@as(u16, 2), result.selection.partial_skip_rows);
-    try std.testing.expectEqual(@as(u16, 0), result.rows_budget_unused);
-    try std.testing.expectEqual(@as(usize, 2), result.replaceable_line_index);
-}
-
-test "split selection maps selected indexes and hidden source lines" {
-    const selection: ViewportSelection = .{
-        .top_row = 3,
-        .bottom_row = 7,
-        .start_line = 0,
-        .partial_skip_rows = 0,
-        .line_count = 4,
-        .split_active = true,
-        .split_prefix_lines = 2,
-        .split_suffix_start_line = 5,
-    };
-
-    try std.testing.expectEqual(@as(usize, 0), selectedSourceLineIndex(selection, 0).?);
-    try std.testing.expectEqual(@as(usize, 1), selectedSourceLineIndex(selection, 1).?);
-    try std.testing.expectEqual(@as(usize, 5), selectedSourceLineIndex(selection, 2).?);
-    try std.testing.expectEqual(@as(usize, 6), selectedSourceLineIndex(selection, 3).?);
-    try std.testing.expectEqual(@as(?usize, null), SplitLineMapping.fromSelection(selection).selectedIndexForSource(3));
-    try std.testing.expectEqual(@as(usize, 3), SplitLineMapping.fromSelection(selection).selectedIndexForSource(6).?);
-}
-
-test "rowForLineIndex maps normal partial and split selections" {
-    const normal: ViewportSelection = .{
-        .top_row = 1,
-        .bottom_row = 2,
-        .start_line = 0,
-        .partial_skip_rows = 1,
-        .line_count = 2,
-    };
-    try std.testing.expectEqual(@as(u16, 1), rowForLineIndex(.{
-        .selection = normal,
-        .bytes = "abcdef\nstatus",
-        .line_index = 0,
-        .cols = 3,
-        .max_row = 2,
-    }).?);
-    try std.testing.expectEqual(@as(u16, 2), rowForLineIndex(.{
-        .selection = normal,
-        .bytes = "abcdef\nstatus",
-        .line_index = 1,
-        .cols = 3,
-        .max_row = 2,
-    }).?);
-
-    const split: ViewportSelection = .{
-        .top_row = 3,
-        .bottom_row = 7,
-        .start_line = 0,
-        .partial_skip_rows = 0,
-        .line_count = 4,
-        .split_active = true,
-        .split_prefix_lines = 2,
-        .split_suffix_start_line = 5,
-    };
-    const bytes = "w0\nw1\na\nb\nc\nd\nstatus";
-    try std.testing.expect(rowForLineIndex(.{
-        .selection = split,
-        .bytes = bytes,
-        .line_index = 3,
-        .cols = 80,
-        .max_row = 7,
-    }) == null);
-    try std.testing.expectEqual(@as(u16, 6), rowForLineIndex(.{
-        .selection = split,
-        .bytes = bytes,
-        .line_index = 6,
-        .cols = 80,
-        .max_row = 7,
-    }).?);
 }

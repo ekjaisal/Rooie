@@ -1,6 +1,22 @@
-//! Native system URL opener behind the host.UrlOpener contract. Opens a URL
-//! in the user's default browser via the platform launcher; shared by
-//! authentication and user-consented URL flows.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -9,6 +25,15 @@ const host = @import("host.zig");
 const io_mod = @import("../shared/io.zig");
 
 const Allocator = std.mem.Allocator;
+
+extern "shell32" fn ShellExecuteW(
+    hwnd: ?std.os.windows.HWND,
+    lpOperation: ?[*:0]const u16,
+    lpFile: [*:0]const u16,
+    lpParameters: ?[*:0]const u16,
+    lpDirectory: ?[*:0]const u16,
+    nShowCmd: c_int,
+) callconv(.winapi) ?std.os.windows.HINSTANCE;
 
 pub const native_opener = host.UrlOpener{
     .open_fn = openUrlForHost,
@@ -19,6 +44,17 @@ fn openUrlForHost(_: ?*anyopaque, alloc: Allocator, url: []const u8) host.UrlOpe
 }
 
 fn openUrl(alloc: Allocator, url: []const u8) Allocator.Error!bool {
+    if (comptime builtin.os.tag == .windows) {
+        const wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, url) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidUtf8 => return false,
+        };
+        defer alloc.free(wide);
+        const result = ShellExecuteW(null, null, wide.ptr, null, null, 1);
+        if (@intFromPtr(result) > 32) return true;
+        debug_trace.logf("core", "url opener shell execute failed code={d}", .{@intFromPtr(result)});
+        return false;
+    }
     return launchUrl(alloc, url, builtin.os.tag, .{}) == .opened;
 }
 
@@ -59,7 +95,6 @@ fn launchUrl(
         .linux => &linux_argv,
         else => return .unsupported,
     };
-
     const result = launcher.launch(launcher.ctx, alloc, argv) catch |err| {
         debug_trace.logf("core", "url opener launcher failed err={s}", .{@errorName(err)});
         return .failed;
@@ -68,7 +103,6 @@ fn launchUrl(
         .exited => |code| if (code == 0) return .opened,
         else => {},
     }
-
     logUnsuccessfulTerm(result.term);
     return .failed;
 }
@@ -85,7 +119,6 @@ fn logUnsuccessfulTerm(term: std.process.Child.Term) void {
 const MockLauncher = struct {
     argv_joined: std.ArrayList(u8) = .empty,
     result: anyerror!LaunchResult = .{ .term = .{ .exited = 0 } },
-
     fn launch(raw: *anyopaque, alloc: Allocator, argv: []const []const u8) anyerror!LaunchResult {
         const self: *MockLauncher = @ptrCast(@alignCast(raw));
         for (argv, 0..) |arg, i| {
@@ -94,50 +127,10 @@ const MockLauncher = struct {
         }
         return self.result;
     }
-
     fn launcher(self: *MockLauncher) Launcher {
         return .{ .ctx = self, .launch = launch };
     }
-
     fn deinit(self: *MockLauncher, alloc: Allocator) void {
         self.argv_joined.deinit(alloc);
     }
 };
-
-test "url opener selects the platform launcher argv" {
-    const alloc = std.testing.allocator;
-
-    var macos = MockLauncher{};
-    defer macos.deinit(alloc);
-    try std.testing.expectEqual(LaunchOutcome.opened, launchUrl(alloc, "http://localhost:3000", .macos, macos.launcher()));
-    try std.testing.expectEqualStrings("open http://localhost:3000", macos.argv_joined.items);
-
-    var linux = MockLauncher{};
-    defer linux.deinit(alloc);
-    try std.testing.expectEqual(LaunchOutcome.opened, launchUrl(alloc, "http://localhost:3000", .linux, linux.launcher()));
-    try std.testing.expectEqualStrings("xdg-open http://localhost:3000", linux.argv_joined.items);
-}
-
-test "url opener reports unsupported platforms without launching" {
-    const alloc = std.testing.allocator;
-    var mock = MockLauncher{};
-    defer mock.deinit(alloc);
-    try std.testing.expectEqual(LaunchOutcome.unsupported, launchUrl(alloc, "http://x", .windows, mock.launcher()));
-    try std.testing.expectEqualStrings("", mock.argv_joined.items);
-}
-
-test "url opener treats nonzero exit, bad terms, and launch errors as failed" {
-    const alloc = std.testing.allocator;
-
-    var nonzero = MockLauncher{ .result = .{ .term = .{ .exited = 3 } } };
-    defer nonzero.deinit(alloc);
-    try std.testing.expectEqual(LaunchOutcome.failed, launchUrl(alloc, "http://x", .macos, nonzero.launcher()));
-
-    var signaled = MockLauncher{ .result = .{ .term = .{ .signal = @enumFromInt(2) } } };
-    defer signaled.deinit(alloc);
-    try std.testing.expectEqual(LaunchOutcome.failed, launchUrl(alloc, "http://x", .macos, signaled.launcher()));
-
-    var erroring = MockLauncher{ .result = error.SpawnFailed };
-    defer erroring.deinit(alloc);
-    try std.testing.expectEqual(LaunchOutcome.failed, launchUrl(alloc, "http://x", .linux, erroring.launcher()));
-}

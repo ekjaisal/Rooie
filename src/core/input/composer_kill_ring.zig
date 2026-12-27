@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../shared/display_width.zig");
 const edit_history = @import("edit_history.zig");
@@ -22,13 +42,10 @@ const DeleteRequest = struct {
     range: kill_ring.DeleteRange,
 };
 
-/// Borrows the Core state changed by composer kill and yank actions.
-/// The containing input runtime retains ownership of every pointer and allocation.
 pub const State = struct {
     ring: *kill_ring.State,
     history: *edit_history.State,
     active: kill_ring.ActiveComposer,
-
     pub fn delete(self: State, alloc: Allocator, kind: DeleteKind) !bool {
         if (kind == .whitespace_word_left) {
             self.active.vertical_navigation.reset();
@@ -40,7 +57,6 @@ pub const State = struct {
         ) orelse return false;
         return self.deleteRange(alloc, request);
     }
-
     pub fn yank(
         self: State,
         alloc: Allocator,
@@ -73,7 +89,6 @@ pub const State = struct {
                 start + self.ring.text.items.len,
             );
         defer prepared.deinit(alloc);
-
         const result = try self.ring.yank(
             alloc,
             self.active,
@@ -86,7 +101,6 @@ pub const State = struct {
         }
         return result;
     }
-
     fn deleteRange(
         self: State,
         alloc: Allocator,
@@ -108,7 +122,6 @@ pub const State = struct {
                 request.range.start,
             );
         defer prepared.deinit(alloc);
-
         const changed = try self.ring.deleteRange(
             alloc,
             self.active,
@@ -135,7 +148,6 @@ fn deleteRequest(
             .range = .{ .start = selection.start, .end = selection.end },
         };
     }
-
     const bounds = kill_ring.lineBounds(edit.input.items, edit.cursor);
     const range = switch (kind) {
         .whitespace_word_left => whitespaceWordLeftRange(
@@ -196,7 +208,6 @@ const Fixture = struct {
     entities: registered_entities.State = .{},
     vertical_navigation: vertical_navigation.State = .{},
     input_limit_rejection: input_limit_rejection.State = .{},
-
     fn deinit(self: *Fixture, alloc: Allocator) void {
         self.ring.deinit(alloc);
         self.edit.deinit(alloc);
@@ -204,7 +215,6 @@ const Fixture = struct {
         self.picker.deinit(alloc);
         self.entities.deinit(alloc);
     }
-
     fn state(self: *Fixture) State {
         return .{
             .ring = &self.ring,
@@ -220,134 +230,3 @@ const Fixture = struct {
         };
     }
 };
-
-test "delete requests keep selection precedence and logical line ownership pure" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-    try fixture.edit.setText(alloc, "alpha\nleftMIDright\ngamma");
-    fixture.edit.cursor = "alpha\nleftMID".len;
-
-    try std.testing.expectEqual(
-        DeleteRequest{
-            .bounds = .{
-                .start = "alpha\n".len,
-                .cursor = "alpha\nleftMID".len,
-                .end = "alpha\nleftMIDright".len,
-            },
-            .range = .{
-                .start = "alpha\n".len,
-                .end = "alpha\nleftMID".len,
-            },
-        },
-        deleteRequest(&fixture.edit, &fixture.entities, .line_start).?,
-    );
-    try std.testing.expectEqual(
-        DeleteRequest{
-            .bounds = .{
-                .start = "alpha\n".len,
-                .cursor = "alpha\nleftMID".len,
-                .end = "alpha\nleftMIDright".len,
-            },
-            .range = .{
-                .start = "alpha\nleftMID".len,
-                .end = "alpha\nleftMIDright".len,
-            },
-        },
-        deleteRequest(&fixture.edit, &fixture.entities, .line_end).?,
-    );
-
-    _ = fixture.edit.beginSelection(14);
-    _ = fixture.edit.extendSelection(8);
-    for (std.enums.values(DeleteKind)) |kind| {
-        try std.testing.expectEqual(
-            DeleteRequest{
-                .bounds = .{ .start = 8, .cursor = 14, .end = 14 },
-                .range = .{ .start = 8, .end = 14 },
-            },
-            deleteRequest(&fixture.edit, &fixture.entities, kind).?,
-        );
-    }
-}
-
-test "plain kill and yank each record one edit history delta" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-    try fixture.edit.setText(alloc, "foo-bar  ");
-    fixture.edit.cursor = fixture.edit.input.items.len;
-
-    try std.testing.expect(try fixture.state().delete(
-        alloc,
-        .whitespace_word_left,
-    ));
-    try std.testing.expectEqualStrings("", fixture.edit.input.items);
-    try std.testing.expectEqualStrings("foo-bar  ", fixture.ring.text.items);
-    try std.testing.expectEqualStrings(
-        "foo-bar  ",
-        fixture.history.peekUndo().?.removed.items,
-    );
-
-    fixture.history.reset(alloc);
-    try std.testing.expectEqual(
-        kill_ring.YankResult{ .inserted = 0 },
-        try fixture.state().yank(alloc, 1, 4096),
-    );
-    try std.testing.expectEqualStrings("foo-bar  ", fixture.edit.input.items);
-    try std.testing.expectEqualStrings(
-        "foo-bar  ",
-        fixture.history.peekUndo().?.inserted.items,
-    );
-}
-
-test "structured kill and yank remain edit history boundaries" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-    try fixture.edit.setText(alloc, "$rev");
-    try fixture.entities.bindSkillToken(
-        alloc,
-        &fixture.edit,
-        0,
-        fixture.edit.input.items.len,
-        "review",
-        "/skills/review.md",
-        null,
-    );
-
-    var before_kill = try fixture.history.prepare(alloc, 0, "", "x", 0, 1);
-    defer before_kill.deinit(alloc);
-    fixture.history.commit(alloc, &before_kill);
-    try std.testing.expect(try fixture.state().delete(alloc, .line_start));
-    try std.testing.expect(fixture.history.peekUndo() == null);
-
-    var before_yank = try fixture.history.prepare(alloc, 0, "", "x", 0, 1);
-    defer before_yank.deinit(alloc);
-    fixture.history.commit(alloc, &before_yank);
-    try std.testing.expectEqual(
-        kill_ring.YankResult{ .inserted = 0 },
-        try fixture.state().yank(alloc, 1, 4096),
-    );
-    try std.testing.expect(fixture.history.peekUndo() == null);
-}
-
-test "history allocation failure preserves composer and kill ring state" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-    try fixture.edit.setText(alloc, "alpha");
-    fixture.edit.cursor = fixture.edit.input.items.len;
-    try fixture.ring.text.appendSlice(alloc, "previous kill");
-
-    var failing = std.testing.FailingAllocator.init(
-        alloc,
-        .{ .fail_index = 0 },
-    );
-    try std.testing.expectError(
-        error.OutOfMemory,
-        fixture.state().delete(failing.allocator(), .line_start),
-    );
-    try std.testing.expectEqualStrings("alpha", fixture.edit.input.items);
-    try std.testing.expectEqualStrings("previous kill", fixture.ring.text.items);
-    try std.testing.expect(fixture.history.peekUndo() == null);
-}

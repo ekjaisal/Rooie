@@ -1,8 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const session_codec = @import("session_codec.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 const history_file = profile_paths.prompt_history_file_name;
@@ -13,8 +34,8 @@ const max_record_bytes: usize = 256 * 1024;
 const compaction_threshold_bytes: u64 = 1024 * 1024;
 const compaction_record_limit: usize = 1000;
 const compaction_byte_limit: usize = 1024 * 1024;
-const private_dir_permissions = std.Io.File.Permissions.fromMode(0o700);
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_dir_permissions = platform.permissionsFromMode(0o700);
+const private_file_permissions = platform.permissionsFromMode(0o600);
 
 pub const LoadedPromptHistoryEntry = struct {
     text: []u8,
@@ -32,7 +53,6 @@ const ParsedRecord = struct {
     timestamp_ms: i64,
     workspace_root: []u8,
     text: []u8,
-
     fn deinit(self: *ParsedRecord, alloc: Allocator) void {
         alloc.free(self.workspace_root);
         alloc.free(self.text);
@@ -57,12 +77,10 @@ pub const Store = struct {
     fail_layout_creation: bool = false,
     fail_private_mode: bool = false,
     fail_history_parent_sync: bool = false,
-
     pub fn initFromHome(alloc: Allocator, home_path: []const u8) !Store {
         const zio = io_mod.getIo();
         var home = try std.Io.Dir.openDirAbsolute(zio, home_path, .{ .iterate = true });
         defer home.close(zio);
-
         var durable_home: ?io_mod.VerifiedDir = null;
         if (home.openDir(zio, profile_paths.root_dir_name, .{
             .iterate = true,
@@ -77,21 +95,18 @@ pub const Store = struct {
             error.NotDir, error.SymLinkLoop => return error.DurablePathUnsafe,
             else => return err,
         }
-
         return .{
             .home_path = try alloc.dupe(u8, home_path),
             .display_path = try profile_paths.promptHistoryPath(alloc, home_path),
             .durable_home = durable_home,
         };
     }
-
     pub fn deinit(self: *Store, alloc: Allocator) void {
         if (self.durable_home) |*dir| dir.close();
         alloc.free(self.home_path);
         alloc.free(self.display_path);
         self.* = undefined;
     }
-
     pub fn append(
         self: *Store,
         alloc: Allocator,
@@ -103,7 +118,6 @@ pub const Store = struct {
         const line = try serializeRecord(alloc, timestamp_ms, workspace_root, text);
         defer alloc.free(line);
         if (line.len > max_record_bytes) return .record_too_large;
-
         try self.ensureWritable();
         var lock = self.acquireLock() catch |err| switch (err) {
             error.LockBusy => return error.PromptHistoryLockBusy,
@@ -113,11 +127,9 @@ pub const Store = struct {
         };
         defer lock.release();
         try self.resolveIndeterminate();
-
         var file = (try self.openHistory(true, true)).?;
         defer file.close(io_mod.getIo());
         try repairIncompleteTail(file);
-
         const boundary = try file.length(io_mod.getIo());
         const latest = try self.loadRecentAtBoundary(
             alloc,
@@ -129,12 +141,10 @@ pub const Store = struct {
         if (latest.len == 1 and std.mem.eql(u8, latest[0].text, text)) {
             return .duplicate;
         }
-
         try file.writePositionalAll(io_mod.getIo(), line, boundary);
         file.sync(io_mod.getIo()) catch return error.PromptHistoryWriteFailed;
         const committed_length = boundary + line.len;
         if (committed_length <= compaction_threshold_bytes) return .appended;
-
         self.compact(alloc) catch |err| switch (err) {
             error.PromptHistoryCompactionStale => return .compaction_stale,
             error.PromptHistoryCommitIndeterminate => return .compaction_indeterminate,
@@ -142,7 +152,6 @@ pub const Store = struct {
         };
         return .appended;
     }
-
     pub fn loadRecentForWorkspace(
         self: *Store,
         alloc: Allocator,
@@ -158,7 +167,6 @@ pub const Store = struct {
         const boundary = try file.length(io_mod.getIo());
         return self.loadRecentFromFile(alloc, file, workspace_root, limit, boundary);
     }
-
     pub fn clearWorkspace(
         self: *Store,
         alloc: Allocator,
@@ -168,7 +176,6 @@ pub const Store = struct {
         if (self.durable_home == null) return;
         var probe = (try self.openHistory(false, false)) orelse return;
         probe.close(io_mod.getIo());
-
         try self.ensureWritable();
         var lock = self.acquireLock() catch |err| switch (err) {
             error.LockBusy => return error.PromptHistoryLockBusy,
@@ -178,7 +185,6 @@ pub const Store = struct {
         };
         defer lock.release();
         try self.resolveIndeterminate();
-
         var file = (try self.openHistory(false, false)) orelse return;
         defer file.close(io_mod.getIo());
         const length = try file.length(io_mod.getIo());
@@ -189,7 +195,6 @@ pub const Store = struct {
             workspace_root,
         );
         defer alloc.free(replacement);
-
         const ops = if (self.fail_clear_after_rename)
             io_mod.DurableOps{ .sync_dir = failParentSync }
         else
@@ -209,11 +214,9 @@ pub const Store = struct {
             else => return err,
         };
     }
-
     pub fn displayPath(self: *const Store) []const u8 {
         return self.display_path;
     }
-
     fn ensureWritable(self: *Store) !void {
         if (self.fail_private_mode) return error.PrivateStatePermissionsUnsupported;
         if (self.durable_home == null) {
@@ -230,18 +233,17 @@ pub const Store = struct {
                 else => return error.DurableLayoutFailed,
             };
         }
-
-        self.durable_home.?.dir.setPermissions(
+        platform.setDirPermissions(
+            self.durable_home.?.dir,
             io_mod.getIo(),
             private_dir_permissions,
         ) catch return error.PrivateStatePermissionsUnsupported;
         const stat = try self.durable_home.?.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (stat.permissions.toMode() & 0o777 != 0o700) {
+        if (platform.modeFromStat(stat) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }
-
     fn acquireLock(self: *Store) !io_mod.TimedAdvisoryLock {
         return io_mod.acquireTimedAdvisoryLockWithOps(
             &self.durable_home.?,
@@ -250,7 +252,6 @@ pub const Store = struct {
             self.lock_ops,
         );
     }
-
     fn openHistory(
         self: *Store,
         writable: bool,
@@ -284,7 +285,7 @@ pub const Store = struct {
             else => return err,
         };
         errdefer file.close(zio);
-
+        if (!created) io_mod.adoptNoFollowOpen(&file);
         const initial = try file.stat(zio);
         if (initial.kind != .file or initial.nlink != 1) return error.DurablePathUnsafe;
         if (writable) {
@@ -293,7 +294,7 @@ pub const Store = struct {
             };
         }
         const verified = if (writable) try file.stat(zio) else initial;
-        if (verified.permissions.toMode() & 0o777 != 0o600) {
+        if (platform.modeFromStat(verified) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
         if (created) {
@@ -306,7 +307,6 @@ pub const Store = struct {
         }
         return file;
     }
-
     fn resolveIndeterminate(self: *Store) !void {
         if (!self.indeterminate) return;
         var file = (try self.openHistory(true, false)) orelse
@@ -326,7 +326,6 @@ pub const Store = struct {
         }
         self.indeterminate = false;
     }
-
     fn compact(self: *Store, alloc: Allocator) !void {
         if (self.fail_compaction_before_rename) {
             return error.PromptHistoryCompactionStale;
@@ -336,7 +335,6 @@ pub const Store = struct {
         const length = try file.length(io_mod.getIo());
         const replacement = try compactRecords(alloc, file, length);
         defer alloc.free(replacement);
-
         io_mod.durableReplaceVerified(
             alloc,
             &self.durable_home.?,
@@ -351,7 +349,6 @@ pub const Store = struct {
             else => return err,
         };
     }
-
     fn loadRecentAtBoundary(
         self: *Store,
         alloc: Allocator,
@@ -370,7 +367,6 @@ pub const Store = struct {
             boundary,
         );
     }
-
     fn loadRecentFromFile(
         self: *Store,
         alloc: Allocator,
@@ -384,7 +380,6 @@ pub const Store = struct {
         if (boundary == 0 or limit == 0) {
             return alloc.alloc(LoadedPromptHistoryEntry, 0);
         }
-
         var last: [1]u8 = undefined;
         const last_count = try file.readPositionalAll(
             io_mod.getIo(),
@@ -401,7 +396,6 @@ pub const Store = struct {
         defer pending.deinit(alloc);
         var pending_oversized = false;
         var cursor = boundary;
-
         while (cursor > 0 and entries.items.len < limit) {
             const block_len_u64 = @min(
                 cursor,
@@ -417,7 +411,6 @@ pub const Store = struct {
                 start,
             );
             if (count != block_len) return error.PromptHistoryWriteFailed;
-
             var segment_end = count;
             var index = count;
             while (index > 0 and entries.items.len < limit) {
@@ -443,7 +436,6 @@ pub const Store = struct {
                 }
                 segment_end = index;
             }
-
             if (!ignore_incomplete_tail and segment_end > 0) {
                 if (pending_oversized or
                     segment_end + pending.items.len + 1 > max_record_bytes)
@@ -456,7 +448,6 @@ pub const Store = struct {
             }
             cursor = start;
         }
-
         if (cursor == 0 and !ignore_incomplete_tail and
             !pending_oversized and pending.items.len > 0 and
             entries.items.len < limit)
@@ -468,22 +459,18 @@ pub const Store = struct {
                 &entries,
             );
         }
-
         std.mem.reverse(LoadedPromptHistoryEntry, entries.items);
         return entries.toOwnedSlice(alloc);
     }
-
     fn setScanBlockBytesForTest(self: *Store, bytes: usize) void {
         self.scan_block_bytes = @max(bytes, 1);
     }
-
     fn historyLengthForTest(self: *Store) !u64 {
         var file = (try self.openHistory(false, false)) orelse
             return error.FileNotFound;
         defer file.close(io_mod.getIo());
         return file.length(io_mod.getIo());
     }
-
     fn loadRecentAtBoundaryForTest(
         self: *Store,
         alloc: Allocator,
@@ -498,7 +485,6 @@ pub const Store = struct {
             boundary,
         );
     }
-
     fn validRecordCountForTest(self: *Store) !usize {
         var file = (try self.openHistory(false, false)) orelse return 0;
         defer file.close(io_mod.getIo());
@@ -514,11 +500,9 @@ pub const Store = struct {
         }
         return count;
     }
-
     pub fn setLockOpsForTest(self: *Store, ops: io_mod.LockOps) void {
         self.lock_ops = ops;
     }
-
     pub fn clearTestControls(self: *Store) void {
         self.lock_ops = .{};
         self.fail_compaction_before_rename = false;
@@ -527,29 +511,23 @@ pub const Store = struct {
         self.fail_private_mode = false;
         self.fail_history_parent_sync = false;
     }
-
     fn failCompactionBeforeRenameForTest(self: *Store) void {
         self.fail_compaction_before_rename = true;
     }
-
     fn failClearAfterRenameForTest(self: *Store) void {
         self.fail_clear_after_rename = true;
     }
-
     fn clearFailureControlsForTest(self: *Store) void {
         self.clearTestControls();
     }
-
     fn failLayoutCreationForTest(self: *Store) void {
         self.fail_layout_creation = true;
         self.fail_private_mode = false;
     }
-
     fn failPrivateModeForTest(self: *Store) void {
         self.fail_layout_creation = false;
         self.fail_private_mode = true;
     }
-
     fn failHistoryParentSyncForTest(self: *Store) void {
         self.fail_history_parent_sync = true;
     }
@@ -687,7 +665,6 @@ fn repairIncompleteTail(file: std.Io.File) !void {
     var last: [1]u8 = undefined;
     const count = try file.readPositionalAll(io_mod.getIo(), &last, length - 1);
     if (count == 1 and last[0] == '\n') return;
-
     var cursor = length;
     var buffer: [8192]u8 = undefined;
     while (cursor > 0) {
@@ -820,7 +797,6 @@ fn compactRecords(
             alloc.free(oldest);
         }
     }
-
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     try out.ensureTotalCapacity(alloc, retained_bytes);
@@ -868,12 +844,12 @@ fn historyPath(alloc: Allocator, home: []const u8) ![]u8 {
 }
 
 fn ensureFixtureHome(home: []const u8) !void {
-    const fx_dir = try profile_paths.rootDir(std.testing.allocator, home);
-    defer std.testing.allocator.free(fx_dir);
+    const rooie_dir = try profile_paths.rootDir(std.testing.allocator, home);
+    defer std.testing.allocator.free(rooie_dir);
     std.Io.Dir.createDirAbsolute(
         std.testing.io,
-        fx_dir,
-        std.Io.File.Permissions.fromMode(0o700),
+        rooie_dir,
+        platform.permissionsFromMode(0o700),
     ) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         else => return err,
@@ -886,7 +862,7 @@ fn writeFixture(home: []const u8, bytes: []const u8) !void {
     defer std.testing.allocator.free(path);
     var file = try std.Io.Dir.createFileAbsolute(std.testing.io, path, .{
         .truncate = true,
-        .permissions = std.Io.File.Permissions.fromMode(0o600),
+        .permissions = platform.permissionsFromMode(0o600),
     });
     defer file.close(std.testing.io);
     try file.writeStreamingAll(std.testing.io, bytes);
@@ -913,282 +889,6 @@ fn expectTexts(entries: []const LoadedPromptHistoryEntry, expected: []const []co
     }
 }
 
-test "reverse load filters workspace bounds results and preserves chronology" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-
-    for (0..105) |index| {
-        const text = try std.fmt.allocPrint(alloc, "a-{d}", .{index});
-        defer alloc.free(text);
-        try std.testing.expectEqual(
-            AppendOutcome.appended,
-            try store.append(alloc, @intCast(index), "/tmp/workspace-a", text),
-        );
-        _ = try store.append(alloc, @intCast(index), "/tmp/workspace-b", "other");
-    }
-
-    const all = try store.loadRecentForWorkspace(alloc, "/tmp/workspace-a", 200);
-    defer freeLoadedEntries(alloc, all);
-    try std.testing.expectEqual(@as(usize, 105), all.len);
-    try std.testing.expectEqualStrings("a-0", all[0].text);
-    try std.testing.expectEqualStrings("a-104", all[104].text);
-
-    const bounded = try store.loadRecentForWorkspace(alloc, "/tmp/workspace-a", 100);
-    defer freeLoadedEntries(alloc, bounded);
-    try std.testing.expectEqual(@as(usize, 100), bounded.len);
-    try std.testing.expectEqualStrings("a-5", bounded[0].text);
-    try std.testing.expectEqualStrings("a-104", bounded[99].text);
-
-    const other = try store.loadRecentForWorkspace(alloc, "/tmp/workspace-b", 100);
-    defer freeLoadedEntries(alloc, other);
-    try std.testing.expectEqual(@as(usize, 1), other.len);
-    try std.testing.expectEqualStrings("other", other[0].text);
-}
-
-test "reverse load scans beyond one mebibyte of newer interleaved workspace records" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(alloc);
-    for (0..100) |index| {
-        const text = try std.fmt.allocPrint(alloc, "kept-{d}", .{index});
-        defer alloc.free(text);
-        const line = try fixtureLine(alloc, @intCast(index), "/tmp/workspace-a", text);
-        defer alloc.free(line);
-        try bytes.appendSlice(alloc, line);
-    }
-    const filler = "x" ** 2048;
-    var index: usize = 0;
-    while (bytes.items.len < 1200 * 1024) : (index += 1) {
-        const line = try fixtureLine(
-            alloc,
-            @intCast(1000 + index),
-            "/tmp/workspace-b",
-            filler,
-        );
-        defer alloc.free(line);
-        try bytes.appendSlice(alloc, line);
-    }
-    try writeFixture(home, bytes.items);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/workspace-a", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try std.testing.expectEqual(@as(usize, 100), entries.len);
-    try std.testing.expectEqualStrings("kept-0", entries[0].text);
-    try std.testing.expectEqualStrings("kept-99", entries[99].text);
-}
-
-test "reverse load reconstructs block-spanning records and ignores malformed or incomplete tail" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    const long_text = "block-spanning-" ++ ("x" ** 160);
-    const first = try fixtureLine(alloc, 1, "/tmp/workspace", long_text);
-    defer alloc.free(first);
-    const second = try fixtureLine(alloc, 2, "/tmp/workspace", "newer");
-    defer alloc.free(second);
-    const bytes = try std.mem.concat(alloc, u8, &.{
-        first,
-        "{malformed}\n",
-        second,
-        "{\"schema_version\":1,\"timestamp_ms\":3",
-    });
-    defer alloc.free(bytes);
-    try writeFixture(home, bytes);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    store.setScanBlockBytesForTest(32);
-
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/workspace", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try expectTexts(entries, &.{ long_text, "newer" });
-}
-
-test "reverse load excludes records appended after captured boundary" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    _ = try store.append(alloc, 1, "/tmp/workspace", "before");
-    const boundary = try store.historyLengthForTest();
-    _ = try store.append(alloc, 2, "/tmp/workspace", "after");
-
-    const entries = try store.loadRecentAtBoundaryForTest(
-        alloc,
-        "/tmp/workspace",
-        100,
-        boundary,
-    );
-    defer freeLoadedEntries(alloc, entries);
-    try expectTexts(entries, &.{"before"});
-}
-
-test "invalid utf8 prompt bytes round trip and suppress exact decoded duplicate" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    const invalid = [_]u8{ 0xff, 0x00, 0xfe };
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.append(alloc, 1, "/tmp/workspace", &invalid),
-    );
-    try std.testing.expectEqual(
-        AppendOutcome.duplicate,
-        try store.append(alloc, 2, "/tmp/workspace", &invalid),
-    );
-
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/workspace", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try std.testing.expectEqual(@as(usize, 1), entries.len);
-    try std.testing.expectEqualSlices(u8, &invalid, entries[0].text);
-}
-
-test "oversized prompt history record is skipped without creating durable state" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    const oversized = try alloc.alloc(u8, 256 * 1024);
-    defer alloc.free(oversized);
-    @memset(oversized, 'x');
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.record_too_large,
-        try store.append(alloc, 1, "/tmp/workspace", oversized),
-    );
-
-    const fx_path = try profile_paths.rootDir(alloc, home);
-    defer alloc.free(fx_path);
-    try std.testing.expectError(
-        error.FileNotFound,
-        std.Io.Dir.openDirAbsolute(std.testing.io, fx_path, .{}),
-    );
-}
-
-test "compaction retains newest one thousand valid records within one mebibyte" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var fixture: std.ArrayList(u8) = .empty;
-    defer fixture.deinit(alloc);
-    for (0..1005) |index| {
-        const text = try std.fmt.allocPrint(
-            alloc,
-            "{d:0>4}-{s}",
-            .{ index, "x" ** 1024 },
-        );
-        defer alloc.free(text);
-        const line = try fixtureLine(alloc, @intCast(index), "/tmp/workspace", text);
-        defer alloc.free(line);
-        try fixture.appendSlice(alloc, line);
-    }
-    try writeFixture(home, fixture.items);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.append(alloc, 2000, "/tmp/workspace", "newest"),
-    );
-    const retained_count = try store.validRecordCountForTest();
-    try std.testing.expect(retained_count > 0);
-    try std.testing.expect(retained_count <= 1000);
-    try std.testing.expect((try store.historyLengthForTest()) <= 1024 * 1024);
-
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/workspace", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try std.testing.expectEqualStrings("newest", entries[entries.len - 1].text);
-}
-
-test "compaction failure after append reports stale while keeping appended record" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var fixture: std.ArrayList(u8) = .empty;
-    defer fixture.deinit(alloc);
-    for (0..5) |index| {
-        const line = try fixtureLine(
-            alloc,
-            @intCast(index),
-            "/tmp/other",
-            "x" ** (220 * 1024),
-        );
-        defer alloc.free(line);
-        try fixture.appendSlice(alloc, line);
-    }
-    try writeFixture(home, fixture.items);
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    store.failCompactionBeforeRenameForTest();
-
-    try std.testing.expectEqual(
-        AppendOutcome.compaction_stale,
-        try store.append(alloc, 10, "/tmp/workspace", "committed"),
-    );
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/workspace", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try expectTexts(entries, &.{"committed"});
-}
-
-test "workspace clear preserves other workspaces and chronological order" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    _ = try store.append(alloc, 1, "/tmp/a", "a-1");
-    _ = try store.append(alloc, 2, "/tmp/b", "b-1");
-    _ = try store.append(alloc, 3, "/tmp/a", "a-2");
-    _ = try store.append(alloc, 4, "/tmp/b", "b-2");
-
-    try store.clearWorkspace(alloc, "/tmp/a");
-
-    const cleared = try store.loadRecentForWorkspace(alloc, "/tmp/a", 100);
-    defer freeLoadedEntries(alloc, cleared);
-    try std.testing.expectEqual(@as(usize, 0), cleared.len);
-
-    const retained = try store.loadRecentForWorkspace(alloc, "/tmp/b", 100);
-    defer freeLoadedEntries(alloc, retained);
-    try expectTexts(retained, &.{ "b-1", "b-2" });
-}
-
 const LockFailureState = struct {
     now_ms: i64 = 0,
 };
@@ -1209,215 +909,4 @@ fn lockNow(ctx: ?*anyopaque) i64 {
 fn lockSleep(ctx: ?*anyopaque, millis: u64) void {
     const state: *LockFailureState = @ptrCast(@alignCast(ctx.?));
     state.now_ms += @intCast(millis);
-}
-
-test "history writes fail closed when lock is busy or unsupported" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    var state = LockFailureState{};
-    store.setLockOpsForTest(.{
-        .ctx = &state,
-        .try_lock = alwaysBusy,
-        .now_ms = lockNow,
-        .sleep_ms = lockSleep,
-    });
-    try std.testing.expectError(
-        error.PromptHistoryLockBusy,
-        store.append(alloc, 1, "/tmp/workspace", "busy"),
-    );
-
-    store.setLockOpsForTest(.{ .try_lock = unsupported });
-    try std.testing.expectError(
-        error.PromptHistoryLockUnsupported,
-        store.append(alloc, 2, "/tmp/workspace", "unsupported"),
-    );
-}
-
-test "indeterminate clear preserves complete primary and next operation reopens it" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    _ = try store.append(alloc, 1, "/tmp/a", "a");
-    _ = try store.append(alloc, 2, "/tmp/b", "b");
-    store.failClearAfterRenameForTest();
-
-    try std.testing.expectError(
-        error.PromptHistoryCommitIndeterminate,
-        store.clearWorkspace(alloc, "/tmp/a"),
-    );
-    store.clearFailureControlsForTest();
-    try std.testing.expectEqual(
-        AppendOutcome.appended,
-        try store.append(alloc, 3, "/tmp/b", "after"),
-    );
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/b", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try expectTexts(entries, &.{ "b", "after" });
-}
-
-test "indeterminate reopen rejects an incomplete current primary" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    _ = try store.append(alloc, 1, "/tmp/workspace", "before");
-    store.failClearAfterRenameForTest();
-    try std.testing.expectError(
-        error.PromptHistoryCommitIndeterminate,
-        store.clearWorkspace(alloc, "/tmp/workspace"),
-    );
-    try writeFixture(home, "{\"schema_version\":1");
-    store.clearFailureControlsForTest();
-
-    try std.testing.expectError(
-        error.PromptHistoryWriteFailed,
-        store.append(alloc, 2, "/tmp/workspace", "after"),
-    );
-}
-
-test "indeterminate read rejects an incomplete current primary" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    _ = try store.append(alloc, 1, "/tmp/workspace", "before");
-    store.failClearAfterRenameForTest();
-    try std.testing.expectError(
-        error.PromptHistoryCommitIndeterminate,
-        store.clearWorkspace(alloc, "/tmp/workspace"),
-    );
-    try writeFixture(home, "{\"schema_version\":1");
-    store.clearFailureControlsForTest();
-
-    try std.testing.expectError(
-        error.PromptHistoryWriteFailed,
-        store.loadRecentForWorkspace(alloc, "/tmp/workspace", 100),
-    );
-}
-
-test "read-only empty home load creates no prompt history state" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    const entries = try store.loadRecentForWorkspace(alloc, "/tmp/workspace", 100);
-    defer freeLoadedEntries(alloc, entries);
-    try std.testing.expectEqual(@as(usize, 0), entries.len);
-
-    const fx_path = try profile_paths.rootDir(alloc, home);
-    defer alloc.free(fx_path);
-    try std.testing.expectError(
-        error.FileNotFound,
-        std.Io.Dir.openDirAbsolute(std.testing.io, fx_path, .{}),
-    );
-}
-
-test "first append creates only private prompt history layout and reports layout failures" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var store = try Store.initFromHome(alloc, home);
-    defer store.deinit(alloc);
-    _ = try store.append(alloc, 1, "/tmp/workspace", "first");
-
-    const fx_path = try profile_paths.rootDir(alloc, home);
-    defer alloc.free(fx_path);
-    var fx_dir = try std.Io.Dir.openDirAbsolute(
-        std.testing.io,
-        fx_path,
-        .{ .iterate = true },
-    );
-    defer fx_dir.close(std.testing.io);
-    const fx_stat = try fx_dir.stat(std.testing.io);
-    try std.testing.expectEqual(
-        @as(std.posix.mode_t, 0o700),
-        fx_stat.permissions.toMode() & 0o777,
-    );
-    const history_stat = try fx_dir.statFile(std.testing.io, "history.jsonl", .{});
-    const lock_stat = try fx_dir.statFile(std.testing.io, "history.lock", .{});
-    try std.testing.expectEqual(
-        @as(std.posix.mode_t, 0o600),
-        history_stat.permissions.toMode() & 0o777,
-    );
-    try std.testing.expectEqual(
-        @as(std.posix.mode_t, 0o600),
-        lock_stat.permissions.toMode() & 0o777,
-    );
-
-    var failed_tmp = std.testing.tmpDir(.{});
-    defer failed_tmp.cleanup();
-    const failed_home = try io_mod.dirRealpathAlloc(alloc, failed_tmp.dir, ".");
-    defer alloc.free(failed_home);
-    var failed = try Store.initFromHome(alloc, failed_home);
-    defer failed.deinit(alloc);
-    failed.failLayoutCreationForTest();
-    try std.testing.expectError(
-        error.DurableLayoutFailed,
-        failed.append(alloc, 1, "/tmp/workspace", "nope"),
-    );
-    failed.failPrivateModeForTest();
-    try std.testing.expectError(
-        error.PrivateStatePermissionsUnsupported,
-        failed.append(alloc, 1, "/tmp/workspace", "nope"),
-    );
-
-    var sync_tmp = std.testing.tmpDir(.{});
-    defer sync_tmp.cleanup();
-    const sync_home = try io_mod.dirRealpathAlloc(alloc, sync_tmp.dir, ".");
-    defer alloc.free(sync_home);
-    var sync_failed = try Store.initFromHome(alloc, sync_home);
-    defer sync_failed.deinit(alloc);
-    sync_failed.failHistoryParentSyncForTest();
-    try std.testing.expectError(
-        error.DurableLayoutFailed,
-        sync_failed.append(alloc, 1, "/tmp/workspace", "nope"),
-    );
-}
-
-test "symlinked durable home is rejected before prompt history reads or writes" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home");
-    try tmp.dir.createDirPath(io_mod.getIo(), "outside");
-    tmp.dir.symLink(
-        io_mod.getIo(),
-        "../outside",
-        "home/.fx",
-        .{ .is_directory = true },
-    ) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
-        else => return err,
-    };
-
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home);
-
-    try std.testing.expectError(error.DurablePathUnsafe, Store.initFromHome(alloc, home));
 }

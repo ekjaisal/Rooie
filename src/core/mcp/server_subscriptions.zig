@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -61,8 +81,6 @@ pub fn createToolSubscriptionWithResources(
             server.elicitation_capabilities.url,
     };
     if (!base_filters.any()) return null;
-    // Host-channel servers answer one request per exchange; list changes are
-    // picked up by catalog refresh instead of a long-lived subscription.
     if (server.config.acp_server_id != null) return null;
     const subscription_generation = server.next_subscription_generation;
     server.next_subscription_generation = std.math.add(
@@ -70,7 +88,6 @@ pub fn createToolSubscriptionWithResources(
         subscription_generation,
         1,
     ) catch return error.McpGenerationExhausted;
-
     const subscription = switch (server.config.transport) {
         .stdio => subscription: {
             const dispatcher = server.dispatcher orelse return error.McpConnectionClosed;
@@ -237,7 +254,6 @@ pub fn takeFinishedToolSubscription(
         return observed_reason;
     }
     previous.requestStop();
-
     try lockRwUntil(catalog_mutex, deadline, cancel_flag);
     var catalog_locked = true;
     defer if (catalog_locked) catalog_mutex.unlock(io_mod.getIo());
@@ -270,7 +286,6 @@ pub fn startToolSubscriptionGuarded(
     defer server.connection_lock.unlockShared(io_mod.getIo());
     var candidate: ?*tool_subscription.State = null;
     defer if (candidate) |subscription| subscription.stopAndDestroy();
-
     try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
     var commit_locked = true;
     defer if (commit_locked) server.catalog_commit_lock.unlock(io_mod.getIo());
@@ -282,7 +297,6 @@ pub fn startToolSubscriptionGuarded(
     catalog_locked = false;
     server.catalog_commit_lock.unlock(io_mod.getIo());
     commit_locked = false;
-
     candidate = try createToolSubscriptionWithResources(
         alloc,
         server,
@@ -294,7 +308,6 @@ pub fn startToolSubscriptionGuarded(
         },
     );
     if (candidate == null) return;
-
     try lockMutexUntil(&server.catalog_commit_lock, deadline, cancel_flag);
     commit_locked = true;
     try lockRwUntil(catalog_mutex, deadline, cancel_flag);

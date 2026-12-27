@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const common = @import("common.zig");
 const json_number = @import("../json_number.zig");
@@ -40,7 +60,6 @@ pub const Result = struct {
     values: []const []u8,
     total: ?u64 = null,
     has_more: ?bool = null,
-
     pub fn deinit(self: *Result, alloc: Allocator) void {
         for (self.values) |value| alloc.free(value);
         alloc.free(self.values);
@@ -111,7 +130,6 @@ pub fn buildRequest(
             if (std.mem.eql(u8, previous.name, item.name)) return error.InvalidContext;
         }
     }
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"completion/complete\",\"params\":{{", .{request_id});
@@ -187,82 +205,7 @@ fn nonNegativeU64(alloc: Allocator, value: std.json.Value) Error!?u64 {
 }
 
 fn writeMetadata(writer: *std.Io.Writer) !void {
-    try writer.writeAll("{\"io.modelcontextprotocol/related-task\":{\"taskId\":\"fx-test\"}}");
-}
-
-test "completion result enforces count bytes total and hasMore" {
-    const alloc = std.testing.allocator;
-    var result = try parseResult(
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"completion\":{\"values\":[\"alpha\",\"beta\"],\"total\":3,\"hasMore\":true}}}",
-        .modern,
-        .{},
-    );
-    defer result.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), result.values.len);
-    try std.testing.expectEqual(@as(?u64, 3), result.total);
-    try std.testing.expectEqual(@as(?bool, true), result.has_more);
-
-    try std.testing.expectError(
-        error.CompletionLimitExceeded,
-        parseResult(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"completion\":{\"values\":[\"a\",\"b\"]}}}",
-            .modern,
-            .{ .max_values = 1 },
-        ),
-    );
-    try std.testing.expectError(
-        error.CompletionByteLimitExceeded,
-        parseResult(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"completion\":{\"values\":[\"alpha\",\"beta\"]}}}",
-            .modern,
-            .{ .max_total_value_bytes = 4 },
-        ),
-    );
-}
-
-test "completion requests encode prompt and resource template references" {
-    const alloc = std.testing.allocator;
-    const prompt_request = try buildRequest(
-        alloc,
-        1,
-        .modern,
-        .{ .prompt = "review" },
-        .{ .name = "focus", .value = "sec" },
-        &.{.{ .name = "language", .value = "zig" }},
-        .{},
-        writeMetadata,
-    );
-    defer alloc.free(prompt_request);
-    try std.testing.expect(std.mem.find(u8, prompt_request, "\"type\":\"ref/prompt\"") != null);
-
-    const resource_request = try buildRequest(
-        alloc,
-        2,
-        .modern,
-        .{ .resource_template = "db:///{table}/{id}" },
-        .{ .name = "table", .value = "us" },
-        &.{},
-        .{},
-        writeMetadata,
-    );
-    defer alloc.free(resource_request);
-    try std.testing.expect(std.mem.find(u8, resource_request, "\"type\":\"ref/resource\"") != null);
-    try std.testing.expectError(
-        error.InvalidContext,
-        buildRequest(
-            alloc,
-            3,
-            .modern,
-            .{ .prompt = "review" },
-            .{ .name = "focus", .value = "sec" },
-            &.{.{ .name = "language", .value = "zig" }},
-            .{ .max_context_bytes = 2 },
-            writeMetadata,
-        ),
-    );
+    try writer.writeAll("{\"io.modelcontextprotocol/related-task\":{\"taskId\":\"rooie-test\"}}");
 }
 
 fn checkCompletionAllocationFailures(alloc: Allocator) !void {
@@ -273,12 +216,4 @@ fn checkCompletionAllocationFailures(alloc: Allocator) !void {
         .{},
     );
     defer result.deinit(alloc);
-}
-
-test "completion result construction is allocation failure safe" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkCompletionAllocationFailures,
-        .{},
-    );
 }

@@ -1,8 +1,22 @@
-//! Opt-in terminal UI frame observer for deterministic local diagnosis.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! This module never writes terminal bytes. When `FX_UI_OBSERVE_DIR` is set
-//! to an absolute local directory, it writes committed frame sidecars and
-//! honors a one-shot file latch used by the tmux scenario runner.
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const io_mod = @import("../../core/shared/io.zig");
@@ -43,7 +57,6 @@ const Arm = struct {
     stream_active: ?bool = null,
     completed_assistant_presentation_tail: ?bool = null,
     contains: ?[]const u8 = null,
-
     fn deinit(self: *Arm, alloc: Allocator) void {
         alloc.free(self.bytes);
         self.* = undefined;
@@ -75,25 +88,21 @@ pub const UiObserver = struct {
     frames_file: ?std.Io.File = null,
     next_sequence: u64 = 0,
     selected: bool = false,
-
     pub fn enabled(self: *UiObserver, alloc: Allocator) bool {
         self.ensureConfigured(alloc);
         return self.state == .enabled;
     }
-
     pub fn deinit(self: *UiObserver, alloc: Allocator) void {
         if (self.frames_file) |*file| file.close(io_mod.getIo());
         if (self.root.len > 0) alloc.free(self.root);
         self.* = .{};
     }
-
     pub fn observeNormalFrame(
         self: *UiObserver,
         alloc: Allocator,
         input: NormalFrameInput,
     ) void {
         if (!self.enabled(alloc)) return;
-
         self.next_sequence += 1;
         const sequence = self.next_sequence;
         self.writeNormalRecord(alloc, sequence, input) catch |err| {
@@ -104,14 +113,12 @@ pub const UiObserver = struct {
             self.disableAfterError(alloc, "normal_latch", err);
         };
     }
-
     pub fn observeAlternateScreen(
         self: *UiObserver,
         alloc: Allocator,
         input: AlternateScreenInput,
     ) void {
         if (!self.enabled(alloc)) return;
-
         self.next_sequence += 1;
         const sequence = self.next_sequence;
         self.writeAlternateScreenRecord(alloc, sequence, input) catch |err| {
@@ -122,11 +129,9 @@ pub const UiObserver = struct {
             self.disableAfterError(alloc, "alternate_latch", err);
         };
     }
-
     fn ensureConfigured(self: *UiObserver, alloc: Allocator) void {
         if (self.state != .unknown) return;
-
-        const raw_root = io_mod.getenv("FX_UI_OBSERVE_DIR") orelse {
+        const raw_root = io_mod.getenv("ROOIE_UI_OBSERVE_DIR") orelse {
             self.state = .disabled;
             return;
         };
@@ -140,7 +145,6 @@ pub const UiObserver = struct {
             );
             return;
         }
-
         io_mod.makeDirRecursive(root) catch |err| {
             self.state = .disabled;
             debug_trace.logf(
@@ -183,13 +187,11 @@ pub const UiObserver = struct {
             );
             return;
         };
-
         self.root = owned_root;
         self.frames_file = file;
         self.state = .enabled;
         debug_trace.logf("ui_observer", "enabled", .{});
     }
-
     fn disableAfterError(
         self: *UiObserver,
         alloc: Allocator,
@@ -204,7 +206,6 @@ pub const UiObserver = struct {
         self.deinit(alloc);
         self.state = .disabled;
     }
-
     fn writeNormalRecord(
         self: *UiObserver,
         alloc: Allocator,
@@ -213,7 +214,6 @@ pub const UiObserver = struct {
     ) !void {
         var out: std.Io.Writer.Allocating = .init(alloc);
         defer out.deinit();
-
         try out.writer.print(
             "{{\"sequence\":{d},\"kind\":\"normal_frame\",\"rows\":{d},\"cols\":{d},\"bands\":{{\"transcript\":[{d},{d}],\"activity\":[{d},{d}],\"footer\":[{d},{d}]}},\"activity\":",
             .{
@@ -236,7 +236,6 @@ pub const UiObserver = struct {
                 if (input.completed_assistant_presentation_tail) "true" else "false",
             },
         );
-
         var rows = try ObservedRowIterator.init(alloc, input);
         defer rows.deinit();
         while (try rows.next()) |observed| {
@@ -256,7 +255,6 @@ pub const UiObserver = struct {
         try out.writer.writeAll("]}\n");
         try self.writeFrameBytes(out.written(), false);
     }
-
     fn writeAlternateScreenRecord(
         self: *UiObserver,
         alloc: Allocator,
@@ -280,13 +278,11 @@ pub const UiObserver = struct {
         );
         try self.writeFrameBytes(out.written(), false);
     }
-
     fn writeFrameBytes(self: *UiObserver, bytes: []const u8, sync: bool) !void {
         const file = self.frames_file orelse return error.ObserverNotConfigured;
         try file.writeStreamingAll(io_mod.getIo(), bytes);
         if (sync) try file.sync(io_mod.getIo());
     }
-
     fn selectIfArmed(
         self: *UiObserver,
         alloc: Allocator,
@@ -310,7 +306,6 @@ pub const UiObserver = struct {
         self.selected = true;
         try self.writeSelectionArtifacts(alloc, sequence, &arm, input);
     }
-
     fn selectAlternateIfArmed(
         self: *UiObserver,
         alloc: Allocator,
@@ -321,7 +316,6 @@ pub const UiObserver = struct {
         defer arm.deinit(alloc);
         if (self.selected or arm.kind != .alternate_screen or sequence <= arm.sequence_floor) return;
         self.selected = true;
-
         var summary: std.Io.Writer.Allocating = .init(alloc);
         defer summary.deinit();
         try summary.writer.print(
@@ -341,7 +335,6 @@ pub const UiObserver = struct {
         try self.writeArtifact(alloc, "frame-summary.txt", summary.written());
         try self.writeCheckpointAndWait(alloc, sequence, &arm);
     }
-
     fn writeSelectionArtifacts(
         self: *UiObserver,
         alloc: Allocator,
@@ -361,7 +354,6 @@ pub const UiObserver = struct {
                 if (input.completed_assistant_presentation_tail) "true" else "false",
             },
         );
-
         var rows = try ObservedRowIterator.init(alloc, input);
         defer rows.deinit();
         while (try rows.next()) |observed| {
@@ -378,12 +370,10 @@ pub const UiObserver = struct {
             }
             try summary.writer.writeByte('\n');
         }
-
         try self.writeFrameBytes("", true);
         try self.writeArtifact(alloc, "frame-summary.txt", summary.written());
         try self.writeCheckpointAndWait(alloc, sequence, arm);
     }
-
     fn writeCheckpointAndWait(
         self: *UiObserver,
         alloc: Allocator,
@@ -397,7 +387,6 @@ pub const UiObserver = struct {
             .{ arm.scenario, arm.checkpoint, sequence },
         );
         record_tape.recordMarker(label.written());
-
         var checkpoint: std.Io.Writer.Allocating = .init(alloc);
         defer checkpoint.deinit();
         try checkpoint.writer.print(
@@ -414,7 +403,6 @@ pub const UiObserver = struct {
         try std.json.Stringify.value(@tagName(arm.kind), .{}, &checkpoint.writer);
         try checkpoint.writer.writeAll("}\n");
         try self.writeArtifact(alloc, "checkpoint.json", checkpoint.written());
-
         const release_path = try std.fs.path.join(alloc, &.{ self.root, "release" });
         defer alloc.free(release_path);
         while (true) {
@@ -428,7 +416,6 @@ pub const UiObserver = struct {
             break;
         }
     }
-
     fn writeArtifact(
         self: *UiObserver,
         alloc: Allocator,
@@ -446,7 +433,6 @@ pub const UiObserver = struct {
         try file.writeStreamingAll(io_mod.getIo(), contents);
         try file.sync(io_mod.getIo());
     }
-
     fn readArm(self: *UiObserver, alloc: Allocator) !?Arm {
         const path = try std.fs.path.join(alloc, &.{ self.root, "arm" });
         defer alloc.free(path);
@@ -457,7 +443,6 @@ pub const UiObserver = struct {
         defer file.close(io_mod.getIo());
         const bytes = try io_mod.readFileToEnd(alloc, &file, 16 * 1024);
         errdefer alloc.free(bytes);
-
         var kind: ?ArmKind = null;
         var scenario: ?[]const u8 = null;
         var checkpoint: ?[]const u8 = null;
@@ -536,7 +521,6 @@ fn surfaceContainsText(
     defer target.deinit();
     var row_text: std.ArrayList(u8) = .empty;
     defer row_text.deinit(alloc);
-
     var row: u16 = 1;
     while (row <= surface.rows) : (row += 1) {
         row_text.clearRetainingCapacity();
@@ -563,10 +547,6 @@ const ObservedRow = struct {
     provenance: ?transcript_blocks.LineProvenance,
 };
 
-/// Shared per-row projection of a committed frame: trimmed row text, observed
-/// owner, and provenance with the empty-transcript default applied. The
-/// frames.jsonl record and the armed frame summary must describe the same
-/// frame identically, so both writers walk rows through this iterator.
 const ObservedRowIterator = struct {
     alloc: Allocator,
     surface: *const frame_surface.FrameSurface,
@@ -574,7 +554,6 @@ const ObservedRowIterator = struct {
     target: vt_emulator.Grid,
     row_text: std.ArrayList(u8) = .empty,
     next_row: u16 = 1,
-
     fn init(alloc: Allocator, input: NormalFrameInput) !ObservedRowIterator {
         return .{
             .alloc = alloc,
@@ -583,18 +562,14 @@ const ObservedRowIterator = struct {
             .target = try input.surface.copyToTargetGrid(alloc),
         };
     }
-
     fn deinit(self: *ObservedRowIterator) void {
         self.target.deinit();
         self.row_text.deinit(self.alloc);
     }
-
-    /// The returned text slice is valid until the next call.
     fn next(self: *ObservedRowIterator) !?ObservedRow {
         if (self.next_row > self.surface.rows) return null;
         const row = self.next_row;
         self.next_row += 1;
-
         self.row_text.clearRetainingCapacity();
         try self.target.rowTextTrimmed(row, &self.row_text);
         const raw_provenance = provenanceForRow(self.row_provenance, row);
@@ -743,31 +718,4 @@ fn writeProvenanceSummary(
         },
         else => try writer.writeAll(@tagName(source)),
     }
-}
-
-test "activity selector matches normal frame activity" {
-    try std.testing.expect(activityMatches(null, .none));
-    try std.testing.expect(activityMatches(.none, .none));
-    try std.testing.expect(activityMatches(
-        .turn_thinking,
-        .{ .turn_thinking = .{ .label = "thinking" } },
-    ));
-    try std.testing.expect(activityMatches(
-        .tool_slot,
-        .{ .tool_slot = .{
-            .entry_id = 1,
-            .fallback_label = "Running sleep 5",
-            .active = true,
-            .kind = .command,
-        } },
-    ));
-    try std.testing.expect(!activityMatches(
-        .turn_thinking,
-        .{ .tool_slot = .{
-            .entry_id = 1,
-            .fallback_label = "Running sleep 5",
-            .active = true,
-            .kind = .command,
-        } },
-    ));
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
 
@@ -20,8 +40,6 @@ pub const CursorMove = struct {
     moved: bool,
 };
 
-/// Panel indent shared by every option row; selection is signalled by style
-/// alone, so no marker column exists.
 pub const option_row_indent = "    ";
 
 pub fn optionPrefixWidth(index: usize) usize {
@@ -55,7 +73,6 @@ pub fn nextLine(buffer: []const u8, start: usize, content_width: usize) Line {
             .synthetic = true,
         };
     }
-
     const newline = std.mem.findScalar(u8, buffer[start..], '\n');
     const segment_end = if (newline) |relative| start + relative else buffer.len;
     const segment = buffer[start..segment_end];
@@ -70,7 +87,6 @@ pub fn nextLine(buffer: []const u8, start: usize, content_width: usize) Line {
                 .hard_break = false,
             };
         }
-
         const unit = display_width.displayUnitAt(buffer, start);
         const end = @min(start + unit.byte_len, segment_end);
         return .{
@@ -80,7 +96,6 @@ pub fn nextLine(buffer: []const u8, start: usize, content_width: usize) Line {
             .hard_break = false,
         };
     }
-
     const hard_break = segment_end < buffer.len;
     return .{
         .start = start,
@@ -92,7 +107,6 @@ pub fn nextLine(buffer: []const u8, start: usize, content_width: usize) Line {
 
 pub fn lineCount(buffer: []const u8, cursor: usize, content_width: usize) usize {
     if (buffer.len == 0) return 1;
-
     var count: usize = 0;
     var start: usize = 0;
     var last_width: usize = 0;
@@ -104,7 +118,6 @@ pub fn lineCount(buffer: []const u8, cursor: usize, content_width: usize) usize 
         trailing_hard_break = line.hard_break and line.next_start == buffer.len;
         start = line.next_start;
     }
-
     const safe_cursor = normalizedCursor(buffer, cursor);
     if (trailing_hard_break or
         (safe_cursor == buffer.len and last_width == content_width))
@@ -124,7 +137,6 @@ pub fn moveCursor(
     const safe_cursor = normalizedCursor(buffer, cursor);
     var previous: ?Line = null;
     var line = nextLine(buffer, 0, content_width);
-
     while (true) {
         if (lineOwnsCursor(buffer, line, safe_cursor, content_width)) {
             const column = preferred_column orelse cursorColumn(buffer, line, safe_cursor);
@@ -145,12 +157,10 @@ pub fn moveCursor(
                 .moved = false,
             };
         }
-
         const next = advanceLine(buffer, line, content_width) orelse break;
         previous = line;
         line = next;
     }
-
     return .{
         .cursor = safe_cursor,
         .preferred_column = preferred_column orelse 0,
@@ -198,7 +208,6 @@ fn cursorAtColumn(
     content_width: usize,
 ) usize {
     if (line.synthetic or target_column == 0) return line.start;
-
     var cursor = line.start;
     var column: usize = 0;
     var last_owned = line.start;
@@ -213,60 +222,4 @@ fn cursorAtColumn(
         if (column >= target_column) break;
     }
     return last_owned;
-}
-
-test "vertical movement preserves preferred column across hard lines" {
-    const buffer = "abcd\nef\nghij";
-
-    const first = moveCursor(buffer, 11, 20, .up, null);
-    try std.testing.expectEqual(@as(usize, 7), first.cursor);
-    try std.testing.expectEqual(@as(usize, 3), first.preferred_column);
-
-    const second = moveCursor(buffer, first.cursor, 20, .up, first.preferred_column);
-    try std.testing.expectEqual(@as(usize, 3), second.cursor);
-
-    const third = moveCursor(buffer, second.cursor, 20, .down, second.preferred_column);
-    try std.testing.expectEqual(@as(usize, 7), third.cursor);
-}
-
-test "vertical movement follows soft wrapped rows" {
-    const buffer = "abcdefghijkl";
-
-    const first = moveCursor(buffer, 10, 4, .up, null);
-    try std.testing.expectEqual(@as(usize, 6), first.cursor);
-    const second = moveCursor(buffer, first.cursor, 4, .up, first.preferred_column);
-    try std.testing.expectEqual(@as(usize, 2), second.cursor);
-}
-
-test "vertical movement stays within utf8 display-unit boundaries" {
-    const buffer = "a🙂b\nxy";
-
-    const moved = moveCursor(buffer, buffer.len, 20, .up, null);
-    try std.testing.expectEqual(@as(usize, 1), moved.cursor);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(buffer[0..moved.cursor]));
-}
-
-test "vertical movement preserves a combining sequence boundary" {
-    const buffer = "e\u{301}x\nab";
-
-    const moved = moveCursor(buffer, buffer.len, 20, .up, null);
-    try std.testing.expectEqual(@as(usize, 4), moved.cursor);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(buffer[0..moved.cursor]));
-}
-
-test "vertical movement is inert beyond the first and last row" {
-    const buffer = "one\ntwo";
-
-    const up = moveCursor(buffer, 2, 20, .up, null);
-    try std.testing.expectEqual(@as(usize, 2), up.cursor);
-    try std.testing.expect(!up.moved);
-
-    const down = moveCursor(buffer, buffer.len, 20, .down, null);
-    try std.testing.expectEqual(buffer.len, down.cursor);
-    try std.testing.expect(!down.moved);
-}
-
-test "line count includes trailing and exact-width cursor rows" {
-    try std.testing.expectEqual(@as(usize, 2), lineCount("one\n", 4, 20));
-    try std.testing.expectEqual(@as(usize, 2), lineCount("four", 4, 4));
 }

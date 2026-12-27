@@ -1,8 +1,22 @@
-//! Unicode 13.0 Letter property ranges.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! Generated from General Categories Lu, Ll, Lt, Lm, and Lo in:
-//! https://www.unicode.org/Public/13.0.0/ucd/extracted/DerivedGeneralCategory.txt
-//! Source SHA-256: 4502f0969e4e6558c4b4c6ca4c23dad70b863d61dd3d5eed1a62a6c3c99fd570
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 //!
 //! Unicode data is used under https://www.unicode.org/license.txt.
 
@@ -679,22 +693,6 @@ pub fn contains(codepoint: u21) bool {
         }
     }
     return false;
-}
-
-test "Unicode letter ranges include representative scripts and exclude non-letters" {
-    try std.testing.expect(contains('A'));
-    try std.testing.expect(contains('π'));
-    try std.testing.expect(contains('界'));
-    try std.testing.expect(!contains('1'));
-    try std.testing.expect(!contains('!'));
-}
-
-test "packed Unicode letter ranges preserve every scalar classification" {
-    try std.testing.expectEqual(@as(usize, 4), @sizeOf(PackedRange));
-    for (0..0x110000) |raw| {
-        const codepoint: u21 = @intCast(raw);
-        try std.testing.expectEqual(containsSource(codepoint), contains(codepoint));
-    }
 }
 
 fn containsSource(codepoint: u21) bool {

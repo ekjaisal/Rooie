@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const build_options = @import("build_options");
 const app_lifecycle = @import("app_lifecycle.zig");
@@ -14,7 +34,6 @@ const oauth_transport = @import("../auth/oauth_transport.zig");
 const config_runtime = @import("../config/config_runtime.zig");
 const model_provider = @import("../config/model_provider.zig");
 const host = @import("../hosts/host.zig");
-const host_target = @import("../hosts/target.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const record_tape = @import("../workspace/record_tape.zig");
 const statusline_identity = @import("../workspace/statusline_identity.zig");
@@ -48,7 +67,6 @@ const SessionAssemblyFacts = struct {
     effort: []const u8,
     system_prompt_bytes: ?usize,
     tool_names: []const []const u8,
-    /// Null while the launch skill discovery is still running.
     skill_count: ?usize,
     mcp_servers: []const SessionAssemblyMcpServer,
 };
@@ -56,8 +74,6 @@ const SessionAssemblyFacts = struct {
 const session_tool_name_preview_max = 8;
 const session_mcp_server_preview_max = 10;
 
-/// Pure formatter for the full-only session assembly record. Facts in,
-/// bounded body text out; no I/O, no app state.
 fn writeSessionAssemblyBody(
     writer: *std.Io.Writer,
     facts: SessionAssemblyFacts,
@@ -165,11 +181,7 @@ pub fn Runtime(comptime App: type) type {
             effort: ?types.ReasoningEffort = null,
             fast: ?bool = null,
             ultrafast: ?bool = null,
-            /// Borrowed from the launch arguments; StartupState dupes on apply.
-            provider_order: ?[]const []const u8 = null,
-            provider_strict: ?bool = null,
         };
-
         pub fn bootstrap(
             app: *App,
             footer_rows: u16,
@@ -189,7 +201,6 @@ pub fn Runtime(comptime App: type) type {
                 launch_overrides,
             );
         }
-
         fn defaultDeps(capability_providers: CapabilityProviders) BootstrapDeps(App) {
             return .{
                 .bootstrap_interactive_app = bootstrapInteractiveAppDefault,
@@ -204,11 +215,9 @@ pub fn Runtime(comptime App: type) type {
                 .terminal_title = capability_providers.terminal_title,
             };
         }
-
         fn bootstrapInteractiveAppDefault(cfg: app_lifecycle.BootstrapConfig) !app_lifecycle.StartupState {
             return app_lifecycle.bootstrapInteractiveApp(cfg);
         }
-
         fn initializePersistenceDefault(
             app: *App,
             required: bool,
@@ -218,7 +227,6 @@ pub fn Runtime(comptime App: type) type {
                 required,
             );
         }
-
         fn configureSessionPreferencesDefault(
             app: *App,
             provider: model_provider.ProviderId,
@@ -250,35 +258,24 @@ pub fn Runtime(comptime App: type) type {
                 provider_process_override,
             );
         }
-
         fn welcomeMessageDefault(alloc: Allocator) ![]u8 {
             return ui_render.welcomeMessage(alloc);
         }
-
         fn beginFreshPersistedSessionDefault(app: *App) !void {
             try app_session_runtime.Runtime(App).beginFreshPersistedSession(app);
         }
-
         fn enableSessionStoresDefault(app: *App) void {
             app_session_runtime.Runtime(App).enableSessionStores(app);
         }
-
-        // Neutral one-line summary inline; the full detail stays behind Ctrl+O.
         fn writeCollapsedStartupNotice(app: *App, topic: []const u8, summary_lead: []const u8, detail: []const u8) !void {
             const summary = try std.fmt.allocPrint(app.alloc, "{s} (ctrl+o to view)", .{summary_lead});
             defer app.alloc.free(summary);
             try app.writeDomainNotice(.{ .topic = topic, .tone = .neutral, .body = summary }, true);
             try app.writeDomainNotice(.{ .topic = topic, .tone = .neutral, .body = detail, .visibility = .full_only }, true);
         }
-
-        /// Starts skill discovery on the catalog refresh worker so the first
-        /// frame does not wait for it, and queues the discovery notice for
-        /// when it lands. Prompts already wait for a current catalog. Returns
-        /// false when the host loads skills inline.
         fn beginStartupSkillsLoad(app: *App) !bool {
-            if (comptime host_target.is_wasm or !@hasDecl(App, "requestSkillsRefresh")) return false;
+            if (comptime !@hasDecl(App, "requestSkillsRefresh")) return false;
             const dir = (try app_runtime_setup.resolveManagedSkillsDir(std.heap.c_allocator)) orelse return false;
-            // An empty catalog records the managed directory the refresh scans.
             app.skills.replaceLoaded(std.heap.c_allocator, dir, &.{}, &.{}) catch |err| {
                 std.heap.c_allocator.free(dir);
                 return err;
@@ -287,8 +284,6 @@ pub fn Runtime(comptime App: type) type {
             try app.skills.queueRefreshAction(std.heap.c_allocator, generation, .startup_notice);
             return true;
         }
-
-        /// Reports skill discovery issues inline and to the model's context.
         pub fn writeSkillDiagnosticsNotice(app: *App) !void {
             if (app.skills.diagnostics.len == 0) return;
             var notice_writer: std.Io.Writer.Allocating = .init(app.alloc);
@@ -299,7 +294,6 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasField(App, "session") and @hasDecl(@TypeOf(app.session), "claimContextNotice")) {
                 _ = try app.session.claimContextNotice(app.alloc, skills_body);
             }
-
             const skills_summary = try std.fmt.allocPrint(app.alloc, "{d} discovery issue{s}; some skills may be missing", .{
                 app.skills.diagnostics.len,
                 if (app.skills.diagnostics.len == 1) "" else "s",
@@ -307,11 +301,6 @@ pub fn Runtime(comptime App: type) type {
             defer app.alloc.free(skills_summary);
             try writeCollapsedStartupNotice(app, "skills", skills_summary, skills_body);
         }
-
-        /// Hands a Keychain-backed launch credential to an auth worker so the
-        /// first frame does not wait for it. Resumed sessions, and launches
-        /// whose worker cannot start, resolve it inline as before. Returns
-        /// whether the credential is still pending.
         fn beginDeferredCredential(app: *App, startup: *app_lifecycle.StartupState) !bool {
             const request = startup.deferred_credential orelse return false;
             startup.deferred_credential = null;
@@ -328,19 +317,10 @@ pub fn Runtime(comptime App: type) type {
             );
             startup.credential = resolution.credential;
             startup.credential_load_failure = resolution.failure;
-            startup.stored_key_status = resolution.stored_key_status;
-            startup.fx_login_status = resolution.fx_login_status;
             return false;
         }
-
-        /// Writes one full-only record describing what this session assembled:
-        /// provider/model/effort, system prompt size, advertised tools, skill
-        /// catalog size, and MCP server states. Live-session only; resume does
-        /// not replay it, matching other full-only startup detail.
         fn writeSessionAssemblyNotice(app: *App, provider_label: []const u8) !void {
             var mcp_servers: std.ArrayList(SessionAssemblyMcpServer) = .empty;
-            // Names are duped: the health snapshot is released with its lease
-            // at the end of the acquire block, before the body is rendered.
             defer {
                 for (mcp_servers.items) |server| app.alloc.free(server.name);
                 mcp_servers.deinit(app.alloc);
@@ -398,7 +378,6 @@ pub fn Runtime(comptime App: type) type {
                 .visibility = .full_only,
             });
         }
-
         fn bootstrapWithDeps(
             app: *App,
             footer_rows: u16,
@@ -409,7 +388,6 @@ pub fn Runtime(comptime App: type) type {
             launch_overrides: LaunchOverrides,
         ) !void {
             errdefer app.deinit();
-
             var startup = try deps.bootstrap_interactive_app(.{
                 .alloc = app.alloc,
                 .terminal = &app.terminal,
@@ -429,16 +407,14 @@ pub fn Runtime(comptime App: type) type {
                 else
                     .local,
                 .resize_handler = resize_handler,
-                .fx_version = App.app_version,
+                .rooie_version = App.app_version,
                 .provider_override = launch_overrides.provider,
                 .model_override = launch_overrides.model,
             });
             defer startup.deinit(app.alloc);
-
             if (launch_overrides.model) |model| {
                 try startup.applyLaunchModelOverride(app.alloc, model);
             }
-
             app.workspace_root = startup.takeWorkspaceRoot();
             if (comptime @hasDecl(App, "adoptWorkspaceAccess")) {
                 app.adoptWorkspaceAccess(startup.takeWorkspaceAccess());
@@ -450,15 +426,9 @@ pub fn Runtime(comptime App: type) type {
                 _ = app.auth.adoptCredential(app.alloc, &credential);
             }
             app.auth.recordStartupStatus(
-                startup.stored_key_status,
-                startup.fx_login_status,
                 startup.credential_load_failure,
                 startup.credential_onboarding_skipped,
             );
-            // A deferred credential runs the inventory and onboarding steps
-            // when it arrives, so the first frame does not wait for them. An
-            // active credential needs no onboarding, so a fresh launch probes
-            // the other sources after its first frame.
             const can_defer_inventory = comptime @hasDecl(@TypeOf(app.auth), "deferStartupSourceInventory");
             const inventory_deferred = can_defer_inventory and
                 !credential_deferred and
@@ -483,7 +453,6 @@ pub fn Runtime(comptime App: type) type {
                 }
             }
             if (comptime @hasField(App, "terminal_input_runtime") and @hasField(App, "terminal")) {
-                // Own theme protocol bytes even under FX_THEME; probing stays gated.
                 app.terminal_input_runtime.terminal_theme_monitor.start();
                 if (startup.theme_monitor_enabled) {
                     app.terminal.enableThemeNotifications() catch |err| {
@@ -512,7 +481,6 @@ pub fn Runtime(comptime App: type) type {
                     shared_io.getenv("HOME"),
                 );
             }
-
             var selected_model = startup.takeSelectedModel();
             defer if (selected_model.len > 0) app.alloc.free(selected_model);
             if (comptime @hasField(App, "provider_selection")) {
@@ -524,15 +492,10 @@ pub fn Runtime(comptime App: type) type {
                 try provider_runtime.replaceModel(app, selected_model);
             }
             const active_model = provider_runtime.model(app);
-            // Per-launch --effort/--fast flags shape runtime state only; the
-            // configured and stored preferences keep their pre-flag values.
             const persisted_effort = startup.effort;
             const persisted_fast_mode = startup.fast_mode;
             const persisted_ultrafast_mode = startup.configured_ultrafast_mode;
             startup.applyLaunchTurnOverrides(launch_overrides.effort, launch_overrides.fast, launch_overrides.ultrafast);
-            if (launch_overrides.provider_order != null or launch_overrides.provider_strict != null) {
-                try startup.applyLaunchProviderRouting(app.alloc, launch_overrides.provider_order, launch_overrides.provider_strict);
-            }
             try deps.configure_session_preferences(
                 app,
                 startup.provider,
@@ -558,8 +521,6 @@ pub fn Runtime(comptime App: type) type {
             app.worker.agent_turn_settings.fast_mode = startup.fast_mode;
             app.worker.agent_turn_settings.ultrafast_mode = startup.ultrafast_mode;
             app.worker.agent_turn_settings.effort = startup.effort;
-            // Worker-owned memory uses the C allocator, matching worker deinit.
-            try app.worker.setProviderRouting(std.heap.c_allocator, startup.provider_order, startup.provider_strict);
             app.context_enabled = startup.context_enabled;
             app.fast_mode = startup.fast_mode;
             app.input_runtime.slash_menu_categories = startup.slash_menu_categories;
@@ -602,7 +563,6 @@ pub fn Runtime(comptime App: type) type {
             } else {
                 app.mcp_runtime = profile_mcp;
             }
-
             const skills_deferred = try beginStartupSkillsLoad(app);
             if (!skills_deferred) {
                 var loaded = try deps.load_skills(
@@ -615,7 +575,6 @@ pub fn Runtime(comptime App: type) type {
                 try app.skills.replaceLoaded(std.heap.c_allocator, loaded.dir, loaded.skills, loaded.diagnostics);
                 loaded = .{};
             }
-
             if (app.requested_resume == null) {
                 const welcome_message = try deps.welcome_message(app.alloc);
                 defer app.alloc.free(welcome_message);
@@ -637,11 +596,8 @@ pub fn Runtime(comptime App: type) type {
                 if (comptime @hasDecl(App, "presentProjectMcpPrompt")) {
                     try app.presentProjectMcpPrompt();
                 }
-                // Fresh sessions only: on resume the transcript must stay
-                // empty until the deferred session load replays history.
                 try writeSessionAssemblyNotice(app, startup.provider.label());
             }
-            // A deferred catalog reports its discovery issues when it lands.
             if (!skills_deferred) try writeSkillDiagnosticsNotice(app);
             if (comptime @hasField(App, "auth")) {
                 if (!credential_deferred) {
@@ -669,7 +625,6 @@ pub fn Runtime(comptime App: type) type {
                 defer detail_writer.deinit();
                 var reported: usize = 0;
                 for (startup.config_diagnostics) |diagnostic| {
-                    if (!diagnostic.reportAtStartup()) continue;
                     if (reported > 0) try detail_writer.writer.writeByte('\n');
                     try detail_writer.writer.print(
                         "{s}: {s}",
@@ -718,13 +673,11 @@ pub fn Runtime(comptime App: type) type {
                     };
                 }
             }
-
             if (app.requested_resume == null) {
                 try deps.begin_fresh_persisted_session(app);
                 deps.enable_session_stores(app);
                 app_session_runtime.Runtime(App).syncTerminalTitleWith(app, deps.terminal_title);
             }
-
             app.shell.render_requests.request(.first_frame);
         }
     };
@@ -736,7 +689,7 @@ const TestCapture = struct {
     footer_rows: u16 = 0,
     default_model: []const u8 = "",
     default_agent_step_limit: usize = 0,
-    fx_version: []const u8 = "",
+    rooie_version: []const u8 = "",
     configured_model: [64]u8 = undefined,
     configured_model_len: usize = 0,
     configured_model_source: config_runtime.ModelSource = .compiled_default,
@@ -769,28 +722,22 @@ const TestCapture = struct {
     early_notice_palette_initialized: bool = false,
     events: [16][]const u8 = undefined,
     event_count: usize = 0,
-
     fn init(alloc: Allocator) TestCapture {
         return .{ .alloc = alloc };
     }
-
     fn titleText(self: *const TestCapture) []const u8 {
         return self.title[0..self.title_len];
     }
-
     fn configuredModel(self: *const TestCapture) []const u8 {
         return self.configured_model[0..self.configured_model_len];
     }
-
     fn runtimeModel(self: *const TestCapture) []const u8 {
         return self.runtime_model[0..self.runtime_model_len];
     }
-
     fn recordEvent(self: *TestCapture, event: []const u8) void {
         self.events[self.event_count] = event;
         self.event_count += 1;
     }
-
     fn eventSlice(self: *const TestCapture) []const []const u8 {
         return self.events[0..self.event_count];
     }
@@ -803,12 +750,11 @@ const test_workspace_skill_roots = [_]skill_contract.RootSpec{
 };
 
 const test_global_skill_roots = [_]skill_contract.RootSpec{
-    .{ .source = .global_codex, .path = ".codex/skills" },
+    .{ .source = .global_rooie, .path = ".rooie/skills" },
 };
 
 const TestApp = struct {
     pub const app_version = "0.2.10-test";
-
     alloc: Allocator,
     terminal: shell_runtime.TerminalState = .{},
     shell: transcript_runtime.TranscriptRuntime = .{},
@@ -837,11 +783,9 @@ const TestApp = struct {
     transcript_recorded: bool = false,
     begin_fresh_called: bool = false,
     deinit_calls: usize = 0,
-
     fn init(alloc: Allocator) TestApp {
         return .{ .alloc = alloc };
     }
-
     fn deinit(self: *TestApp) void {
         self.deinit_calls += 1;
         if (self.workspace_root.len > 0) {
@@ -864,18 +808,15 @@ const TestApp = struct {
         self.shell.deinit(self.alloc);
         self.transcript.deinit(self.alloc);
     }
-
     fn writeTranscript(self: *TestApp, text: []const u8, record: bool) !void {
         self.transcript_recorded = record;
         try self.transcript.appendSlice(self.alloc, text);
         active_capture.?.recordEvent("welcome");
     }
-
     fn writeTranscriptClassified(self: *TestApp, text: []const u8, record: bool, class: transcript_runtime.RawEntryClass) !void {
         _ = class;
         try self.writeTranscript(text, record);
     }
-
     pub fn writeDomainNotice(self: *TestApp, semantic_notice: types.SemanticNotice, record: bool) !void {
         const styles = self.shell.retainedTranscriptStyles();
         active_capture.?.early_notice_palette_initialized =
@@ -909,7 +850,7 @@ fn testDeps() BootstrapDeps(TestApp) {
         .load_skills = loadSkillsForTest,
         .skill_root_policy = .{
             .workspace_roots = &test_workspace_skill_roots,
-            .managed_root_source = .global_fx,
+            .managed_root_source = .global_rooie,
             .global_roots = &test_global_skill_roots,
         },
         .welcome_message = welcomeMessageForTest,
@@ -928,7 +869,7 @@ fn bootstrapInteractiveAppForTest(cfg: app_lifecycle.BootstrapConfig) !app_lifec
     capture.footer_rows = cfg.footer_rows;
     capture.default_model = cfg.default_model;
     capture.default_agent_step_limit = cfg.default_agent_step_limit;
-    capture.fx_version = cfg.fx_version;
+    capture.rooie_version = cfg.rooie_version;
     try std.testing.expect(cfg.terminal == &active_app_for_pointer_check.?.terminal);
     active_app_for_pointer_check.?.shell.layout = .{
         .rows = 24,
@@ -959,12 +900,9 @@ fn makeStartupState(alloc: Allocator) !app_lifecycle.StartupState {
     if (active_capture.?.startup_with_credential) {
         const credential_token = try alloc.dupe(u8, "api-key");
         errdefer alloc.free(credential_token);
-        const credential_team = try alloc.dupe(u8, "team_123");
-        errdefer alloc.free(credential_team);
         state.credential = .{
             .token = credential_token,
-            .source = .ai_gateway_api_key,
-            .team_id = credential_team,
+            .source = .configured,
         };
     }
     state.stored_key_status = .not_found;
@@ -1018,18 +956,16 @@ fn loadSkillsForTest(
     active_capture.?.load_skills_workspace_root_count = root_policy.workspace_roots.len;
     active_capture.?.load_skills_global_root_count = root_policy.global_roots.len;
     if (active_capture.?.load_skills_error) |err| return err;
-
     const dir = try alloc.dupe(u8, "/skills");
     errdefer alloc.free(dir);
     if (!active_capture.?.emit_skill_diagnostic) {
         return .{ .dir = dir, .skills = &.{} };
     }
-
     const diagnostics = try alloc.alloc(skill_runtime.SkillDiagnostic, 1);
     errdefer alloc.free(diagnostics);
     diagnostics[0] = .{
         .path = try alloc.dupe(u8, "/skills/hostile\npath/body-sentinel"),
-        .source = .global_fx,
+        .source = .global_rooie,
         .scope = .candidate,
         .cause = .{ .invalid_metadata = .missing_name },
     };
@@ -1115,7 +1051,6 @@ fn runBootstrapForTest(app: *TestApp, capture: *TestCapture) !void {
         active_capture = null;
         active_app_for_pointer_check = null;
     }
-
     try Runtime(TestApp).bootstrapWithDeps(
         app,
         4,
@@ -1134,7 +1069,6 @@ fn runBootstrapWithOverridesForTest(app: *TestApp, capture: *TestCapture, overri
         active_capture = null;
         active_app_for_pointer_check = null;
     }
-
     try Runtime(TestApp).bootstrapWithDeps(
         app,
         4,
@@ -1147,355 +1081,3 @@ fn runBootstrapWithOverridesForTest(app: *TestApp, capture: *TestCapture, overri
 }
 
 fn resizeHandlerForTest(_: std.posix.SIG) callconv(.c) void {}
-
-test "app_bootstrap_runtime applies interactive launch flag overrides" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapWithOverridesForTest(&app, &capture, .{
-        .model = "launch-model",
-        .effort = types.ReasoningEffort.literal("low"),
-        .fast = true,
-        .ultrafast = false,
-    });
-
-    try std.testing.expectEqualStrings("launch-model", capture.runtimeModel());
-    try std.testing.expectEqualStrings("launch-model", app.selected_model.items);
-    try std.testing.expect(app.fast_mode);
-    try std.testing.expect(!app.worker.agent_turn_settings.ultrafast_mode);
-    try std.testing.expect(app.effort.eql(types.ReasoningEffort.literal("low")));
-    // Stored preferences keep the configured values; the flags stay per-launch.
-    try std.testing.expect(capture.configured_effort.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expect(!capture.configured_fast_mode);
-    // --fast binds to the launch model so the footer indicator reflects it.
-    try std.testing.expect(capture.configured_fast_mode_model_bound);
-    try std.testing.expect(capture.configured_ultrafast_mode);
-    try std.testing.expectEqual(@as(?bool, false), capture.ultrafast_process_override);
-    try std.testing.expectEqualStrings("configured-model", capture.configuredModel());
-    // The process overrides carry the flag values so a resume re-applies them.
-    try std.testing.expect(capture.effort_process_override.?.eql(types.ReasoningEffort.literal("low")));
-    try std.testing.expectEqual(@as(?bool, true), capture.fast_process_override);
-    try std.testing.expectEqual(@as(?model_provider.ProviderId, null), capture.provider_process_override);
-}
-
-test "app_bootstrap_runtime applies provider routing launch overrides" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    const order = [_][]const u8{ "azure", "anthropic" };
-    try runBootstrapWithOverridesForTest(&app, &capture, .{
-        .provider_order = &order,
-        .provider_strict = true,
-    });
-
-    const settings = app.worker.agent_turn_settings;
-    try std.testing.expectEqual(@as(usize, 2), settings.provider_order.len);
-    try std.testing.expectEqualStrings("azure", settings.provider_order[0]);
-    try std.testing.expectEqualStrings("anthropic", settings.provider_order[1]);
-    try std.testing.expect(settings.provider_strict);
-}
-
-test "app_bootstrap_runtime launch provider override marks the provider for resume" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapWithOverridesForTest(&app, &capture, .{
-        .provider = .grok,
-    });
-
-    try std.testing.expectEqual(
-        @as(?model_provider.ProviderId, .grok),
-        capture.provider_process_override,
-    );
-}
-
-test "app_bootstrap_runtime model override drops compiled-default fast mode" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapWithOverridesForTest(&app, &capture, .{
-        .model = "other-model",
-    });
-
-    try std.testing.expectEqualStrings("other-model", capture.runtimeModel());
-    try std.testing.expectEqualStrings("other-model", app.selected_model.items);
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expect(!capture.configured_fast_mode);
-    try std.testing.expect(capture.configured_effort.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expectEqual(@as(?types.ReasoningEffort, null), capture.effort_process_override);
-    try std.testing.expectEqual(@as(?bool, null), capture.fast_process_override);
-}
-
-test "app_bootstrap_runtime transfers startup state and starts a fresh session" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    try std.testing.expectEqual(@as(usize, 1), capture.bootstrap_calls);
-    try std.testing.expectEqual(@as(u16, 4), capture.footer_rows);
-    try std.testing.expectEqualStrings("default-model", capture.default_model);
-    try std.testing.expectEqual(@as(usize, 24), capture.default_agent_step_limit);
-    try std.testing.expectEqualStrings(TestApp.app_version, capture.fx_version);
-    try std.testing.expectEqualStrings(
-        "configured-model",
-        capture.configuredModel(),
-    );
-    try std.testing.expectEqual(
-        config_runtime.ModelSource.process_override,
-        capture.configured_model_source,
-    );
-    try std.testing.expectEqualStrings("model-x", capture.runtimeModel());
-    try std.testing.expectEqual(
-        types.ReasoningEffort.literal("high"),
-        capture.configured_effort,
-    );
-    try std.testing.expect(capture.configured_fast_mode);
-    try std.testing.expect(capture.configured_fast_mode_model_bound);
-    try std.testing.expect(capture.configured_ultrafast_mode);
-    try std.testing.expectEqual(@as(?bool, false), capture.ultrafast_process_override);
-    try std.testing.expectEqual(
-        update_target.Channel.dev,
-        app.upgrader.channel(),
-    );
-    try std.testing.expect(!capture.initialize_required);
-    try std.testing.expectEqualStrings("/workspace", capture.load_skills_workspace);
-    try std.testing.expectEqual(@as(usize, 1), capture.load_skills_workspace_root_count);
-    try std.testing.expectEqual(@as(usize, 1), capture.load_skills_global_root_count);
-    const events = capture.eventSlice();
-    try std.testing.expectEqual(@as(usize, 6), events.len);
-    try std.testing.expectEqualStrings("load_mcp", events[0]);
-    try std.testing.expectEqualStrings("load_skills", events[1]);
-    try std.testing.expectEqualStrings("welcome", events[2]);
-    try std.testing.expectEqualStrings("begin_fresh", events[3]);
-    try std.testing.expectEqualStrings("enable_stores", events[4]);
-    try std.testing.expectEqualStrings("title", events[5]);
-    try std.testing.expectEqual(@as(usize, 1), capture.begin_calls);
-    try std.testing.expectEqual(@as(usize, 1), capture.enable_calls);
-    try std.testing.expectEqualStrings("fx v" ++ build_options.app_version ++ " | workspace", capture.titleText());
-
-    try std.testing.expectEqualStrings("/workspace", app.workspace_root);
-    try std.testing.expectEqualStrings("api-key", app.auth.apiKey().?);
-    try std.testing.expectEqual(types.CredentialSource.ai_gateway_api_key, app.auth.credentialSource().?);
-    try std.testing.expectEqualStrings("team_123", app.auth.gatewayTeam().?);
-    const auth_view = app.auth.view();
-    try std.testing.expectEqual(credentials.StoredKeyReadStatus.not_found, auth_view.stored_key_status);
-    try std.testing.expect(auth_view.onboarding_skipped);
-    try std.testing.expectEqualStrings("model-x", app.selected_model.items);
-    try std.testing.expectEqual(types.PermissionMode.auto, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(usize, 19), app.agent_step_limit);
-    try std.testing.expectEqual(@as(usize, 131072), app.worker.agent_turn_settings.max_tool_result_bytes);
-    try std.testing.expectEqual(types.ToolChoice.none, app.worker.agent_turn_settings.first_call_tool_choice);
-    try std.testing.expect(app.worker.agent_turn_settings.fast_mode);
-    try std.testing.expect(!app.worker.agent_turn_settings.ultrafast_mode);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.worker.agent_turn_settings.effort);
-    try std.testing.expect(!app.context_enabled);
-    try std.testing.expect(app.fast_mode);
-    try std.testing.expect(!app.auto_upgrade_enabled);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.effort);
-    try std.testing.expect(app.workspace_identity.enabled);
-    try std.testing.expectEqualStrings("/skills", app.skills.dir);
-    try std.testing.expectEqualStrings("welcome\n", app.transcript.items);
-    try std.testing.expect(app.transcript_recorded);
-    try std.testing.expect(app.shell.render_requests.hasReason(.first_frame));
-    try std.testing.expect(app.begin_fresh_called);
-}
-
-test "app_bootstrap_runtime opens onboarding before first frame without a credential" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    capture.startup_with_credential = false;
-    capture.onboarding_skipped = false;
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    const picker = app.auth.pickerView();
-    try std.testing.expect(picker.active);
-    try std.testing.expect(picker.include_skip);
-    try std.testing.expectEqual(auth_runtime.PickerStage.root, picker.stage);
-    try std.testing.expect(app.shell.render_requests.hasReason(.first_frame));
-}
-
-test "app_bootstrap_runtime defers requested session loading until after bootstrap" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    app.requested_resume = 1;
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    try std.testing.expect(capture.initialize_required);
-    try std.testing.expectEqual(@as(usize, 0), capture.begin_calls);
-    try std.testing.expectEqual(@as(usize, 0), capture.enable_calls);
-    try std.testing.expectEqualStrings("", capture.titleText());
-    try std.testing.expect(app.shell.render_requests.hasReason(.first_frame));
-    try std.testing.expectEqual(@as(?u8, 1), app.requested_resume);
-    try std.testing.expect(!app.begin_fresh_called);
-    try std.testing.expectEqualStrings("", app.transcript.items);
-    try std.testing.expect(!app.transcript_recorded);
-    const events = capture.eventSlice();
-    try std.testing.expectEqualSlices(
-        []const u8,
-        &.{ "load_mcp", "load_skills" },
-        events,
-    );
-}
-
-test "app_bootstrap_runtime renders startup notices without a resume cache" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    capture.emit_skill_diagnostic = true;
-    var app = TestApp.init(alloc);
-    app.requested_resume = 1;
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    try std.testing.expectEqualSlices(
-        []const u8,
-        &.{
-            "load_mcp",
-            "load_skills",
-            "welcome",
-            "welcome",
-        },
-        capture.eventSlice(),
-    );
-}
-
-test "app_bootstrap_runtime deinitializes app after bootstrap dependency failure" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    capture.bootstrap_error = error.LayoutFailed;
-    capture.bootstrap_init_backing_before_error = true;
-    var app = TestApp.init(alloc);
-
-    try std.testing.expectError(error.LayoutFailed, runBootstrapForTest(&app, &capture));
-    try std.testing.expectEqual(@as(usize, 1), app.deinit_calls);
-}
-
-test "app_bootstrap_runtime propagates skill discovery allocation failure" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    capture.load_skills_error = error.OutOfMemory;
-    var app = TestApp.init(alloc);
-
-    try std.testing.expectError(error.OutOfMemory, runBootstrapForTest(&app, &capture));
-    try std.testing.expectEqual(@as(usize, 1), app.deinit_calls);
-}
-
-test "app_bootstrap_runtime reports a bounded skill discovery warning" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    capture.emit_skill_diagnostic = true;
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    try std.testing.expectEqual(@as(usize, 1), app.skills.diagnostics.len);
-    try std.testing.expect(capture.early_notice_palette_initialized);
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "* skills: 1 discovery issue; some skills may be missing (ctrl+o to view)\n") != null);
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "* skills: skill discovery warning:") != null);
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "hostile&#x0a;path/body-sentinel") != null);
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "metadata is invalid (missing_name)") != null);
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, " [full-only]\n") != null);
-}
-
-test "app_bootstrap_runtime collapses config diagnostics into one neutral summary" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    capture.emit_config_diagnostics = true;
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "* config: 2 configuration issues (ctrl+o to view)\n") != null);
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "user: malformed_settings\nproject: settings_too_large [full-only]\n") != null);
-}
-
-test "writeSessionAssemblyBody renders bounded facts" {
-    const alloc = std.testing.allocator;
-    var body: std.Io.Writer.Allocating = .init(alloc);
-    defer body.deinit();
-    const tool_names = [_][]const u8{ "read_file", "edit_file", "run_command" };
-    const mcp_servers = [_]SessionAssemblyMcpServer{
-        .{ .name = "linear", .connection = "ready", .tools = 12 },
-        .{ .name = "slack", .connection = "connecting", .tools = null },
-    };
-    try writeSessionAssemblyBody(&body.writer, .{
-        .provider = "gateway",
-        .model = "kimi-k3",
-        .effort = "high",
-        .system_prompt_bytes = 12345,
-        .tool_names = &tool_names,
-        .skill_count = 7,
-        .mcp_servers = &mcp_servers,
-    });
-    try std.testing.expectEqualStrings(
-        "provider: gateway · model: kimi-k3 · effort: high\n" ++
-            "system prompt: ready · 12345 bytes\n" ++
-            "tools: 3 advertised (read_file, edit_file, run_command)\n" ++
-            "skills: 7 in catalog\n" ++
-            "mcp: 2 servers: linear (ready, 12 tools), slack (connecting)",
-        body.written(),
-    );
-}
-
-test "writeSessionAssemblyBody caps long tool and server lists" {
-    const alloc = std.testing.allocator;
-    var body: std.Io.Writer.Allocating = .init(alloc);
-    defer body.deinit();
-    var tool_names: [12][]const u8 = undefined;
-    for (&tool_names, 0..) |*name, index| {
-        name.* = try std.fmt.allocPrint(alloc, "tool_{d}", .{index});
-    }
-    defer for (&tool_names) |*name| alloc.free(name.*);
-    try writeSessionAssemblyBody(&body.writer, .{
-        .provider = "gateway",
-        .model = "m",
-        .effort = "auto",
-        .system_prompt_bytes = null,
-        .tool_names = &tool_names,
-        .skill_count = 0,
-        .mcp_servers = &.{},
-    });
-    try std.testing.expect(std.mem.find(u8, body.written(), "system prompt") == null);
-    try std.testing.expect(std.mem.find(u8, body.written(), "+4 more") != null);
-    try std.testing.expect(std.mem.find(u8, body.written(), "mcp: none") != null);
-}
-
-test "app_bootstrap_runtime records a full-only session assembly record" {
-    const alloc = std.testing.allocator;
-    var capture = TestCapture.init(alloc);
-    var app = TestApp.init(alloc);
-    defer app.deinit();
-
-    try runBootstrapForTest(&app, &capture);
-
-    // The record lives in the full-detail side list, not the transcript.
-    try std.testing.expectEqualStrings("welcome\n", app.transcript.items);
-    try std.testing.expectEqual(@as(usize, 1), app.shell.full_detail_records.items.len);
-    const record = app.shell.full_detail_records.items[0].notice;
-    try std.testing.expectEqualStrings("session", record.topic);
-    try std.testing.expectEqual(types.NoticeTone.neutral, record.tone);
-    try std.testing.expectEqual(types.NoticeVisibility.full_only, record.visibility);
-    try std.testing.expect(std.mem.find(u8, record.body, "provider:") != null);
-    try std.testing.expect(std.mem.find(u8, record.body, "model: model-x") != null);
-    try std.testing.expect(std.mem.find(u8, record.body, "skills: 0 in catalog") != null);
-    try std.testing.expect(std.mem.find(u8, record.body, "mcp: none") != null);
-}

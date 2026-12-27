@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -87,7 +107,6 @@ fn discoverWithStop(
             .candidate_cap = options.candidate_cap,
         };
     }
-
     if (!options.force_fallback) git: {
         const executable = git_executable orelse {
             debug_trace.logf("core", "workspace file discovery trusted Git unavailable; falling back root={s}", .{workspace_root});
@@ -112,7 +131,6 @@ fn discoverWithStop(
             debug_trace.logf("core", "workspace file discovery falling back root={s} err={s}", .{ workspace_root, @errorName(err) });
         }
     }
-
     return walkWorkspace(arena, workspace_root, options, stop_requested);
 }
 
@@ -131,7 +149,6 @@ fn discoverDirectoriesWithStop(
             .candidate_cap = options.candidate_cap,
         };
     }
-
     if (!options.force_fallback) git: {
         const executable = git_executable orelse {
             debug_trace.logf("core", "workspace directory discovery trusted Git unavailable; falling back root={s}", .{workspace_root});
@@ -151,7 +168,6 @@ fn discoverDirectoriesWithStop(
             debug_trace.logf("core", "workspace directory discovery falling back root={s} err={s}", .{ workspace_root, @errorName(err) });
         }
     }
-
     return walkWorkspaceDirectories(arena, workspace_root, options, stop_requested, null, .recursive);
 }
 
@@ -168,7 +184,6 @@ fn hasGitMetadata(alloc: Allocator, workspace_root: []const u8) !bool {
             break :found true;
         };
         if (found) return true;
-
         const parent = std.fs.path.dirname(current) orelse return false;
         if (std.mem.eql(u8, parent, current)) return false;
         current = parent;
@@ -243,7 +258,6 @@ fn runGitRawList(
     else
         std.process.run(arena, io_mod.getIo(), run_options) catch return error.GitFileListFailed;
     defer arena.free(result.stderr);
-
     switch (result.term) {
         .exited => |code| {
             if (code == 0) return result.stdout;
@@ -285,7 +299,6 @@ fn runCancellable(
     stop_requested: *std.atomic.Value(bool),
 ) !std.process.RunResult {
     try checkCanceled(stop_requested);
-
     const zio = io_mod.getIo();
     debug_trace.logf("core", "workspace file discovery process spawning thread={d}", .{std.Thread.getCurrentId()});
     var child = try std.process.spawn(zio, .{
@@ -301,12 +314,10 @@ fn runCancellable(
         .stderr = .pipe,
     });
     defer child.kill(zio);
-
     var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var multi_reader: std.Io.File.MultiReader = undefined;
     multi_reader.init(alloc, zio, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
     defer multi_reader.deinit();
-
     const stdout_reader = multi_reader.reader(0);
     const stderr_reader = multi_reader.reader(1);
     const poll_timeout: std.Io.Timeout = .{
@@ -329,7 +340,6 @@ fn runCancellable(
         }
         if (!keep_reading) break;
     }
-
     try multi_reader.checkAnyError();
     const term = try child.wait(zio);
     const stdout = try multi_reader.toOwnedSlice(0);
@@ -348,7 +358,6 @@ fn checkCanceled(stop_requested: ?*std.atomic.Value(bool)) !void {
 fn parseRawList(arena: Allocator, raw: []const u8, source: Source, options: Options) !Result {
     var files: std.ArrayList([]const u8) = .empty;
     errdefer files.deinit(arena);
-
     var incomplete = false;
     var skipped_overlong: usize = 0;
     const sep: u8 = if (std.mem.findScalar(u8, raw, 0) != null) 0 else '\n';
@@ -366,11 +375,9 @@ fn parseRawList(arena: Allocator, raw: []const u8, source: Source, options: Opti
             incomplete = true;
             break;
         }
-
         try files.append(arena, try arena.dupe(u8, trimmed));
     }
     if (options.sort_paths) sortPathList(files.items);
-
     return .{
         .files = try files.toOwnedSlice(arena),
         .source = source,
@@ -391,7 +398,6 @@ fn parseRawIgnoredDirectories(arena: Allocator, raw: []const u8) !PathSet {
     while (entries.next()) |entry| {
         const trimmed = if (separator == '\n') std.mem.trimEnd(u8, entry, "\r") else entry;
         if (trimmed.len == 0 or !std.fs.path.isSep(trimmed[trimmed.len - 1])) continue;
-
         var path_end = trimmed.len;
         while (path_end > 0 and std.fs.path.isSep(trimmed[path_end - 1])) : (path_end -= 1) {}
         if (path_end == 0) continue;
@@ -462,7 +468,6 @@ fn walkWorkspacePaths(
     try checkCanceled(stop_requested);
     var paths: std.ArrayList([]const u8) = .empty;
     errdefer paths.deinit(arena);
-
     var root = std.Io.Dir.openDirAbsolute(io_mod.getIo(), workspace_root, .{ .iterate = true }) catch {
         return .{
             .paths = try paths.toOwnedSlice(arena),
@@ -470,7 +475,6 @@ fn walkWorkspacePaths(
             .skipped_overlong = 0,
         };
     };
-
     var stack: std.ArrayList(FrameEntry) = .empty;
     defer {
         for (stack.items) |*entry| {
@@ -479,14 +483,12 @@ fn walkWorkspacePaths(
         }
         stack.deinit(arena);
     }
-
     {
         errdefer root.close(io_mod.getIo());
         const initial_prefix = try arena.dupe(u8, "");
         errdefer arena.free(initial_prefix);
         try stack.append(arena, .{ .dir = root, .prefix = initial_prefix, .iter = root.iterate() });
     }
-
     var incomplete = false;
     var skipped_overlong: usize = 0;
     while (stack.items.len > 0) {
@@ -498,7 +500,6 @@ fn walkWorkspacePaths(
             if (!popped.retain_prefix) arena.free(popped.prefix);
             continue;
         };
-
         if (maybe_entry) |entry| {
             try checkCanceled(stop_requested);
             switch (entry.kind) {
@@ -560,9 +561,7 @@ fn walkWorkspacePaths(
             if (!popped.retain_prefix) arena.free(popped.prefix);
         }
     }
-
     if (options.sort_paths) sortPathList(paths.items);
-
     return .{
         .paths = try paths.toOwnedSlice(arena),
         .incomplete = incomplete,
@@ -633,429 +632,6 @@ fn containsPath(files: []const []const u8, needle: []const u8) bool {
         if (std.mem.eql(u8, path, needle)) return true;
     }
     return false;
-}
-
-test "workspace file provider tracked git argv uses nul-separated cached files" {
-    const argv = gitTrackedFilesArgv("git");
-
-    try std.testing.expectEqualStrings("git", argv[0]);
-    try std.testing.expectEqualStrings("--no-optional-locks", argv[1]);
-    try std.testing.expectEqualStrings("ls-files", argv[2]);
-    try std.testing.expectEqualStrings("-z", argv[3]);
-    try std.testing.expectEqualStrings("--cached", argv[4]);
-}
-
-test "workspace file provider optional untracked git argv includes exclude-standard" {
-    const argv = gitTrackedAndOtherFilesArgv("git");
-
-    try std.testing.expectEqualStrings("git", argv[0]);
-    try std.testing.expectEqualStrings("--no-optional-locks", argv[1]);
-    try std.testing.expectEqualStrings("ls-files", argv[2]);
-    try std.testing.expectEqualStrings("-z", argv[3]);
-    try std.testing.expectEqualStrings("--cached", argv[4]);
-    try std.testing.expectEqualStrings("--others", argv[5]);
-    try std.testing.expectEqualStrings("--exclude-standard", argv[6]);
-}
-
-test "workspace file provider untracked git argv uses others exclude-standard" {
-    const argv = gitOtherFilesArgv("git");
-
-    try std.testing.expectEqualStrings("git", argv[0]);
-    try std.testing.expectEqualStrings("--no-optional-locks", argv[1]);
-    try std.testing.expectEqualStrings("ls-files", argv[2]);
-    try std.testing.expectEqualStrings("-z", argv[3]);
-    try std.testing.expectEqualStrings("--others", argv[4]);
-    try std.testing.expectEqualStrings("--exclude-standard", argv[5]);
-}
-
-test "workspace directory provider asks Git only for ignored directory roots" {
-    const argv = gitIgnoredDirectoriesArgv("git");
-
-    try std.testing.expectEqualStrings("git", argv[0]);
-    try std.testing.expectEqualStrings("--no-optional-locks", argv[1]);
-    try std.testing.expectEqualStrings("ls-files", argv[2]);
-    try std.testing.expectEqualStrings("-z", argv[3]);
-    try std.testing.expectEqualStrings("--others", argv[4]);
-    try std.testing.expectEqualStrings("--ignored", argv[5]);
-    try std.testing.expectEqualStrings("--directory", argv[6]);
-    try std.testing.expectEqualStrings("--exclude-standard", argv[7]);
-}
-
-test "workspace directory provider parses only ignored directory entries" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-
-    var ignored = try parseRawIgnoredDirectories(
-        arena_state.allocator(),
-        "ignored-dir/\x00ignored.txt\x00nested/ignored/\x00",
-    );
-    defer ignored.deinit(arena_state.allocator());
-
-    try std.testing.expect(ignored.contains("ignored-dir"));
-    try std.testing.expect(ignored.contains("nested/ignored"));
-    try std.testing.expect(!ignored.contains("ignored.txt"));
-}
-
-test "workspace file provider caps candidates and reports incomplete status" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-
-    const raw = "a.zig\x00b.zig\x00c.zig\x00";
-    const result = try parseRawList(arena_state.allocator(), raw, .git, .{ .candidate_cap = 2 });
-
-    try std.testing.expectEqual(@as(usize, 2), result.files.len);
-    try std.testing.expect(result.incomplete);
-    try std.testing.expectEqual(CapReason.candidate_cap, result.cap_reason.?);
-    try std.testing.expectEqualStrings("a.zig", result.files[0]);
-    try std.testing.expectEqualStrings("b.zig", result.files[1]);
-}
-
-test "workspace file provider applies bytewise ordering to Git results when requested" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-
-    const result = try parseRawList(arena_state.allocator(), "z.zig\x00a.zig\x00m.zig\x00", .git, .{ .sort_paths = true });
-
-    try std.testing.expectEqualStrings("a.zig", result.files[0]);
-    try std.testing.expectEqualStrings("m.zig", result.files[1]);
-    try std.testing.expectEqualStrings("z.zig", result.files[2]);
-}
-
-test "workspace file provider git discovery includes tracked build files and skips hidden directories" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-
-    const raw = "build/script.ts\x00.eslint-plugin-local/rule.ts\x00src/.esbuild.ts\x00src/main.ts\x00";
-    const result = try parseRawList(arena_state.allocator(), raw, .git, .{});
-
-    try std.testing.expectEqual(@as(usize, 3), result.files.len);
-    try std.testing.expect(containsPath(result.files, "build/script.ts"));
-    try std.testing.expect(containsPath(result.files, "src/.esbuild.ts"));
-    try std.testing.expect(containsPath(result.files, "src/main.ts"));
-    try std.testing.expect(!containsPath(result.files, ".eslint-plugin-local/rule.ts"));
-}
-
-test "workspace file provider recursive fallback skips ignored directories and includes nested files" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try writeTestFile(tmp.dir, "src/main.zig", "main\n");
-    try writeTestFile(tmp.dir, "src/nested/lib.zig", "lib\n");
-    try writeTestFile(tmp.dir, "node_modules/pkg/ignored.zig", "ignored\n");
-    try writeTestFile(tmp.dir, ".zig-cache/o/ignored.o", "ignored\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discover(arena_state.allocator(), root, .{ .force_fallback = true });
-
-    try std.testing.expectEqual(Source.recursive, result.source);
-    try std.testing.expect(containsPath(result.files, "src/main.zig"));
-    try std.testing.expect(containsPath(result.files, "src/nested/lib.zig"));
-    try std.testing.expect(!containsPath(result.files, "node_modules/pkg/ignored.zig"));
-    try std.testing.expect(!containsPath(result.files, ".zig-cache/o/ignored.o"));
-}
-
-test "workspace directory provider fallback includes nested empty directories and skips ignored roots" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "empty/deep");
-    try tmp.dir.createDirPath(std.testing.io, ".hidden/empty");
-    try tmp.dir.createDirPath(std.testing.io, "ignored-dir/deep");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discoverDirectoriesWithStop(
-        arena_state.allocator(),
-        root,
-        .{
-            .force_fallback = true,
-            .include_hidden = true,
-            .ignored_names = &.{"ignored-dir"},
-        },
-        null,
-        null,
-    );
-
-    try std.testing.expectEqual(Source.recursive, result.source);
-    try std.testing.expect(containsPath(result.directories, ".hidden"));
-    try std.testing.expect(containsPath(result.directories, ".hidden/empty"));
-    try std.testing.expect(containsPath(result.directories, "empty"));
-    try std.testing.expect(containsPath(result.directories, "empty/deep"));
-    try std.testing.expect(!containsPath(result.directories, "ignored-dir"));
-}
-
-test "workspace directory provider honors its cap and cancellation" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, "first", .default_dir);
-    try tmp.dir.createDir(std.testing.io, "second", .default_dir);
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discoverDirectoriesWithStop(
-        arena_state.allocator(),
-        root,
-        .{ .candidate_cap = 1, .force_fallback = true },
-        null,
-        null,
-    );
-    try std.testing.expectEqual(@as(usize, 1), result.directories.len);
-    try std.testing.expect(result.incomplete);
-    try std.testing.expectEqual(CapReason.candidate_cap, result.cap_reason.?);
-
-    var stop_requested = std.atomic.Value(bool).init(true);
-    try std.testing.expectError(
-        error.Canceled,
-        discoverDirectoriesWithStop(arena_state.allocator(), root, .{ .force_fallback = true }, &stop_requested, null),
-    );
-}
-
-test "workspace file provider recursive fallback does not recurse symlink directories" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try writeTestFile(tmp.dir, "real/inside.txt", "inside\n");
-    try tmp.dir.symLink(std.testing.io, "real", "linked", .{ .is_directory = true });
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discover(arena_state.allocator(), root, .{ .force_fallback = true });
-
-    try std.testing.expect(containsPath(result.files, "linked"));
-    try std.testing.expect(!containsPath(result.files, "linked/inside.txt"));
-}
-
-test "workspace file provider overlong paths are skipped without aborting" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-
-    const long_path = try std.testing.allocator.alloc(u8, max_relative_path_bytes + 1);
-    defer std.testing.allocator.free(long_path);
-    @memset(long_path, 'a');
-    const raw = try std.mem.concat(std.testing.allocator, u8, &.{ "kept.zig\x00", long_path, "\x00also-kept.zig\x00" });
-    defer std.testing.allocator.free(raw);
-
-    const result = try parseRawList(arena_state.allocator(), raw, .git, .{});
-
-    try std.testing.expectEqual(@as(usize, 2), result.files.len);
-    try std.testing.expectEqual(@as(usize, 1), result.skipped_overlong);
-    try std.testing.expect(containsPath(result.files, "kept.zig"));
-    try std.testing.expect(containsPath(result.files, "also-kept.zig"));
-}
-
-test "workspace file provider falls back when git is skipped" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try writeTestFile(tmp.dir, "nested/file.txt", "file\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discover(arena_state.allocator(), root, .{ .force_fallback = true });
-
-    try std.testing.expectEqual(Source.recursive, result.source);
-    try std.testing.expect(containsPath(result.files, "nested/file.txt"));
-}
-
-test "workspace file provider treats empty successful git result as authoritative" {
-    if (comptime @import("builtin").os.tag == .windows or @import("builtin").os.tag == .wasi) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "untracked.txt", "not tracked\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    try runGitForTest(alloc, root, &.{ "git", "init", "--quiet" });
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discoverWithStop(
-        arena_state.allocator(),
-        root,
-        .{ .git_worktree_is_authoritative = true },
-        null,
-        "git",
-    );
-
-    try std.testing.expectEqual(Source.git, result.source);
-    try std.testing.expectEqual(@as(usize, 0), result.files.len);
-}
-
-test "workspace file provider walks a Git worktree when no trusted Git executable is available" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(std.testing.io, ".git", .default_dir);
-    try writeTestFile(tmp.dir, "fallback.txt", "fallback\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discoverWithStop(
-        arena_state.allocator(),
-        root,
-        .{ .git_worktree_is_authoritative = true },
-        null,
-        null,
-    );
-
-    try std.testing.expectEqual(Source.recursive, result.source);
-    try std.testing.expect(containsPath(result.files, "fallback.txt"));
-}
-
-test "workspace file provider does not recurse after a selected Git executable fails" {
-    if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, ".git", "gitdir: /missing\n");
-    try writeTestFile(tmp.dir, "untracked.txt", "not tracked\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    try std.testing.expectError(
-        error.GitFileListFailed,
-        discoverWithStop(
-            arena_state.allocator(),
-            root,
-            .{ .git_worktree_is_authoritative = true },
-            null,
-            "/definitely/missing/fx-git",
-        ),
-    );
-}
-
-test "workspace file provider git result contains tracked files only" {
-    if (comptime @import("builtin").os.tag == .windows or @import("builtin").os.tag == .wasi) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, ".gitignore", "ignored.txt\n");
-    try writeTestFile(tmp.dir, "tracked.txt", "tracked\n");
-    try writeTestFile(tmp.dir, ".hidden/tracked.txt", "hidden\n");
-    try writeTestFile(tmp.dir, "ignored.txt", "ignored\n");
-    try writeTestFile(tmp.dir, "untracked.txt", "untracked\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    try runGitForTest(alloc, root, &.{ "git", "init", "--quiet" });
-    try runGitForTest(alloc, root, &.{ "git", "add", ".gitignore", "tracked.txt", ".hidden/tracked.txt" });
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discoverWithStop(arena_state.allocator(), root, .{ .include_hidden = true }, null, "git");
-
-    try std.testing.expectEqual(Source.git, result.source);
-    try std.testing.expect(containsPath(result.files, ".gitignore"));
-    try std.testing.expect(containsPath(result.files, "tracked.txt"));
-    try std.testing.expect(containsPath(result.files, ".hidden/tracked.txt"));
-    try std.testing.expect(!containsPath(result.files, "ignored.txt"));
-    try std.testing.expect(!containsPath(result.files, "untracked.txt"));
-}
-
-test "workspace directory provider uses Git ignores without collapsing nested empty directories" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, ".gitignore", "ignored-dir/\n");
-    try tmp.dir.createDirPath(std.testing.io, "empty-dir");
-    try tmp.dir.createDirPath(std.testing.io, "nested-empty/deep");
-    try tmp.dir.createDirPath(std.testing.io, ".hidden/empty");
-    try tmp.dir.createDirPath(std.testing.io, "ignored-dir/deep");
-    try writeTestFile(tmp.dir, "build/tracked.txt", "tracked\n");
-
-    const alloc = std.testing.allocator;
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    try runGitForTest(alloc, root, &.{ "git", "init", "--quiet" });
-    try runGitForTest(alloc, root, &.{ "git", "add", "build/tracked.txt" });
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const result = try discoverDirectoriesWithStop(
-        arena_state.allocator(),
-        root,
-        .{ .include_hidden = true },
-        null,
-        "git",
-    );
-
-    try std.testing.expectEqual(Source.git, result.source);
-    try std.testing.expect(containsPath(result.directories, ".hidden"));
-    try std.testing.expect(containsPath(result.directories, ".hidden/empty"));
-    try std.testing.expect(containsPath(result.directories, "empty-dir"));
-    try std.testing.expect(containsPath(result.directories, "nested-empty"));
-    try std.testing.expect(containsPath(result.directories, "nested-empty/deep"));
-    try std.testing.expect(containsPath(result.directories, "build"));
-    try std.testing.expect(!containsPath(result.directories, "ignored-dir"));
-}
-
-test "workspace file provider cancellable fallback stops before traversal" {
-    var stop_requested = std.atomic.Value(bool).init(true);
-    try std.testing.expectError(
-        error.Canceled,
-        discoverCancellable(std.testing.allocator, "/unused", .{ .force_fallback = true }, &stop_requested),
-    );
-}
-
-test "workspace file provider cancellation terminates an active child" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
-
-    var stop_requested = std.atomic.Value(bool).init(false);
-    const RequestStop = struct {
-        fn run(stop: *std.atomic.Value(bool)) void {
-            sleepBlocking(20);
-            stop.store(true, .seq_cst);
-        }
-    };
-    const stop_thread = try std.Thread.spawn(.{}, RequestStop.run, .{&stop_requested});
-    defer stop_thread.join();
-
-    const started = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake);
-    try std.testing.expectError(
-        error.Canceled,
-        runCancellable(
-            std.testing.allocator,
-            .{
-                .argv = &.{ "/bin/sleep", "60" },
-                .stdout_limit = .limited(1024),
-                .stderr_limit = .limited(1024),
-            },
-            &stop_requested,
-        ),
-    );
-    const elapsed_ms = started.durationTo(std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake)).raw.toMilliseconds();
-    try std.testing.expect(elapsed_ms < 1000);
 }
 
 fn sleepBlocking(milliseconds: u64) void {

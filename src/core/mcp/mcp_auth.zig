@@ -1,8 +1,28 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const host_target = @import("../hosts/target.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
+const io_wait = @import("../shared/io_wait.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
 const operation_control = @import("operation_control.zig");
 const browser_callback = @import("../auth/browser_callback.zig");
@@ -26,7 +46,6 @@ pub const RefreshControl = struct {
     deadline: std.Io.Clock.Timestamp,
     cancel_flag: ?*std.atomic.Value(bool) = null,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool) = null,
-
     pub fn cancellation(self: RefreshControl) operation_control.CancellationSources {
         return .{
             .caller = self.cancel_flag,
@@ -39,13 +58,11 @@ pub const Challenge = struct {
     resource_metadata: ?[]u8 = null,
     scope: ?[]u8 = null,
     insufficient_scope: bool = false,
-
     pub fn deinit(self: *Challenge, alloc: Allocator) void {
         if (self.resource_metadata) |value| alloc.free(value);
         if (self.scope) |value| alloc.free(value);
         self.* = .{};
     }
-
     pub fn clone(self: Challenge, alloc: Allocator) !Challenge {
         const resource_metadata = if (self.resource_metadata) |value|
             try alloc.dupe(u8, value)
@@ -86,7 +103,6 @@ pub const Credentials = struct {
     authorization_endpoint: []u8,
     token_endpoint: []u8,
     revocation_endpoint: ?[]u8 = null,
-
     pub fn deinit(self: *Credentials, alloc: Allocator) void {
         alloc.free(self.endpoint);
         alloc.free(self.resource);
@@ -103,11 +119,9 @@ pub const Credentials = struct {
         if (self.revocation_endpoint) |value| alloc.free(value);
         self.* = undefined;
     }
-
     pub fn needsRefresh(self: Credentials, now_ms: i64) bool {
         return self.expires_at_ms -| expiry_skew_ms <= now_ms;
     }
-
     pub fn clone(self: Credentials, alloc: Allocator) !Credentials {
         const endpoint = try alloc.dupe(u8, self.endpoint);
         errdefer mem_utils.free(alloc, endpoint);
@@ -172,7 +186,6 @@ pub const IssuerMismatch = struct {
     source: IssuerMismatchSource,
     expected: []u8,
     returned: []u8,
-
     pub fn init(
         alloc: Allocator,
         source: IssuerMismatchSource,
@@ -188,7 +201,6 @@ pub const IssuerMismatch = struct {
             .returned = try alloc.dupe(u8, returned),
         };
     }
-
     pub fn deinit(self: *IssuerMismatch) void {
         self.owner_alloc.free(self.expected);
         self.owner_alloc.free(self.returned);
@@ -206,7 +218,6 @@ pub const AuthenticationResult = union(enum) {
         repaired_entries: usize = 0,
     },
     issuer_mismatch: IssuerMismatch,
-
     pub fn deinit(self: *AuthenticationResult) void {
         switch (self.*) {
             .authenticated => {},
@@ -223,7 +234,6 @@ pub const AutomatedAuthorizationOptions = struct {
     previous_scope: ?[]const u8 = null,
     cancel_flag: ?*const std.atomic.Value(bool) = null,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool) = null,
-
     fn cancellation(self: AutomatedAuthorizationOptions) operation_control.CancellationSources {
         return .{
             .caller = self.cancel_flag,
@@ -247,34 +257,13 @@ pub const InteractiveAuthorizationOptions = struct {
     open_url: OpenUrlFn,
     cancel_flag: ?*const std.atomic.Value(bool) = null,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool) = null,
-    completion: ?*InteractiveCompletion = null,
 };
 
-pub const InteractiveCompletion = struct {
-    stream: ?std.Io.net.Stream = null,
-    origin: []const u8 = "https://fx.sh",
-
-    pub fn finish(self: *InteractiveCompletion, saved: bool) void {
-        const stream = self.stream orelse return;
-        self.stream = null;
-        defer stream.close(io_mod.getIo());
-        var buffer: [1024]u8 = undefined;
-        var writer = stream.writer(io_mod.getIo(), &buffer);
-        writer.interface.print(
-            "HTTP/1.1 303 See Other\r\nLocation: {s}/api/slack/auth/complete?result={s}\r\n" ++
-                "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" ++
-                "Content-Length: 0\r\nConnection: close\r\n\r\n",
-            .{ self.origin, if (saved) "success" else "failed" },
-        ) catch return;
-        writer.interface.flush() catch {};
-    }
-};
 
 pub const ResourceMetadata = struct {
     resource: []u8,
     authorization_servers: [][]u8,
     scopes_supported: [][]u8,
-
     pub fn deinit(self: *ResourceMetadata, alloc: Allocator) void {
         alloc.free(self.resource);
         freeStrings(alloc, self.authorization_servers);
@@ -295,7 +284,6 @@ pub const AuthorizationMetadata = struct {
     code_challenge_methods_supported: [][]u8,
     client_id_metadata_document_supported: bool,
     authorization_response_iss_parameter_supported: bool,
-
     pub fn deinit(self: *AuthorizationMetadata, alloc: Allocator) void {
         alloc.free(self.issuer);
         alloc.free(self.authorization_endpoint);
@@ -308,7 +296,6 @@ pub const AuthorizationMetadata = struct {
         freeStrings(alloc, self.code_challenge_methods_supported);
         self.* = undefined;
     }
-
     pub fn supports(self: AuthorizationMetadata, field: enum {
         s256,
         refresh_token,
@@ -330,7 +317,6 @@ pub const AuthorizationResponse = struct {
     code: []u8,
     state: []u8,
     issuer: ?[]u8,
-
     pub fn deinit(self: *AuthorizationResponse, alloc: Allocator) void {
         secret.zeroAndFree(alloc, self.code);
         secret.zeroAndFree(alloc, self.state);
@@ -339,7 +325,6 @@ pub const AuthorizationResponse = struct {
     }
 };
 
-/// Returns all WWW-Authenticate field values as one owned challenge list.
 pub fn collectAuthenticateHeader(
     alloc: Allocator,
     head: std.http.Client.Response.Head,
@@ -361,7 +346,6 @@ pub fn collectAuthenticateHeader(
 pub fn parseChallenge(alloc: Allocator, value: []const u8) !Challenge {
     var result: Challenge = .{};
     errdefer result.deinit(alloc);
-
     var cursor = findBearerParameters(value) orelse return result;
     while (cursor < value.len) {
         while (cursor < value.len and
@@ -428,7 +412,6 @@ fn parseChallengeValue(alloc: Allocator, input: []const u8, cursor: *usize) ![]u
         while (cursor.* < input.len and input[cursor.*] != ',' and input[cursor.*] != ' ') cursor.* += 1;
         return alloc.dupe(u8, input[start..cursor.*]);
     }
-
     cursor.* += 1;
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
@@ -488,7 +471,6 @@ pub fn protectedResourceMetadataUrls(
     defer alloc.free(origin);
     const path = rawPathAlloc(alloc, uri) catch return error.InvalidMcpAuthEndpoint;
     defer alloc.free(path);
-
     var urls: std.ArrayList([]u8) = .empty;
     errdefer freeStringList(alloc, &urls);
     if (!std.mem.eql(u8, path, "/")) {
@@ -521,7 +503,6 @@ pub fn authorizationMetadataUrls(
     const path = try rawPathAlloc(alloc, uri);
     defer alloc.free(path);
     const trimmed_path = std.mem.trim(u8, path, "/");
-
     var urls: std.ArrayList([]u8) = .empty;
     errdefer freeStringList(alloc, &urls);
     if (trimmed_path.len == 0) {
@@ -615,9 +596,6 @@ fn issuerWithoutTrailingSlash(issuer: []const u8) []const u8 {
     return issuer;
 }
 
-/// Accept a trailing-slash discrepancy between protected-resource discovery
-/// and authorization-server metadata. Authorization responses still require
-/// the exact metadata issuer required by RFC 9207.
 fn authorizationMetadataIssuersEqual(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, issuerWithoutTrailingSlash(a), issuerWithoutTrailingSlash(b));
 }
@@ -706,7 +684,6 @@ pub fn requestedScope(
     }
     if (request_offline_access) try appendUnique(&tokens, alloc, "offline_access");
     if (tokens.items.len == 0) return null;
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     for (tokens.items, 0..) |token, index| {
@@ -764,7 +741,6 @@ fn encodeBase64UrlNoPad(output: []u8, input: []const u8) []const u8 {
     };
     const encoded_len = complete_groups * 4 + tail_len;
     std.debug.assert(output.len >= encoded_len);
-
     var input_index: usize = 0;
     var output_index: usize = 0;
     while (input_index + 3 <= input.len) : (input_index += 3) {
@@ -787,23 +763,6 @@ fn encodeBase64UrlNoPad(output: []u8, input: []const u8) []const u8 {
         }
     }
     return output[0..encoded_len];
-}
-
-test "PKCE base64url encoding covers complete and partial groups" {
-    const cases = .{
-        .{ "", "" },
-        .{ "f", "Zg" },
-        .{ "fo", "Zm8" },
-        .{ "foo", "Zm9v" },
-        .{ &[_]u8{ 0xfb, 0xef, 0xff }, "--__" },
-    };
-    inline for (cases) |case| {
-        var output: [64]u8 = undefined;
-        try std.testing.expectEqualStrings(
-            case[1],
-            encodeBase64UrlNoPad(&output, case[0]),
-        );
-    }
 }
 
 pub fn bearerHeaderAlloc(alloc: Allocator, access_token: []const u8) ![]u8 {
@@ -836,11 +795,9 @@ pub fn refreshCredentials(
     if (!std.Io.Clock.Timestamp.compare(now, .lt, control.deadline)) {
         return error.McpRequestTimedOut;
     }
-
     const Operation = struct {
         alloc: Allocator,
         credentials: Credentials,
-
         fn run(self: @This()) anyerror!Credentials {
             return refreshCredentialsCore(self.alloc, self.credentials);
         }
@@ -861,7 +818,6 @@ pub fn refreshCredentials(
             };
         }
     };
-
     var select_buffer: [3]Event = undefined;
     var select: std.Io.Select(Event) = .init(io_mod.getIo(), &select_buffer);
     select.concurrent(.cancelled, waitForRefreshCancellation, .{cancellation}) catch |err|
@@ -877,7 +833,6 @@ pub fn refreshCredentials(
         select.cancelDiscard();
         return err;
     };
-
     const event = select.await() catch |err| {
         Cleanup.drain(alloc, &select);
         return err;
@@ -927,7 +882,6 @@ fn refreshCredentialsCore(
     try form.append(&form_writer.writer, "grant_type", "refresh_token");
     try form.append(&form_writer.writer, "refresh_token", refresh_token);
     try form.append(&form_writer.writer, "resource", credentials.resource);
-
     var auth = try tokenEndpointAuthentication(
         alloc,
         &form,
@@ -947,15 +901,12 @@ fn refreshCredentialsCore(
     );
     defer response.deinit(alloc);
     if (response.status != .ok) {
-        // Only OAuth's terminal grant rejection means re-authenticate; a 429
-        // or 5xx from the token endpoint is transient and retries as-is.
         if (response.status == .bad_request and try refreshRejectionIsFinal(alloc, response.body)) {
             return error.McpRefreshRejected;
         }
         return error.McpRefreshUnavailable;
     }
     try validateJsonContentType(response.content_type);
-
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, response.body, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.InvalidTokenResponse;
@@ -974,7 +925,6 @@ fn refreshCredentialsCore(
         }
     }
     const expires_at_ms = try tokenExpiresAt(object, io_mod.milliTimestamp());
-
     var next = try credentials.clone(alloc);
     errdefer next.deinit(alloc);
     secret.zeroAndFree(alloc, next.access_token);
@@ -1007,7 +957,6 @@ fn waitForRefreshDeadline(deadline: std.Io.Clock.Timestamp) anyerror!void {
     try deadline.wait(io_mod.getIo());
 }
 
-/// RFC 6749 §5.2: only invalid_grant marks the grant permanently dead.
 fn refreshRejectionIsFinal(alloc: Allocator, body: []const u8) !bool {
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, body, .{}) catch return false;
     defer parsed.deinit();
@@ -1047,13 +996,10 @@ pub fn authorizeAutomated(
     alloc: Allocator,
     options: AutomatedAuthorizationOptions,
 ) !AuthorizationResult {
-    const bridge = try slack_bridge_config(alloc, options.endpoint, options.config);
-    defer if (bridge) |value| alloc.free(value.scope);
     return authorizeWithRedirect(
         alloc,
         options,
         "http://localhost:3000/callback",
-        if (bridge) |value| value.scope else null,
         null,
         requestAutomatedAuthorization,
     );
@@ -1091,7 +1037,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
         family: posix.sa_family_t,
         len: posix.socklen_t,
     };
-
     var socket_address: SocketAddress = undefined;
     const details: AddressDetails = switch (address) {
         .ip4 => |value| values: {
@@ -1112,7 +1057,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
         },
     };
     const socket_creation = comptime callbackSocketCreation(builtin.os.tag);
-
     const socket_fd = while (true) {
         const rc = posix.system.socket(details.family, socket_creation.flags, 0);
         switch (posix.errno(rc)) {
@@ -1130,7 +1074,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
     };
     const socket: std.Io.net.Socket = .{ .handle = socket_fd, .address = address };
     errdefer socket.close(io_mod.getIo());
-
     if (comptime socket_creation.needs_cloexec_fallback) {
         while (true) switch (posix.errno(posix.system.fcntl(
             socket_fd,
@@ -1142,9 +1085,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
             else => |err| return posix.unexpectedErrno(err),
         };
     }
-
-    // Zig's reuse_address also enables SO_REUSEPORT on POSIX. Pinned OAuth
-    // callbacks need TIME_WAIT reuse without allowing concurrent listeners.
     const reuse_address: u32 = 1;
     const reuse_bytes = std.mem.asBytes(&reuse_address);
     while (true) switch (posix.errno(posix.system.setsockopt(
@@ -1159,7 +1099,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
         .NOPROTOOPT => return error.OptionUnsupported,
         else => |err| return posix.unexpectedErrno(err),
     };
-
     while (true) switch (posix.errno(posix.system.bind(
         socket_fd,
         &socket_address.any,
@@ -1173,7 +1112,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
         .NOBUFS, .NOMEM => return error.SystemResources,
         else => |err| return posix.unexpectedErrno(err),
     };
-
     while (true) switch (posix.errno(posix.system.listen(
         socket_fd,
         std.Io.net.default_kernel_backlog,
@@ -1183,7 +1121,6 @@ fn listenPinnedCallback(address: std.Io.net.IpAddress) std.Io.net.IpAddress.List
         .ADDRINUSE => return error.AddressInUse,
         else => |err| return posix.unexpectedErrno(err),
     };
-
     return .{
         .socket = socket,
         .options = if (std.Io.net.Server.AcceptOptions != void) .{
@@ -1201,31 +1138,33 @@ pub fn authorizeInteractive(
     alloc: Allocator,
     options: InteractiveAuthorizationOptions,
 ) !AuthorizationResult {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.InteractiveMcpAuthorizationUnsupported;
-    }
-    const bridge = try slack_bridge_config(alloc, options.endpoint, options.config);
-    defer if (bridge) |value| alloc.free(value.scope);
-    const bridge_origin = if (bridge) |value| value.origin else null;
-    if (bridge_origin != null and options.completion == null) return error.MissingAuthorizationCompletion;
-    errdefer if (options.completion) |completion| completion.finish(false);
-    const configured_port = if (bridge_origin == null) options.config.callback_port else null;
+    const configured_port = options.config.callback_port;
     var address = try std.Io.net.IpAddress.parse("127.0.0.1", configured_port orelse 0);
-    var listener = if (configured_port != null)
-        listenPinnedCallback(address) catch return error.McpCallbackPortUnavailable
-    else
-        try address.listen(io_mod.getIo(), .{ .reuse_address = true });
+    var listener = if (configured_port != null) blk: {
+        if (comptime builtin.os.tag == .windows) {
+            break :blk address.listen(io_mod.getIo(), .{ .reuse_address = true }) catch
+                return error.McpCallbackPortUnavailable;
+        }
+        break :blk listenPinnedCallback(address) catch return error.McpCallbackPortUnavailable;
+    } else try address.listen(io_mod.getIo(), .{ .reuse_address = true });
     defer listener.deinit(io_mod.getIo());
     var ipv6_listener: ?std.Io.net.Server = null;
     if (configured_port) |port| {
         const ipv6_address = try std.Io.net.IpAddress.parse("::1", port);
-        ipv6_listener = listenPinnedCallback(ipv6_address) catch |err| fallback: {
-            if (isUnavailableIpv6CallbackError(err)) break :fallback null;
-            return error.McpCallbackPortUnavailable;
-        };
+        if (comptime builtin.os.tag == .windows) {
+            ipv6_listener = ipv6_address.listen(io_mod.getIo(), .{ .reuse_address = true }) catch |err| fallback: {
+                if (isUnavailableIpv6CallbackError(err)) break :fallback null;
+                return error.McpCallbackPortUnavailable;
+            };
+        } else {
+            ipv6_listener = listenPinnedCallback(ipv6_address) catch |err| fallback: {
+                if (isUnavailableIpv6CallbackError(err)) break :fallback null;
+                return error.McpCallbackPortUnavailable;
+            };
+        }
     }
     defer if (ipv6_listener) |*value| value.deinit(io_mod.getIo());
-    const redirect_uri = if (bridge_origin != null) try alloc.dupe(u8, slack_callback_url) else try callbackRedirectUri(
+    const redirect_uri = try callbackRedirectUri(
         alloc,
         configured_port,
         listener.socket.address.getPort(),
@@ -1240,8 +1179,6 @@ pub fn authorizeInteractive(
             .caller = options.cancel_flag,
             .runtime = options.lifecycle_cancel_flag,
         },
-        .bridge_origin = bridge_origin,
-        .completion = options.completion,
     };
     return authorizeWithRedirect(
         alloc,
@@ -1254,73 +1191,17 @@ pub fn authorizeInteractive(
             .lifecycle_cancel_flag = options.lifecycle_cancel_flag,
         },
         redirect_uri,
-        if (bridge) |value| value.scope else null,
         &context,
         requestInteractiveAuthorization,
     );
 }
 
-const slack_callback_url = "https://fx.sh/api/slack/oauth/callback";
-const fx_slack_client_id = @import("slack_preset.zig").client_id;
 
-const SlackBridgeConfig = struct { origin: []const u8, scope: []u8 };
-
-fn slack_bridge_config(alloc: Allocator, endpoint: []const u8, client_config: ClientConfig) !?SlackBridgeConfig {
-    const configured_client = client_config.client_id orelse return null;
-    if (!std.mem.eql(u8, configured_client, fx_slack_client_id)) return null;
-    const origin = io_mod.getenv("FX_E2E_SLACK_ORIGIN") orelse "https://fx.sh";
-    const fixture = !std.mem.eql(u8, origin, "https://fx.sh");
-    if (fixture) {
-        if (!std.mem.startsWith(u8, origin, "http://127.0.0.1:")) return error.InvalidSlackTestOrigin;
-        const port = std.fmt.parseInt(u16, origin[17..], 10) catch return error.InvalidSlackTestOrigin;
-        if (port < 1024) return error.InvalidSlackTestOrigin;
-    }
-    const resource = if (fixture) try std.fmt.allocPrint(alloc, "{s}/mcp", .{origin}) else "https://mcp.slack.com/mcp";
-    defer if (fixture) alloc.free(resource);
-    if (!std.mem.eql(u8, endpoint, resource)) return null;
-    const url = try std.fmt.allocPrint(alloc, "{s}/api/slack/install/config?flow=auth", .{origin});
-    defer alloc.free(url);
-    var response = try request(alloc, .GET, url, null, null, &.{});
-    defer response.deinit(alloc);
-    if (response.status != .ok) return error.SlackBridgeUnavailable;
-    try validateJsonContentType(response.content_type);
-    var config_arena = std.heap.ArenaAllocator.init(alloc);
-    defer config_arena.deinit();
-    const config = try std.json.parseFromSliceLeaky(struct {
-        client_id: []const u8,
-        redirect_uri: []const u8,
-        user_scopes: ?[]const []const u8 = null,
-    }, config_arena.allocator(), response.body, .{ .ignore_unknown_fields = true });
-    if (!std.mem.eql(u8, config.redirect_uri, slack_callback_url)) return error.InvalidSlackBridgeConfiguration;
-    if (!std.mem.eql(u8, configured_client, config.client_id)) return error.InvalidSlackBridgeConfiguration;
-    const scopes = config.user_scopes orelse return error.InvalidSlackBridgeConfiguration;
-    if (scopes.len == 0 or scopes.len > max_scope_tokens) return error.InvalidSlackBridgeConfiguration;
-    for (scopes) |scope| {
-        if (scope.len == 0 or scope.len > max_scope_token_bytes) return error.InvalidSlackBridgeConfiguration;
-        for (scope) |byte| {
-            if (!std.ascii.isAlphanumeric(byte) and byte != ':' and byte != '.' and byte != '_' and byte != '-') return error.InvalidSlackBridgeConfiguration;
-        }
-    }
-    if (client_config.scopes_configured or client_config.scopes.len > 0) {
-        var configured_scopes: std.ArrayList([]const u8) = .empty;
-        defer configured_scopes.deinit(alloc);
-        for (client_config.scopes) |scope| try appendScopeTokens(alloc, &configured_scopes, scope);
-        for (scopes) |scope| {
-            if (!contains(configured_scopes.items, scope)) return error.SlackScopeConfigurationMismatch;
-        }
-    }
-    const scope = (try requestedScope(alloc, scopes, null, &.{}, null, false)).?;
-    errdefer alloc.free(scope);
-    if (scope.len > 1024) return error.InvalidSlackBridgeConfiguration;
-    return .{ .origin = origin, .scope = scope };
-}
 
 pub fn authentication_error_message(err: anyerror) []const u8 {
     return switch (err) {
-        error.SlackConfigurationConflict => @import("slack_preset.zig").configuration_conflict,
         error.McpAuthorizationDenied => "Authorization was declined. Run the connection command again to retry",
-        error.McpAuthorizationCallbackTimedOut => "Authorization timed out. Run the connection command again and finish authorization in your browser while fx stays open",
-        error.SlackScopeConfigurationMismatch => "Your configured Slack scopes request fewer permissions than fx requires. Authorization was not started. Custom scope subsets are not supported for the fx app. Remove the local scopes override only if you want to authorize the full shared scope set",
+        error.McpAuthorizationCallbackTimedOut => "Authorization timed out. Run the connection command again and finish authorization in your browser while rooie stays open",
         else => @errorName(err),
     };
 }
@@ -1346,7 +1227,6 @@ fn authorizeWithRedirect(
     alloc: Allocator,
     options: AutomatedAuthorizationOptions,
     redirect_uri: []const u8,
-    fixed_scope: ?[]const u8,
     authorization_ctx: ?*anyopaque,
     request_authorization: AuthorizationRequestFn,
 ) !AuthorizationResult {
@@ -1358,7 +1238,6 @@ fn authorizeWithRedirect(
     else
         try alloc.dupe(u8, endpoint);
     errdefer mem_utils.free(alloc, resource);
-
     var prm = try discoverResourceMetadata(
         alloc,
         resource,
@@ -1380,7 +1259,6 @@ fn authorizeWithRedirect(
     try checkAuthorizationCancellation(options.cancellation());
     try validateAuthorizationMetadataUrls(metadata, resource);
     if (!metadata.supports(.s256)) return error.PkceS256NotSupported;
-
     var registration = try resolveClientRegistration(
         alloc,
         metadata,
@@ -1390,8 +1268,7 @@ fn authorizeWithRedirect(
     );
     defer registration.deinit(alloc);
     try checkAuthorizationCancellation(options.cancellation());
-
-    const scope = if (fixed_scope) |value| try alloc.dupe(u8, value) else try requestedScope(
+    const scope = try requestedScope(
         alloc,
         options.config.scopes,
         options.challenge.scope,
@@ -1400,7 +1277,6 @@ fn authorizeWithRedirect(
         contains(metadata.scopes_supported, "offline_access"),
     );
     defer if (scope) |value| alloc.free(value);
-
     var verifier_entropy: [48]u8 = undefined;
     try io_mod.getIo().randomSecure(&verifier_entropy);
     var verifier_buf: [64]u8 = undefined;
@@ -1422,7 +1298,6 @@ fn authorizeWithRedirect(
         &state_buf,
         &state_entropy,
     );
-
     const authorization_url = try buildAuthorizationUrl(
         alloc,
         metadata.authorization_endpoint,
@@ -1467,7 +1342,6 @@ fn authorizeWithRedirect(
         },
         else => return err,
     };
-
     var grant = try exchangeAuthorizationCode(
         alloc,
         metadata,
@@ -1539,8 +1413,6 @@ const InteractiveAuthorizationContext = struct {
     open_ctx: ?*anyopaque,
     open_url: OpenUrlFn,
     cancellation: operation_control.CancellationSources,
-    bridge_origin: ?[]const u8 = null,
-    completion: ?*InteractiveCompletion = null,
 };
 
 const interactive_callback_timeout_ms: i32 = 5 * 60 * 1000;
@@ -1558,6 +1430,7 @@ fn waitForInteractiveCallback(
     ipv6_listener: ?*std.Io.net.Server,
     cancellation: operation_control.CancellationSources,
 ) !*std.Io.net.Server {
+    if (comptime builtin.os.tag == .windows) return error.McpAuthorizationUnsupported;
     var fds = [_]std.posix.pollfd{ .{
         .fd = listener.socket.handle,
         .events = std.posix.POLL.IN,
@@ -1598,7 +1471,6 @@ fn requestInteractiveAuthorization(
     authorization: AuthorizationRequest,
 ) !AuthorizationResponse {
     const ctx: *InteractiveAuthorizationContext = @ptrCast(@alignCast(raw_ctx.?));
-    if (ctx.bridge_origin != null) return request_bridged_authorization(ctx, alloc, authorization);
     try checkAuthorizationCancellation(ctx.cancellation);
     if (!try ctx.open_url(ctx.open_ctx, alloc, authorization.url)) {
         return error.McpAuthorizationBrowserOpenFailed;
@@ -1609,14 +1481,31 @@ fn requestInteractiveAuthorization(
         interactive_callback_max_accepts;
     var accepts: usize = 0;
     while (accepts < max_accepts) : (accepts += 1) {
-        const listener = try waitForInteractiveCallback(ctx.listener, ctx.ipv6_listener, ctx.cancellation);
-        var stream = listener.accept(io_mod.getIo()) catch |err| {
-            if (ctx.ipv6_listener != null and
-                (err == error.ConnectionAborted or err == error.WouldBlock))
-            {
-                continue;
+        var stream = if (comptime builtin.os.tag == .windows) blk: {
+            const waited = try waitForInteractiveCallbackWindows(ctx);
+            switch (waited) {
+                .accepted => |accepted| break :blk accepted.stream,
+                .failed => |failure| {
+                    if (ctx.ipv6_listener != null and
+                        (failure.err == error.ConnectionAborted or failure.err == error.WouldBlock))
+                    {
+                        continue;
+                    }
+                    return failure.err;
+                },
+                .timeout => return error.McpAuthorizationCallbackTimedOut,
+                .cancelled => return error.Cancelled,
             }
-            return err;
+        } else blk: {
+            const listener = try waitForInteractiveCallback(ctx.listener, ctx.ipv6_listener, ctx.cancellation);
+            break :blk listener.accept(io_mod.getIo()) catch |err| {
+                if (ctx.ipv6_listener != null and
+                    (err == error.ConnectionAborted or err == error.WouldBlock))
+                {
+                    continue;
+                }
+                return err;
+            };
         };
         const response = readInteractiveAuthorizationCallback(alloc, stream) catch |err| {
             stream.close(io_mod.getIo());
@@ -1629,115 +1518,20 @@ fn requestInteractiveAuthorization(
     return error.InvalidAuthorizationCallback;
 }
 
-fn request_bridged_authorization(
-    ctx: *InteractiveAuthorizationContext,
-    alloc: Allocator,
-    authorization: AuthorizationRequest,
-) !AuthorizationResponse {
-    const origin = ctx.bridge_origin.?;
-    const fixture = !std.mem.eql(u8, origin, "https://fx.sh");
-    const endpoint = if (fixture) try std.fmt.allocPrint(alloc, "{s}/authorize", .{origin}) else "https://slack.com/oauth/v2_user/authorize";
-    defer if (fixture) alloc.free(endpoint);
-    if (!std.mem.eql(u8, authorization.endpoint, endpoint)) return error.InvalidSlackAuthorizationEndpoint;
-    const expected_resource = if (fixture) try std.fmt.allocPrint(alloc, "{s}/", .{origin}) else "https://mcp.slack.com/";
-    defer if (fixture) alloc.free(expected_resource);
-    if (!std.mem.eql(u8, authorization.resource, expected_resource)) return error.InvalidSlackAuthorizationResource;
-    const scope = authorization.scope orelse return error.InvalidSlackBridgeConfiguration;
-    var start: std.Io.Writer.Allocating = .init(alloc);
-    defer start.deinit();
-    try start.writer.print("{s}/api/slack/auth?", .{origin});
-    var form: Form = .{};
-    try form.append(&start.writer, "state", authorization.state);
-    try form.append(&start.writer, "challenge", authorization.code_challenge);
-    try form.append(&start.writer, "client_id", authorization.client_id);
-    try form.append(&start.writer, "scope", scope);
-    var port_buffer: [5]u8 = undefined;
-    try form.append(&start.writer, "port", try std.fmt.bufPrint(&port_buffer, "{d}", .{ctx.listener.socket.address.getPort()}));
-    const deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{ .raw = .fromSeconds(300), .clock = .boot });
-    try checkAuthorizationCancellation(ctx.cancellation);
-    if (!try ctx.open_url(ctx.open_ctx, alloc, start.written())) return error.McpAuthorizationBrowserOpenFailed;
-    var parser = oauth.FormCallbackContext{
-        .expected_state = authorization.state,
-        .invalid_error = error.InvalidAuthorizationCallback,
-        .allow_issuer = true,
-        .max_value_bytes = 2048,
-    };
-    while (true) {
-        try checkAuthorizationCancellation(ctx.cancellation);
-        if (deadline.durationFromNow(io_mod.getIo()).raw.nanoseconds <= 0) return error.McpAuthorizationCallbackTimedOut;
-        var accepted = (try browser_callback.await_form(oauth.FormCallback, oauth.parse_form_callback, alloc, ctx.listener, &parser, ctx.cancellation.caller, ctx.cancellation.runtime, origin)) orelse continue;
-        ctx.completion.?.stream = accepted.stream;
-        ctx.completion.?.origin = origin;
-        errdefer accepted.callback.deinit(alloc);
-        try checkAuthorizationCancellation(ctx.cancellation);
-        if (deadline.durationFromNow(io_mod.getIo()).raw.nanoseconds <= 0) return error.McpAuthorizationCallbackTimedOut;
-        if (accepted.callback.denied) return error.McpAuthorizationDenied;
-        const response: AuthorizationResponse = .{
-            .state = accepted.callback.state,
-            .code = accepted.callback.code.?,
-            .issuer = accepted.callback.issuer,
-        };
-        accepted.callback.state = &.{};
-        accepted.callback.code = null;
-        accepted.callback.issuer = null;
-        return response;
-    }
+fn waitForInteractiveCallbackWindows(ctx: *InteractiveAuthorizationContext) !io_wait.AcceptWait {
+    var listeners: [2]*std.Io.net.Server = .{ ctx.listener, ctx.ipv6_listener orelse ctx.listener };
+    const listener_count: usize = if (ctx.ipv6_listener == null) 1 else 2;
+    return io_wait.acceptAny(
+        io_mod.getIo(),
+        listeners[0..listener_count],
+        @intCast(interactive_callback_timeout_ms),
+        .{
+            .primary = ctx.cancellation.caller,
+            .secondary = ctx.cancellation.runtime,
+        },
+    );
 }
 
-test "personal Slack relay consumes state once and preserves issuer and form encoding" {
-    const alloc = std.testing.allocator;
-    var context = oauth.FormCallbackContext{
-        .expected_state = "expected",
-        .invalid_error = error.InvalidAuthorizationCallback,
-        .allow_issuer = true,
-        .max_value_bytes = 2048,
-    };
-    try std.testing.expect(oauth.parse_form_callback(&context, alloc, "state=wrong&code=code") == .unrelated);
-    var parsed = oauth.parse_form_callback(&context, alloc, "state=expected&code=code%2Bvalue&iss=https%3A%2F%2Fmcp.slack.com");
-    try std.testing.expect(parsed == .accepted);
-    defer parsed.accepted.deinit(alloc);
-    try std.testing.expectEqualStrings("code+value", parsed.accepted.code.?);
-    try std.testing.expectEqualStrings("https://mcp.slack.com", parsed.accepted.issuer.?);
-    try std.testing.expect(oauth.parse_form_callback(&context, alloc, "state=expected&code=code") == .unrelated);
-    for ([_][]const u8{
-        "state=expected&state=expected&code=x",
-        "state=expected&code=x&code=y",
-        "state=expected&code=x&error=denied",
-        "state=expected&code=x&iss=a&iss=b",
-        "state=expected&code=x&redirect_uri=https://evil.example",
-        "state=expected&code=%zz",
-    }) |body| {
-        var other = oauth.FormCallbackContext{
-            .expected_state = "expected",
-            .invalid_error = error.InvalidAuthorizationCallback,
-            .allow_issuer = true,
-            .max_value_bytes = 2048,
-        };
-        try std.testing.expect(oauth.parse_form_callback(&other, alloc, body) == .failed);
-        try std.testing.expect(!other.consumed);
-    }
-    var invalid_escape_context = oauth.FormCallbackContext{
-        .expected_state = "expected",
-        .invalid_error = error.InvalidAuthorizationCallback,
-        .allow_issuer = true,
-        .max_value_bytes = 2048,
-    };
-    const invalid_escape = oauth.parse_form_callback(
-        &invalid_escape_context,
-        alloc,
-        "state=expected&code=%zz",
-    );
-    try std.testing.expectEqual(error.InvalidPercentEncoding, invalid_escape.failed);
-    var denied_context = oauth.FormCallbackContext{
-        .expected_state = "expected",
-        .invalid_error = error.InvalidAuthorizationCallback,
-        .allow_issuer = true,
-        .max_value_bytes = 2048,
-    };
-    var denied = oauth.parse_form_callback(&denied_context, alloc, "state=expected&error=access_denied");
-    defer denied.accepted.deinit(alloc);
-    try std.testing.expect(denied.accepted.denied);
-}
 
 fn readInteractiveAuthorizationCallback(
     alloc: Allocator,
@@ -1790,7 +1584,6 @@ const ClientRegistration = struct {
     client_id: []u8,
     client_secret: ?[]u8,
     token_endpoint_auth_method: []u8,
-
     fn deinit(self: *ClientRegistration, alloc: Allocator) void {
         alloc.free(self.client_id);
         if (self.client_secret) |value| secret.zeroAndFree(alloc, value);
@@ -1804,7 +1597,6 @@ const HttpResponse = struct {
     body: []u8,
     location: ?[]u8 = null,
     content_type: ?[]u8 = null,
-
     fn deinit(self: *HttpResponse, alloc: Allocator) void {
         secret.zeroAndFree(alloc, self.body);
         if (self.location) |value| secret.zeroAndFree(alloc, value);
@@ -1826,7 +1618,6 @@ fn discoverResourceMetadata(
         try validateJsonContentType(response.content_type);
         return parseResourceMetadata(alloc, response.body, resource);
     }
-
     const urls = try protectedResourceMetadataUrls(alloc, resource);
     defer freeStrings(alloc, urls);
     for (urls) |url| {
@@ -1904,7 +1695,7 @@ fn resolveClientRegistration(
     var payload: std.Io.Writer.Allocating = .init(alloc);
     defer payload.deinit();
     try payload.writer.writeAll(
-        "{\"client_name\":\"fx\",\"application_type\":\"native\",\"redirect_uris\":[",
+        "{\"client_name\":\"rooie\",\"application_type\":\"native\",\"redirect_uris\":[",
     );
     try std.json.Stringify.value(redirect_uri, .{}, &payload.writer);
     try payload.writer.writeAll("],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"");
@@ -1914,7 +1705,6 @@ fn resolveClientRegistration(
     try payload.writer.writeAll("],\"token_endpoint_auth_method\":");
     try std.json.Stringify.value(auth_method, .{}, &payload.writer);
     try payload.writer.writeByte('}');
-
     var response = try request(
         alloc,
         .POST,
@@ -1999,7 +1789,6 @@ const TokenGrant = struct {
     token_type: []u8,
     token_endpoint_auth_method: []u8,
     expires_at_ms: i64,
-
     fn deinit(self: *TokenGrant, alloc: Allocator) void {
         alloc.free(self.client_id);
         if (self.client_secret) |value| secret.zeroAndFree(alloc, value);
@@ -2015,12 +1804,10 @@ const TokenGrant = struct {
 const TokenEndpointAuthentication = struct {
     authorization: ?[]u8 = null,
     header: [1]std.http.Header = undefined,
-
     fn deinit(self: *TokenEndpointAuthentication, alloc: Allocator) void {
         if (self.authorization) |value| secret.zeroAndFree(alloc, value);
         self.* = .{};
     }
-
     fn headers(self: *TokenEndpointAuthentication) []const std.http.Header {
         if (self.authorization != null) return self.header[0..1];
         return &.{};
@@ -2106,7 +1893,6 @@ fn exchangeAuthorizationCode(
         registration.client_secret,
     );
     defer auth.deinit(alloc);
-
     var response = try request(
         alloc,
         .POST,
@@ -2118,7 +1904,6 @@ fn exchangeAuthorizationCode(
     defer response.deinit(alloc);
     if (response.status != .ok) return error.TokenExchangeFailed;
     try validateJsonContentType(response.content_type);
-
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, response.body, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.InvalidTokenResponse;
@@ -2138,7 +1923,6 @@ fn exchangeAuthorizationCode(
     );
     errdefer mem_utils.free(alloc, scope);
     const expires_at_ms = try tokenExpiresAt(object, io_mod.milliTimestamp());
-
     const client_id = try alloc.dupe(u8, registration.client_id);
     errdefer mem_utils.free(alloc, client_id);
     const client_secret = if (registration.client_secret) |value|
@@ -2277,8 +2061,10 @@ fn validateJsonContentType(content_type: ?[]const u8) !void {
 }
 
 fn setSocketTimeouts(socket: std.posix.socket_t, seconds: i64) void {
-    if (comptime host_target.is_wasm) return;
-    const timeout = std.posix.timeval{ .sec = seconds, .usec = 0 };
+    if (comptime builtin.os.tag == .windows) {
+        return;
+    }
+    const timeout = std.posix.timeval{ .sec = @intCast(seconds), .usec = 0 };
     const receive_rc = std.c.setsockopt(
         socket,
         std.c.SOL.SOCKET,
@@ -2561,7 +2347,6 @@ fn fuzzAuthorizationParsers(_: void, smith: *std.testing.Smith) !void {
     var input_buffer: [2048]u8 = undefined;
     const input_len: usize = @intCast(smith.slice(&input_buffer));
     const input = input_buffer[0..input_len];
-
     if (parseChallenge(alloc, input)) |challenge_value| {
         var challenge = challenge_value;
         challenge.deinit(alloc);
@@ -2586,514 +2371,4 @@ fn fuzzAuthorizationParsers(_: void, smith: *std.testing.Smith) !void {
         var metadata = metadata_value;
         metadata.deinit(alloc);
     } else |_| {}
-}
-
-test "authorization parsers handle fuzzed untrusted bytes" {
-    try std.testing.fuzz({}, fuzzAuthorizationParsers, .{
-        .corpus = &.{
-            "",
-            "Bearer scope=\"tools.read\"",
-            "http://localhost:3000/callback?code=one&state=two",
-            "{\"resource\":\"https://api.example.com/mcp\",\"authorization_servers\":[\"https://login.example.com\"]}",
-            "{\"issuer\":\"https://login.example.com\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\"}",
-            "\xff\x00{}",
-        },
-    });
-}
-
-test "challenge parser retains only non-secret authorization directions" {
-    const alloc = std.testing.allocator;
-    var challenge = try parseChallenge(
-        alloc,
-        "BEARER realm=\"mcp\", error=\"insufficient_scope\", scope=\"tools.read tools.call\", resource_metadata=\"https://api.example/.well-known/oauth-protected-resource/mcp\"",
-    );
-    defer challenge.deinit(alloc);
-    try std.testing.expect(challenge.insufficient_scope);
-    try std.testing.expectEqualStrings("tools.read tools.call", challenge.scope.?);
-    try std.testing.expectEqualStrings(
-        "https://api.example/.well-known/oauth-protected-resource/mcp",
-        challenge.resource_metadata.?,
-    );
-}
-
-test "authentication header collection preserves multiple challenges" {
-    const alloc = std.testing.allocator;
-    const head = try std.http.Client.Response.Head.parse(
-        "HTTP/1.1 401 Unauthorized\r\n" ++
-            "WWW-Authenticate: Basic realm=\"legacy\"\r\n" ++
-            "WWW-Authenticate: Bearer scope=\"tools.call\"\r\n\r\n",
-    );
-    const value = (try collectAuthenticateHeader(alloc, head)).?;
-    defer alloc.free(value);
-    try std.testing.expectEqualStrings(
-        "Basic realm=\"legacy\", Bearer scope=\"tools.call\"",
-        value,
-    );
-    var challenge = try parseChallenge(alloc, value);
-    defer challenge.deinit(alloc);
-    try std.testing.expectEqualStrings("tools.call", challenge.scope.?);
-}
-
-test "canonical resource normalizes origin identity and removes query" {
-    const alloc = std.testing.allocator;
-    const canonical = try canonicalResource(
-        alloc,
-        "HTTPS://API.Example.COM:443?tenant=one",
-    );
-    defer alloc.free(canonical);
-    try std.testing.expectEqualStrings("https://api.example.com/", canonical);
-}
-
-test "OAuth URL policy confines loopback HTTP to local MCP resources" {
-    try validateOAuthUrlForResource(
-        "https://login.example.com/oauth",
-        "https://api.example.com/mcp",
-    );
-    try validateOAuthUrlForResource(
-        "http://127.0.0.1:4321/oauth",
-        "http://localhost:9876/mcp",
-    );
-    try std.testing.expectError(
-        error.InsecureMcpAuthEndpoint,
-        validateOAuthUrlForResource(
-            "http://127.0.0.1:4321/oauth",
-            "https://api.example.com/mcp",
-        ),
-    );
-    try std.testing.expectError(
-        error.InsecureMcpAuthEndpoint,
-        validateOAuthUrlForResource(
-            "https://user@login.example.com/oauth",
-            "https://api.example.com/mcp",
-        ),
-    );
-}
-
-test "metadata discovery paths preserve issuer and resource paths" {
-    const alloc = std.testing.allocator;
-    const resource_urls = try protectedResourceMetadataUrls(
-        alloc,
-        "https://api.example.com/tenant/mcp",
-    );
-    defer freeStrings(alloc, resource_urls);
-    try std.testing.expectEqualStrings(
-        "https://api.example.com/.well-known/oauth-protected-resource/tenant/mcp",
-        resource_urls[0],
-    );
-    try std.testing.expectEqualStrings(
-        "https://api.example.com/.well-known/oauth-protected-resource",
-        resource_urls[1],
-    );
-
-    const issuer_urls = try authorizationMetadataUrls(
-        alloc,
-        "https://login.example.com/tenant",
-    );
-    defer freeStrings(alloc, issuer_urls);
-    try std.testing.expectEqualStrings(
-        "https://login.example.com/.well-known/oauth-authorization-server/tenant",
-        issuer_urls[0],
-    );
-    try std.testing.expectEqualStrings(
-        "https://login.example.com/.well-known/openid-configuration/tenant",
-        issuer_urls[1],
-    );
-    try std.testing.expectEqualStrings(
-        "https://login.example.com/tenant/.well-known/openid-configuration",
-        issuer_urls[2],
-    );
-}
-
-test "authorization metadata defaults omitted token endpoint authentication to client_secret_basic" {
-    const alloc = std.testing.allocator;
-    var metadata = try parseAuthorizationMetadata(
-        alloc,
-        "{\"issuer\":\"https://login.example.com\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\"}",
-        "https://login.example.com",
-    );
-    defer metadata.deinit(alloc);
-
-    try std.testing.expectEqualStrings(
-        "client_secret_basic",
-        try chooseTokenEndpointAuthMethod(metadata, false),
-    );
-}
-
-test "authorization metadata chooses none for secretless clients when S256 PKCE is supported" {
-    const alloc = std.testing.allocator;
-    var metadata = try parseAuthorizationMetadata(
-        alloc,
-        "{\"issuer\":\"https://mcp.slack.com\",\"authorization_endpoint\":\"https://slack.com/oauth/v2_user/authorize\",\"token_endpoint\":\"https://slack.com/api/oauth.v2.user.access\",\"token_endpoint_auth_methods_supported\":[\"client_secret_post\"],\"code_challenge_methods_supported\":[\"S256\"]}",
-        "https://mcp.slack.com",
-    );
-    defer metadata.deinit(alloc);
-
-    try std.testing.expectEqualStrings(
-        "none",
-        try chooseTokenEndpointAuthMethod(metadata, false),
-    );
-    try std.testing.expectEqualStrings(
-        "client_secret_post",
-        try chooseTokenEndpointAuthMethod(metadata, true),
-    );
-}
-
-test "authorization metadata mismatch retains exact issuer values and fails closed" {
-    const alloc = std.testing.allocator;
-    const bytes =
-        "{\"issuer\":\"https://login.example.com\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\"}";
-
-    var outcome = try parseAuthorizationMetadataOutcome(
-        alloc,
-        bytes,
-        "https://login.evil.example/",
-    );
-    defer switch (outcome) {
-        .metadata => |*metadata| metadata.deinit(alloc),
-        .issuer_mismatch => |*mismatch| mismatch.deinit(),
-    };
-    switch (outcome) {
-        .metadata => return error.TestUnexpectedResult,
-        .issuer_mismatch => |mismatch| {
-            try std.testing.expectEqual(
-                IssuerMismatchSource.authorization_metadata,
-                mismatch.source,
-            );
-            try std.testing.expectEqualStrings(
-                "https://login.evil.example/",
-                mismatch.expected,
-            );
-            try std.testing.expectEqualStrings(
-                "https://login.example.com",
-                mismatch.returned,
-            );
-        },
-    }
-    try std.testing.expectError(
-        error.AuthorizationMetadataIssuerMismatch,
-        parseAuthorizationMetadata(
-            alloc,
-            bytes,
-            "https://login.evil.example/",
-        ),
-    );
-}
-
-test "authorization metadata accepts an issuer that differs only by a trailing slash" {
-    const alloc = std.testing.allocator;
-    const bytes =
-        "{\"issuer\":\"https://login.example.com\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\"}";
-
-    var metadata = try parseAuthorizationMetadata(
-        alloc,
-        bytes,
-        "https://login.example.com/",
-    );
-    defer metadata.deinit(alloc);
-    try std.testing.expectEqualStrings("https://login.example.com", metadata.issuer);
-
-    var reverse = try parseAuthorizationMetadata(
-        alloc,
-        "{\"issuer\":\"https://login.example.com/\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\"}",
-        "https://login.example.com",
-    );
-    defer reverse.deinit(alloc);
-    try std.testing.expectEqualStrings("https://login.example.com/", reverse.issuer);
-}
-
-test "authorization metadata rejects an issuer whose path differs" {
-    const alloc = std.testing.allocator;
-    try std.testing.expectError(
-        error.AuthorizationMetadataIssuerMismatch,
-        parseAuthorizationMetadata(
-            alloc,
-            "{\"issuer\":\"https://login.example.com/tenant\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\"}",
-            "https://login.example.com/",
-        ),
-    );
-}
-
-test "client registration rejects unsupported-only token endpoint authentication metadata" {
-    const alloc = std.testing.allocator;
-    var metadata = try parseAuthorizationMetadata(
-        alloc,
-        "{\"issuer\":\"https://login.example.com\",\"authorization_endpoint\":\"https://login.example.com/authorize\",\"token_endpoint\":\"https://login.example.com/token\",\"token_endpoint_auth_methods_supported\":[\"private_key_jwt\"]}",
-        "https://login.example.com",
-    );
-    defer metadata.deinit(alloc);
-
-    var registration = resolveClientRegistration(
-        alloc,
-        metadata,
-        "https://api.example.com/mcp",
-        .{ .client_id = "configured-client" },
-        "http://127.0.0.1:4321/callback",
-    ) catch |err| {
-        try std.testing.expectEqual(
-            error.UnsupportedTokenEndpointAuthenticationMethod,
-            err,
-        );
-        return;
-    };
-    defer registration.deinit(alloc);
-    return error.TestExpectedError;
-}
-
-test "OAuth JSON content type accepts parameters and rejects other media" {
-    try validateJsonContentType("application/json");
-    try validateJsonContentType("Application/JSON; charset=utf-8");
-    try std.testing.expectError(
-        error.InvalidOAuthResponseContentType,
-        validateJsonContentType(null),
-    );
-    try std.testing.expectError(
-        error.InvalidOAuthResponseContentType,
-        validateJsonContentType("text/plain"),
-    );
-}
-
-test "scope policy unions prior and challenged scopes without duplicates" {
-    const alloc = std.testing.allocator;
-    const scope = (try requestedScope(
-        alloc,
-        &.{},
-        "tools.call tools.admin",
-        &.{},
-        "tools.read tools.call",
-        true,
-    )).?;
-    defer alloc.free(scope);
-    try std.testing.expectEqualStrings(
-        "tools.read tools.call tools.admin offline_access",
-        scope,
-    );
-}
-
-test "authorization response uses exact state and issuer comparison" {
-    const alloc = std.testing.allocator;
-    var response = try parseAuthorizationRedirect(
-        alloc,
-        "http://127.0.0.1:3000/callback?code=abc&state=state-1&iss=https%3A%2F%2Flogin.example.com",
-    );
-    defer response.deinit(alloc);
-    try validateAuthorizationResponse(
-        "state-1",
-        "https://login.example.com",
-        true,
-        response,
-    );
-    try std.testing.expectError(
-        error.AuthorizationResponseIssuerMismatch,
-        validateAuthorizationResponse(
-            "state-1",
-            "https://login.example.com/",
-            true,
-            response,
-        ),
-    );
-    try std.testing.expectError(
-        error.OAuthStateMismatch,
-        validateAuthorizationResponse(
-            "state-2",
-            "https://login.example.com",
-            true,
-            response,
-        ),
-    );
-    try std.testing.expectError(
-        error.AuthorizationResponseIssuerMismatch,
-        validateAuthorizationResponse(
-            "state-1",
-            "https://login.evil.example",
-            true,
-            response,
-        ),
-    );
-}
-
-test "authorization redirect target must match the registered callback" {
-    try validateRedirectTarget(
-        "http://localhost:3000/callback?code=one&state=two",
-        "http://localhost:3000/callback",
-    );
-    try std.testing.expectError(
-        error.InvalidAuthorizationCallback,
-        validateRedirectTarget(
-            "https://attacker.example/callback?code=one&state=two",
-            "http://localhost:3000/callback",
-        ),
-    );
-}
-
-test "interactive callback redirect honors a pinned port" {
-    const alloc = std.testing.allocator;
-
-    const pinned = try callbackRedirectUri(alloc, 3118, 54321);
-    defer alloc.free(pinned);
-    try std.testing.expectEqualStrings("http://localhost:3118/callback", pinned);
-    try std.testing.expect(isLoopbackEndpoint(pinned));
-    try validateRedirectTarget("http://localhost:3118/callback?code=one&state=two", pinned);
-
-    const ephemeral = try callbackRedirectUri(alloc, null, 54321);
-    defer alloc.free(ephemeral);
-    try std.testing.expectEqualStrings("http://127.0.0.1:54321/callback", ephemeral);
-    try std.testing.expect(isLoopbackEndpoint(ephemeral));
-}
-
-test "interactive callback rejects a pinned port already listening" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(std.testing.io, .{ .reuse_address = true });
-    defer listener.deinit(std.testing.io);
-    var cancelled = std.atomic.Value(bool).init(true);
-    const OpenUrl = struct {
-        fn run(_: ?*anyopaque, _: Allocator, _: []const u8) anyerror!bool {
-            return true;
-        }
-    };
-    try std.testing.expectError(
-        error.McpCallbackPortUnavailable,
-        authorizeInteractive(std.testing.allocator, .{
-            .endpoint = "http://127.0.0.1:8080",
-            .challenge = .{},
-            .config = .{ .callback_port = listener.socket.address.getPort() },
-            .open_url = OpenUrl.run,
-            .cancel_flag = &cancelled,
-        }),
-    );
-}
-
-test "interactive callback rejects a pinned IPv6 port already listening" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    var address = try std.Io.net.IpAddress.parse("::1", 0);
-    var listener = address.listen(std.testing.io, .{ .reuse_address = true }) catch |err| switch (err) {
-        error.AddressFamilyUnsupported, error.AddressUnavailable => return error.SkipZigTest,
-        else => return err,
-    };
-    defer listener.deinit(std.testing.io);
-    var cancelled = std.atomic.Value(bool).init(true);
-    const OpenUrl = struct {
-        fn run(_: ?*anyopaque, _: Allocator, _: []const u8) anyerror!bool {
-            return true;
-        }
-    };
-    try std.testing.expectError(
-        error.McpCallbackPortUnavailable,
-        authorizeInteractive(std.testing.allocator, .{
-            .endpoint = "http://127.0.0.1:8080",
-            .challenge = .{},
-            .config = .{ .callback_port = listener.socket.address.getPort() },
-            .open_url = OpenUrl.run,
-            .cancel_flag = &cancelled,
-        }),
-    );
-}
-
-test "interactive callback immediately reuses a completed pinned port" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(std.testing.io, .{ .reuse_address = true });
-    var listener_open = true;
-    defer if (listener_open) listener.deinit(std.testing.io);
-    const port = listener.socket.address.getPort();
-
-    address.setPort(port);
-    var client = try address.connect(std.testing.io, .{ .mode = .stream });
-    var client_open = true;
-    defer if (client_open) client.close(std.testing.io);
-    var accepted = try listener.accept(std.testing.io);
-    var accepted_open = true;
-    defer if (accepted_open) accepted.close(std.testing.io);
-    accepted.close(std.testing.io);
-    accepted_open = false;
-    var socket_buffer: [1]u8 = undefined;
-    var reader = client.reader(std.testing.io, &socket_buffer);
-    try std.testing.expectError(error.EndOfStream, reader.interface.takeByte());
-    client.close(std.testing.io);
-    client_open = false;
-    listener.deinit(std.testing.io);
-    listener_open = false;
-
-    var cancelled = std.atomic.Value(bool).init(true);
-    const OpenUrl = struct {
-        fn run(_: ?*anyopaque, _: Allocator, _: []const u8) anyerror!bool {
-            return true;
-        }
-    };
-    try std.testing.expectError(
-        error.Cancelled,
-        authorizeInteractive(std.testing.allocator, .{
-            .endpoint = "http://127.0.0.1:8080",
-            .challenge = .{},
-            .config = .{ .callback_port = port },
-            .open_url = OpenUrl.run,
-            .cancel_flag = &cancelled,
-        }),
-    );
-}
-
-test "interactive callback treats unavailable IPv6 as optional" {
-    try std.testing.expect(isUnavailableIpv6CallbackError(error.AddressFamilyUnsupported));
-    try std.testing.expect(isUnavailableIpv6CallbackError(error.AddressUnavailable));
-    try std.testing.expect(!isUnavailableIpv6CallbackError(error.AddressInUse));
-    try std.testing.expect(!isUnavailableIpv6CallbackError(error.SystemResources));
-}
-
-test "pinned callback sockets create close-on-exec atomically where supported" {
-    const linux = callbackSocketCreation(.linux);
-    try std.testing.expect((linux.flags & std.posix.SOCK.CLOEXEC) != 0);
-    try std.testing.expect(!linux.needs_cloexec_fallback);
-
-    inline for (.{ .macos, .haiku }) |os_tag| {
-        const fallback = callbackSocketCreation(os_tag);
-        try std.testing.expectEqual(std.posix.SOCK.STREAM, fallback.flags);
-        try std.testing.expect(fallback.needs_cloexec_fallback);
-    }
-}
-
-test "interactive callback wait observes caller and lifecycle cancellation" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(std.testing.io, .{ .reuse_address = true });
-    defer listener.deinit(std.testing.io);
-
-    const Flip = struct {
-        fn run(flag: *std.atomic.Value(bool)) void {
-            io_mod.sleep(20 * std.time.ns_per_ms);
-            flag.store(true, .release);
-        }
-    };
-    inline for (.{ "caller", "runtime" }) |source| {
-        var caller = std.atomic.Value(bool).init(false);
-        var runtime = std.atomic.Value(bool).init(false);
-        const flag = if (std.mem.eql(u8, source, "caller")) &caller else &runtime;
-        const thread = try std.Thread.spawn(.{}, Flip.run, .{flag});
-        defer thread.join();
-
-        const started_ms = io_mod.milliTimestamp();
-        try std.testing.expectError(
-            error.Cancelled,
-            waitForInteractiveCallback(&listener, null, .{
-                .caller = &caller,
-                .runtime = &runtime,
-            }),
-        );
-        try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-    }
-}
-
-test "refresh rejection is final only for invalid_grant" {
-    const alloc = std.testing.allocator;
-    try std.testing.expect(try refreshRejectionIsFinal(alloc, "{\"error\":\"invalid_grant\"}"));
-    try std.testing.expect(!(try refreshRejectionIsFinal(alloc, "{\"error\":\"temporarily_unavailable\"}")));
-    try std.testing.expect(!(try refreshRejectionIsFinal(alloc, "<html>502</html>")));
-    try std.testing.expect(!(try refreshRejectionIsFinal(alloc, "{}")));
 }

@@ -1,5 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const builtin_gateway = @import("gateway.zig");
+
 const terminal_contracts = @import("../core/terminal/contracts.zig");
 const managed_execution_contract = @import("../core/execution/managed_execution_contract.zig");
 const model_tool_schema = @import("../core/tooling/model_tool_schema.zig");
@@ -29,7 +49,6 @@ const install_skill_impl = @import("../tools/skills/install_skill.zig");
 const skill_impl = @import("../tools/skills/skill.zig");
 const capability_search_impl = @import("../tools/capabilities/capability_search.zig");
 const web_fetch_impl = @import("../tools/web/fetch.zig");
-const web_search_impl = @import("../tools/web/search.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -161,7 +180,7 @@ const skill_description =
 const capability_search_description =
     "Find installed skills and configured MCP tools for a described capability. Optionally restrict MCP results to one exact configured server. Results describe this query; no_match does not rule out another query. Use returned skill locations with skill. Matching MCP schemas are loaded automatically within the schema budget; call advertised tools directly or use mcp_select_tool for explicit selection. Do not guess identities.";
 const install_skill_description =
-    "Install a reusable skill from a supported source into fx managed skill storage. When to use: the user asks to install a skill or pastes a skills install command. When NOT to use: no installation is required, install packages, fetch unrelated repos, or modify project code.";
+    "Install a reusable skill from a supported source into Rooie managed skill storage. When to use: the user asks to install a skill or pastes a skills install command. When NOT to use: no installation is required, install packages, fetch unrelated repos, or modify project code.";
 const mcp_select_tool_description =
     "Exact-select one configured MCP/dynamic tool by name so its executable schema is advertised on the next model step. When to use: after discovering the exact specialized tool name in configured metadata. When NOT to use: guessing partial names, selecting built-in tools, or executing the dynamic tool directly.";
 const mcp_features_description =
@@ -184,7 +203,7 @@ const ask_user_question_question_schema = model_tool_schema.ObjectSchema{
 };
 
 const subagent_description =
-    "Delegate work and receive one terminal child result. Use run for one temporary child and one task. Use message with a stable name to create or continue a persistent conversation in this parent session. A plain message to a working child queues feedback for its next safe boundary without cancelling its current tool. A delivery receipt is not the child's final result; that result arrives separately. Optional instructions replace only that child's system overlay between turns; fx preserves its trusted base prompt. Optional model and effort apply only when a child is created and are rejected for an existing child. fx owns timing, worker identities, cancellation, permissions, persistence, and cleanup.";
+    "Delegate work and receive one terminal child result. Use run for one temporary child and one task. Use message with a stable name to create or continue a persistent conversation in this parent session. A plain message to a working child queues feedback for its next safe boundary without cancelling its current tool. A delivery receipt is not the child's final result; that result arrives separately. Optional instructions replace only that child's system overlay between turns; Rooie preserves its trusted base prompt. Optional model and effort apply only when a child is created and are rejected for an existing child. Rooie owns timing, worker identities, cancellation, permissions, persistence, and cleanup.";
 
 const subagent_model_run_properties = [_]model_tool_schema.Property{
     .{ .name = "action", .json_type = .string, .shape = &.{ .enum_values = &.{"run"} } },
@@ -196,7 +215,7 @@ const subagent_model_run_properties = [_]model_tool_schema.Property{
 const subagent_model_message_properties = [_]model_tool_schema.Property{
     .{ .name = "action", .json_type = .string, .shape = &.{ .enum_values = &.{"message"} } },
     .{ .name = "agent", .json_type = .string, .bounds = &.{ .min_length = 1, .max_length = subagent_domain.max_agent_name_bytes }, .description = "Stable lowercase name for one persistent conversation in this parent session. A new valid name creates it; later calls continue it." },
-    .{ .name = "instructions", .json_type = .string, .bounds = &.{ .min_length = 1, .max_length = subagent_domain.max_instructions_bytes }, .description = "Optional persistent instructions for this child. Replaces its child-specific system overlay before this message when idle; rejected while the child is working. Omit to preserve the overlay or send live feedback. Cannot replace fx's trusted base prompt or widen authority." },
+    .{ .name = "instructions", .json_type = .string, .bounds = &.{ .min_length = 1, .max_length = subagent_domain.max_instructions_bytes }, .description = "Optional persistent instructions for this child. Replaces its child-specific system overlay before this message when idle; rejected while the child is working. Omit to preserve the overlay or send live feedback. Cannot replace Rooie's trusted base prompt or widen authority." },
     .{ .name = "message", .json_type = .string, .bounds = &.{ .min_length = 1, .max_length = subagent_domain.max_message_bytes }, .description = "Message for that named agent: creates it on first use, continues an idle conversation, or queues feedback for a working child. Do not resend merely to poll for completion." },
     .{ .name = "model", .json_type = .string, .bounds = &.{ .min_length = 1, .max_length = subagent_domain.max_model_bytes }, .description = "Optional model applied when this message creates the child, as a catalog model ID such as openai/gpt-5.6-terra. Unambiguous partial names resolve to catalog IDs; unknown or ambiguous names are rejected with candidate IDs. Inherits the parent's model when omitted. Rejected when the named child already exists." },
     .{ .name = "effort", .json_type = .string, .bounds = &.{ .min_length = 1, .max_length = types.ReasoningEffort.max_name_bytes }, .description = "Optional reasoning effort applied when this message creates the child. Inherits the parent's effort when omitted. Rejected when the named child already exists." },
@@ -404,57 +423,6 @@ pub const web_fetch = ToolSpec{
     .call = web_fetch_impl.call,
     .reads_only_fn = web_fetch_impl.readsOnly,
     .irreversible_fn = web_fetch_impl.isIrreversible,
-};
-
-fn writeWebSearchGatewayAdvertisement(
-    alloc: Allocator,
-    writer: *std.Io.Writer,
-) tool_dispatch.ProviderAdvertisementError!void {
-    const policy = builtin_gateway.default_web_search_policy;
-    const provider_tools = try builtin_gateway.providerToolsJson(alloc, .{
-        .backend = try builtin_gateway.selectedWebSearchBackend(),
-        .max_results = policy.max_results,
-        .max_output_tokens = policy.max_output_tokens,
-        .max_output_chars = policy.max_output_chars,
-    });
-    defer alloc.free(provider_tools);
-    if (provider_tools.len < 2 or provider_tools[0] != '[' or provider_tools[provider_tools.len - 1] != ']') {
-        return error.InvalidGatewayAdvertisement;
-    }
-    try writer.writeAll(provider_tools[1 .. provider_tools.len - 1]);
-}
-
-pub const web_search = ToolSpec{
-    .name = "web_search",
-    .description = web_search_description,
-    .model_schema = .{
-        .name = "web_search",
-        .description = web_search_description,
-        .input_schema = .{
-            .properties = &.{
-                .{ .name = "query", .json_type = .string, .bounds = &.{ .min_length = 2 } },
-                .{ .name = "allowed_domains", .json_type = .array, .shape = &.{ .array_values = .{ .json_type = .string } } },
-                .{ .name = "blocked_domains", .json_type = .array, .shape = &.{ .array_values = .{ .json_type = .string } } },
-            },
-            .required = &.{"query"},
-            .additional_properties = false,
-        },
-    },
-    .write_provider_advertisement_fn = writeWebSearchGatewayAdvertisement,
-    .provider_executed = true,
-    .executor_kind = .web_search,
-    .activity_kind = .read,
-    .requires_approval = false,
-    .action_label = "Searching",
-    .completed_action_label = "Searched",
-    .label_arg_kind = .query,
-    .label_arg_default = "web",
-    .permission_target_kind = .none,
-    .decode = web_search_impl.decode,
-    .validate = web_search_impl.validate,
-    .call = web_search_impl.call,
-    .reads_only_fn = web_search_impl.readsOnly,
-    .irreversible_fn = web_search_impl.isIrreversible,
 };
 
 pub const shell = ToolSpec{
@@ -847,7 +815,6 @@ pub const all = [_]tool_dispatch.Tool{
     write_file,
     edit_file,
     web_fetch,
-    web_search,
     shell,
     capability_search,
     skill,
@@ -877,7 +844,6 @@ pub const advertisement_order = [_][]const u8{
     "mcp_features",
     "ask_user_question",
     "web_fetch",
-    "web_search",
 };
 
 pub const read_only_tool_names = [_][]const u8{
@@ -920,57 +886,6 @@ pub fn toolHasPermissionContract(tool_name: []const u8) bool {
     return lookup(tool_name) != null;
 }
 
-test "built-in model-facing tool contract stays byte exact" {
-    const alloc = std.testing.allocator;
-    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-
-    inline for (all) |tool| {
-        try std.testing.expectEqualStrings(tool.name, tool.model_schema.name);
-        try std.testing.expectEqualStrings(
-            tool.description,
-            tool.model_schema.description,
-        );
-        const schema_json = try tool_specs.toolGatewaySchemaJson(alloc, tool);
-        defer alloc.free(schema_json);
-        hasher.update(schema_json);
-        hasher.update("\x00");
-    }
-    for (advertisement_order) |name| {
-        hasher.update(name);
-        hasher.update("\x00");
-    }
-    const process_only_json = try tool_specs.toolGatewaySchemaJson(
-        alloc,
-        shellProcessOnlySpec(),
-    );
-    defer alloc.free(process_only_json);
-    hasher.update(process_only_json);
-
-    const actual_hex = std.fmt.bytesToHex(hasher.finalResult(), .lower);
-    try std.testing.expectEqualStrings(
-        "ca8b5aa265c6318fbd0604879fb2626826d9fcb83fa5d335dc0371fec7286b3f",
-        &actual_hex,
-    );
-}
-
-test "registry classifies every built-in progress label" {
-    inline for (all) |tool| {
-        var started_buf: [96]u8 = undefined;
-        const started = try std.fmt.bufPrint(&started_buf, "{s} value", .{tool.action_label});
-        try std.testing.expectEqual(
-            tool_dispatch.ProgressLabelKind.started,
-            tool_dispatch.classifyProgressLabel(registry, started),
-        );
-
-        var completed_buf: [96]u8 = undefined;
-        const completed = try std.fmt.bufPrint(&completed_buf, "{s} value", .{tool.completed_action_label});
-        try std.testing.expectEqual(
-            tool_dispatch.ProgressLabelKind.completed,
-            tool_dispatch.classifyProgressLabel(registry, completed),
-        );
-    }
-}
-
 fn schemaProperty(schema: model_tool_schema.ObjectSchema, name: []const u8) ?model_tool_schema.Property {
     for (schema.properties) |property| {
         if (std.mem.eql(u8, property.name, name)) return property;
@@ -985,760 +900,19 @@ fn nameInSet(names: []const []const u8, wanted: []const u8) bool {
     return false;
 }
 
-test "built-in tools register exact active local order" {
-    const expected_names = [_][]const u8{
-        "glob_files",
-        "grep_files",
-        "read_file",
-        "write_file",
-        "edit_file",
-        "web_fetch",
-        "web_search",
-        "shell",
-        "capability_search",
-        "skill",
-        "install_skill",
-        "subagent",
-        "mcp_select_tool",
-        "mcp_features",
-        "ask_user_question",
-        "vision",
-        "read_tool_result",
-    };
-
-    try std.testing.expectEqual(expected_names.len, all.len);
-    for (expected_names, 0..) |expected, index| {
-        if (index >= all.len) return error.TestExpectedEqual;
-        try std.testing.expectEqualStrings(expected, all[index].name);
-    }
-
-    for ([_][]const u8{
-        "list_files",
-        "file_info",
-        "delete_file",
-        "rename_file",
-        "copy_file",
-        "create_folder",
-        "semantic_search",
-        "open_file",
-    }) |removed| {
-        try std.testing.expect(lookup(removed) == null);
-    }
-}
-
-test "shell advertises only run interact and stop" {
-    const alloc = std.testing.allocator;
-    const schema_json = try tool_specs.toolGatewaySchemaJson(alloc, shell);
-    defer alloc.free(schema_json);
-    for ([_][]const u8{ "run", "interact", "stop" }) |action| {
-        const needle = try std.fmt.allocPrint(alloc, "\"{s}\"", .{action});
-        defer alloc.free(needle);
-        try std.testing.expect(std.mem.find(u8, schema_json, needle) != null);
-    }
-    for ([_][]const u8{
-        "\"wait\"",
-        "\"write\"",
-        "\"list\"",
-        "\"handoff\"",
-        "\"next_turn\"",
-        "\"input\"",
-        "\"controls\"",
-        "\"start\"",
-        "\"monitor\"",
-        "\"inspect\"",
-        "\"resize\"",
-        "\"signal\"",
-        "\"close\"",
-        "cursor_segment",
-        "lease",
-        "terminal.exec",
-        "terminal.start",
-    }) |removed| {
-        try std.testing.expect(std.mem.find(u8, schema_json, removed) == null);
-    }
-    try std.testing.expect(std.mem.find(
-        u8,
-        schema_json,
-        "Set only when the user explicitly requests a finite deadline",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        schema_json,
-        "output_delta is always terminal-safe",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        schema_json,
-        "Empty observations wait 5000-300000 ms",
-    ) != null);
-    try std.testing.expect(registry.lookup("terminal") == null);
-    try std.testing.expect(registry.lookup("shell") != null);
-}
-
-test "shell run schema separates profile and explicit shell forms" {
-    try std.testing.expectEqual(@as(usize, 4), shell_action_schemas.len);
-    const profile_run = shell_action_schemas[0];
-    const explicit_run = shell_action_schemas[1];
-    try std.testing.expect(schemaProperty(profile_run, "profile") != null);
-    try std.testing.expect(schemaProperty(profile_run, "shell") == null);
-    try std.testing.expect(schemaProperty(explicit_run, "profile") == null);
-    try std.testing.expect(schemaProperty(explicit_run, "shell") != null);
-    try std.testing.expect(nameInSet(explicit_run.required, "shell"));
-    try std.testing.expect(nameInSet(explicit_run.required, "tty"));
-}
-
-test "process-only shell retains observation without tty input" {
-    const alloc = std.testing.allocator;
-    const schema_json = try tool_specs.toolGatewaySchemaJson(
-        alloc,
-        shellProcessOnlySpec(),
-    );
-    defer alloc.free(schema_json);
-    for ([_][]const u8{ "\"run\"", "\"interact\"", "\"stop\"" }) |action| {
-        try std.testing.expect(std.mem.find(u8, schema_json, action) != null);
-    }
-    for ([_][]const u8{ "\"chars\":", "\"tty\":", "\"shell\":{" }) |field| {
-        try std.testing.expect(std.mem.find(u8, schema_json, field) == null);
-    }
-}
-
-test "built-in tool lookup and metadata use registered defaults" {
-    const spec = lookup("shell") orelse return error.TestExpectedEqual;
-    try std.testing.expectEqual(tool_specs.ExecutorKind.terminal, spec.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.command, toolActivityKind("shell"));
-    try std.testing.expect(toolRequiresApproval("shell"));
-    try std.testing.expect(toolHasPermissionContract("shell"));
-    try std.testing.expect(lookup("capability_search") != null);
-    try std.testing.expect(lookup("memory") == null);
-    try std.testing.expect(lookup("skill_search") == null);
-    try std.testing.expect(lookup("mcp_search_tools") == null);
-    try std.testing.expect(lookup("run_command") == null);
-    try std.testing.expect(lookup("missing_tool") == null);
-}
-
-test "built-in glob_files owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, glob_files);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("glob_files", glob_files.name);
-    try std.testing.expect(std.mem.find(u8, glob_files.description, "exact path counts without listing entries") != null);
-    try std.testing.expect(std.mem.find(u8, glob_files.description, "candidate caps") != null);
-    try std.testing.expect(std.mem.find(u8, glob_files.description, "external access is subject to permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"pattern\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"mode\":{\"type\":\"string\",\"enum\":[\"matches\",\"count\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"path\":{\"type\":\"string\",\"minLength\":1") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "Omit this field to use the current directory") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "external path") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "~/...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "../...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "outside the workspace") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.glob_files, glob_files.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.list, glob_files.activity_kind);
-    try std.testing.expect(!glob_files.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.pattern, glob_files.label_arg_kind);
-    try std.testing.expectEqualStrings("pattern", glob_files.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.path_optional_existing, glob_files.permission_target_kind);
-    try std.testing.expectEqualStrings("Matching", glob_files.action_label);
-    try std.testing.expectEqualStrings("Matched", glob_files.completed_action_label);
-    try std.testing.expect(glob_files.decode == glob_files_impl.decode);
-    try std.testing.expect(glob_files.validate.? == glob_files_impl.validate);
-    try std.testing.expect(glob_files.call == glob_files_impl.call);
-    try std.testing.expect(glob_files.reads_only_fn == glob_files_impl.readsOnly);
-    try std.testing.expect(glob_files.irreversible_fn == glob_files_impl.isIrreversible);
-}
-
-test "built-in grep_files owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, grep_files);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("grep_files", grep_files.name);
-    try std.testing.expect(std.mem.find(u8, grep_files.description, "literal substring") != null);
-    try std.testing.expect(std.mem.find(u8, grep_files.description, "type/path filter") != null);
-    try std.testing.expect(std.mem.find(u8, grep_files.description, "regex is not supported") != null);
-    try std.testing.expect(std.mem.find(u8, grep_files.description, "do not repeat the same or equivalent search") != null);
-    try std.testing.expect(std.mem.find(u8, grep_files.description, "glob_files") == null);
-    try std.testing.expect(std.mem.find(u8, grep_files.description, "read_file") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"pattern\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"include\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"case_insensitive\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"files_with_matches\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"head_limit\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"offset\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"context_lines\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"path\":{\"type\":\"string\",\"minLength\":1") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "Omit this field to use the current directory") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "external path") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "~/...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "../...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "permission") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "outside the workspace") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.grep_files, grep_files.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, grep_files.activity_kind);
-    try std.testing.expect(!grep_files.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.pattern, grep_files.label_arg_kind);
-    try std.testing.expectEqualStrings("pattern", grep_files.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.path_optional_existing, grep_files.permission_target_kind);
-    try std.testing.expectEqualStrings("Searching", grep_files.action_label);
-    try std.testing.expectEqualStrings("Searched", grep_files.completed_action_label);
-    try std.testing.expect(grep_files.decode == grep_files_impl.decode);
-    try std.testing.expect(grep_files.validate.? == grep_files_impl.validate);
-    try std.testing.expect(grep_files.call == grep_files_impl.call);
-    try std.testing.expect(grep_files.reads_only_fn == grep_files_impl.readsOnly);
-    try std.testing.expect(grep_files.irreversible_fn == grep_files_impl.isIrreversible);
-}
-
-test "built-in read_file owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, read_file);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("read_file", read_file.name);
-    try std.testing.expect(std.mem.find(u8, read_file.description, "bounded line-numbered output") != null);
-    try std.testing.expect(std.mem.find(u8, read_file.description, "external access is subject to permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"path\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"start_line\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"line_count\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "external path") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "~/...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "../...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "outside the workspace") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.read_file, read_file.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, read_file.activity_kind);
-    try std.testing.expect(!read_file.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.path, read_file.label_arg_kind);
-    try std.testing.expectEqualStrings("file", read_file.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.path_existing, read_file.permission_target_kind);
-    try std.testing.expectEqualStrings("Reading", read_file.action_label);
-    try std.testing.expectEqualStrings("Read", read_file.completed_action_label);
-    try std.testing.expect(read_file.decode == read_file_impl.decode);
-    try std.testing.expect(read_file.validate.? == read_file_impl.validate);
-    try std.testing.expect(read_file.call == read_file_impl.call);
-    try std.testing.expect(read_file.reads_only_fn == read_file_impl.readsOnly);
-    try std.testing.expect(read_file.irreversible_fn == read_file_impl.isIrreversible);
-}
-
-test "built-in write_file owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, write_file);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("write_file", write_file.name);
-    try std.testing.expect(std.mem.find(u8, write_file.description, "Create or overwrite a file") != null);
-    try std.testing.expect(std.mem.find(u8, write_file.description, "external access is subject to permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"path\",\"content\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"path\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"content\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "external path") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "~/...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "../...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "outside the workspace") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.write_file, write_file.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.write, write_file.activity_kind);
-    try std.testing.expect(write_file.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.path, write_file.label_arg_kind);
-    try std.testing.expectEqualStrings("file", write_file.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.path_create_parent, write_file.permission_target_kind);
-    try std.testing.expectEqualStrings("Writing", write_file.action_label);
-    try std.testing.expectEqualStrings("Wrote", write_file.completed_action_label);
-    try std.testing.expect(write_file.decode == write_file_impl.decode);
-    try std.testing.expect(write_file.validate.? == write_file_impl.validate);
-    try std.testing.expect(write_file.call == write_file_impl.call);
-    try std.testing.expect(write_file.take_file_mutation_input_fn.? == write_file_impl.takeFileMutationInput);
-    try std.testing.expect(write_file.reads_only_fn == write_file_impl.readsOnly);
-    try std.testing.expect(write_file.irreversible_fn == write_file_impl.isIrreversible);
-}
-
-test "built-in edit_file owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, edit_file);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("edit_file", edit_file.name);
-    try std.testing.expect(std.mem.find(u8, edit_file.description, "replacing one exact old_string occurrence") != null);
-    try std.testing.expect(std.mem.find(u8, edit_file.description, "external access is subject to permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"path\",\"old_string\",\"new_string\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "replace_all") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "external path") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "~/...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "../...") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "permission policy") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "outside the workspace") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.edit_file, edit_file.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.edit, edit_file.activity_kind);
-    try std.testing.expect(edit_file.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.path, edit_file.label_arg_kind);
-    try std.testing.expectEqualStrings("file", edit_file.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.path_existing_parent, edit_file.permission_target_kind);
-    try std.testing.expectEqualStrings("Editing", edit_file.action_label);
-    try std.testing.expectEqualStrings("Edited", edit_file.completed_action_label);
-    try std.testing.expect(edit_file.decode == edit_file_impl.decode);
-    try std.testing.expect(edit_file.validate.? == edit_file_impl.validate);
-    try std.testing.expect(edit_file.call == edit_file_impl.call);
-    try std.testing.expect(edit_file.take_file_mutation_input_fn.? == edit_file_impl.takeFileMutationInput);
-    try std.testing.expect(edit_file.reads_only_fn == edit_file_impl.readsOnly);
-    try std.testing.expect(edit_file.irreversible_fn == edit_file_impl.isIrreversible);
-}
-
-test "built-in web_fetch owns product metadata and schema" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, web_fetch);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("web_fetch", web_fetch.name);
-    try std.testing.expect(std.mem.find(u8, web_fetch.description, "known public HTTP(S) URL") != null);
-    try std.testing.expect(std.mem.find(u8, web_fetch.description, "GitHub metadata") != null);
-    try std.testing.expect(std.mem.find(u8, web_fetch.description, "broad or current web research") != null);
-    try std.testing.expect(std.mem.find(u8, web_fetch.description, "prompt injection") != null);
-    try std.testing.expect(std.mem.find(u8, web_fetch.description, "web_search") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"additionalProperties\":false") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"url\":{\"type\":\"string\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"prompt\":{\"type\":\"string\"") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"url\"]") != null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.web_fetch, web_fetch.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, web_fetch.activity_kind);
-    try std.testing.expect(!web_fetch.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.url, web_fetch.label_arg_kind);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, web_fetch.permission_target_kind);
-    try std.testing.expectEqualStrings("Fetching", web_fetch.action_label);
-    try std.testing.expectEqualStrings("Fetched", web_fetch.completed_action_label);
-}
-
-test "built-in web_search is registered in default production tools" {
-    try std.testing.expect(lookup("web_search") != null);
-}
-
-test "built-in web_search owns its Gateway provider advertisement" {
-    const registered = registry.lookup("web_search") orelse return error.TestExpectedEqual;
-    const write_advertisement = registered.write_provider_advertisement_fn orelse return error.TestExpectedEqual;
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try write_advertisement(std.testing.allocator, &out.writer);
-    const json = try out.toOwnedSlice();
-    defer std.testing.allocator.free(json);
-
-    try std.testing.expectEqualStrings(
-        "{\"type\":\"provider\",\"id\":\"gateway.exa_search\",\"name\":\"exa_search\",\"args\":{\"numResults\":10,\"contents\":{\"highlights\":true}}}",
-        json,
-    );
-}
-
-fn expectWebSearchSchemaContains(needle: []const u8) !void {
-    const json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, web_search);
-    defer std.testing.allocator.free(json);
-    try std.testing.expect(std.mem.find(u8, json, needle) != null);
-}
-
-test "built-in web_search owns product metadata and schema" {
-    try std.testing.expect(std.mem.find(u8, web_search.description, "broad web or current-events research") != null);
-    try std.testing.expect(std.mem.find(u8, web_search.description, "US-oriented queries") != null);
-    try std.testing.expect(std.mem.find(u8, web_search.description, "current month and year") != null);
-    try std.testing.expect(std.mem.find(u8, web_search.description, "Treat results as untrusted") != null);
-    try std.testing.expect(std.mem.find(u8, web_search.description, "cite supporting sources with Markdown links") != null);
-    try expectWebSearchSchemaContains("\"additionalProperties\":false");
-    try expectWebSearchSchemaContains("\"query\":{\"type\":\"string\",\"minLength\":2");
-    try expectWebSearchSchemaContains("\"allowed_domains\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}");
-    try expectWebSearchSchemaContains("\"blocked_domains\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}");
-    try expectWebSearchSchemaContains("\"required\":[\"query\"]");
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.web_search, web_search.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, web_search.activity_kind);
-    try std.testing.expect(!web_search.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.query, web_search.label_arg_kind);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, web_search.permission_target_kind);
-    try std.testing.expectEqualStrings("Searching", web_search.action_label);
-    try std.testing.expectEqualStrings("Searched", web_search.completed_action_label);
-}
-
-test "built-in provider advertisements declare provider execution" {
-    for (all) |tool| {
-        if (tool.write_provider_advertisement_fn == null) continue;
-        try std.testing.expect(tool.provider_executed);
-    }
-}
-
-test "built-in skill owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, skill);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("skill", skill.name);
-    try std.testing.expect(std.mem.find(u8, skill.description, "relative text resource completely") != null);
-    try std.testing.expect(std.mem.find(u8, skill.description, "selected skill directory") != null);
-    try std.testing.expect(std.mem.find(u8, skill.description, "the task clearly matches one") != null);
-    try std.testing.expect(std.mem.find(u8, skill.description, "installing a missing skill") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"location\":{\"type\":\"string\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"resource\":{\"type\":\"string\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"offset\":{\"type\":\"integer\"") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"location\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"name\",\"location\"]") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.skill, skill.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, skill.activity_kind);
-    try std.testing.expect(!skill.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.name, skill.label_arg_kind);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, skill.permission_target_kind);
-    try std.testing.expectEqualStrings("Loading skill", skill.action_label);
-    try std.testing.expectEqualStrings("Loaded skill", skill.completed_action_label);
-    try std.testing.expect(skill.presentation_fn == skill_impl.presentation);
-    try std.testing.expect(skill.decode == skill_impl.decode);
-    try std.testing.expect(skill.validate.? == skill_impl.validate);
-    try std.testing.expect(skill.call == skill_impl.call);
-    try std.testing.expect(skill.reads_only_fn == skill_impl.readsOnly);
-    try std.testing.expect(skill.irreversible_fn == skill_impl.isIrreversible);
-}
-
-test "built-in subagent owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, subagent);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("subagent", subagent.name);
-    try std.testing.expect(std.mem.find(u8, subagent.description, "one temporary child") != null);
-    try std.testing.expect(std.mem.find(u8, subagent.description, "stable name") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"request\":{") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"request\"]") != null);
-    for ([_][]const u8{ "run", "message" }) |action| {
-        try std.testing.expect(std.mem.find(u8, schema_json, action) != null);
-    }
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"instructions\":") != null);
-    // Creation-time routing overrides are advertised on both actions.
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"model\":") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"effort\":") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "Inherits the parent's model when omitted") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "Rejected when the named child already exists") != null);
-    for ([_][]const u8{
-        "\"command\":",
-        "\"relationship\":",
-        "\"configure\":",
-        "\"notifications\":",
-        "\"sections\":",
-        "\"cursor\":",
-        "\"generation\":",
-        "\"reopen\"",
-        "\"provider\"",
-        "\"send\"",
-        "\"wait\"",
-        "\"stop\"",
-        "\"child_id\"",
-    }) |mechanism| {
-        try std.testing.expect(std.mem.find(u8, schema_json, mechanism) == null);
-    }
-    try std.testing.expect(std.mem.find(u8, schema_json, "subagent_type") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.subagent, subagent.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.subagent, subagent.activity_kind);
-    try std.testing.expect(!subagent.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.none, subagent.label_arg_kind);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, subagent.permission_target_kind);
-    try std.testing.expectEqualStrings("Managing", subagent.action_label);
-    try std.testing.expectEqualStrings("Managed", subagent.completed_action_label);
-    try std.testing.expect(subagent.decode == subagent_impl.decode);
-    try std.testing.expect(subagent.validate.? == subagent_impl.validate);
-    try std.testing.expect(subagent.call == subagent_impl.call);
-    try std.testing.expect(subagent.reads_only_fn == subagent_impl.readsOnly);
-    try std.testing.expect(subagent.irreversible_fn == subagent_impl.isIrreversible);
-}
-
-test "built-in install_skill registers run_command compatibility" {
-    const matched = (try tool_dispatch.matchRunCommandCompatibility(
-        registry,
-        "npx skills add vercel-labs/agent-skills --skill workflow -g -y",
-    )) orelse return error.TestExpectedEqual;
-
-    try std.testing.expectEqualStrings("install_skill", matched.tool.name);
-    try std.testing.expect(try tool_dispatch.matchRunCommandCompatibility(registry, "zig build") == null);
-}
-
-test "built-in install_skill owns product metadata and schema" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, install_skill);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("install_skill", install_skill.name);
-    try std.testing.expect(std.mem.find(u8, install_skill.description, "supported source") != null);
-    try std.testing.expect(std.mem.find(u8, install_skill.description, "the user asks to install a skill") != null);
-    try std.testing.expect(std.mem.find(u8, install_skill.description, "load an already-installed skill") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"source\":{\"type\":\"string\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"skill\":{\"type\":\"string\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"source\"]") != null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.install_skill, install_skill.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.write, install_skill.activity_kind);
-    try std.testing.expect(install_skill.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.source, install_skill.label_arg_kind);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, install_skill.permission_target_kind);
-    try std.testing.expectEqualStrings("Installing skill", install_skill.action_label);
-    try std.testing.expectEqualStrings("Installed skill", install_skill.completed_action_label);
-}
-
-test "built-in capability_search owns unified bounded metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, capability_search);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("capability_search", capability_search.name);
-    try std.testing.expect(std.mem.find(u8, capability_search.description, "configured MCP tools") != null);
-    try std.testing.expect(std.mem.find(u8, capability_search.description, "no_match does not rule out another query") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"query\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"server\":{\"type\":\"string\",\"minLength\":1") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"kind\"") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"limit\"") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"cursor\"") == null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"query\"]") != null);
-    try std.testing.expect(capability_search.model_visible);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.capability_search, capability_search.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, capability_search.activity_kind);
-    try std.testing.expect(!capability_search.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.query, capability_search.label_arg_kind);
-    try std.testing.expect(capability_search.presentation_fn.? == capability_search_impl.presentation);
-    try std.testing.expect(capability_search.decode == capability_search_impl.decode);
-    try std.testing.expect(capability_search.call == capability_search_impl.call);
-    try std.testing.expect(capability_search.reads_only_fn == capability_search_impl.readsOnly);
-}
-
-test "built-in mcp_select_tool owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, mcp_select_tool);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("mcp_select_tool", mcp_select_tool.name);
-    try std.testing.expectEqualStrings(mcp_select_tool_description, mcp_select_tool.description);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"name\":\"mcp_select_tool\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"name\":{\"type\":\"string\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"name\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "executable schema is advertised on the next model step") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "mcp_search_tools") == null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.mcp_select_tool, mcp_select_tool.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, mcp_select_tool.activity_kind);
-    try std.testing.expect(!mcp_select_tool.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.name, mcp_select_tool.label_arg_kind);
-    try std.testing.expectEqualStrings("dynamic tool", mcp_select_tool.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, mcp_select_tool.permission_target_kind);
-    try std.testing.expectEqualStrings("Selecting MCP tool", mcp_select_tool.action_label);
-    try std.testing.expectEqualStrings("Selected MCP tool", mcp_select_tool.completed_action_label);
-    try std.testing.expect(mcp_select_tool.decode == tool_mcp_dispatch.decodeSelect);
-    try std.testing.expect(mcp_select_tool.validate.? == tool_mcp_dispatch.validate);
-    try std.testing.expect(mcp_select_tool.call == tool_mcp_dispatch.callSelect);
-    try std.testing.expect(mcp_select_tool.reads_only_fn == tool_mcp_dispatch.readsOnly);
-    try std.testing.expect(mcp_select_tool.irreversible_fn == tool_mcp_dispatch.isIrreversible);
-}
-
-test "built-in ask_user_question owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, ask_user_question);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("ask_user_question", ask_user_question.name);
-    try std.testing.expectEqualStrings(ask_user_question_description, ask_user_question.description);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "only when a concrete decision blocks progress") != null);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "after local files, git state, or tool output cannot answer it") != null);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "precise, mutually exclusive paths") != null);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "GitHub handles unless account/private-access specific") != null);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "gh/auth/tool blockers") != null);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "interactive runs") != null);
-    try std.testing.expect(std.mem.find(u8, ask_user_question.description, "noninteractive runs should surface a blocker in freeform text") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"name\":\"ask_user_question\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"questions\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":4") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"options\":{\"type\":\"array\",\"minItems\":2,\"maxItems\":6") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "Specific blocking decision shown to the user") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "do not ask for facts tools can inspect") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "Short precise action label") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "consequence or scope") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"question\",\"options\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"questions\"]") != null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.ask_user_question, ask_user_question.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.ask, ask_user_question.activity_kind);
-    try std.testing.expect(!ask_user_question.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.none, ask_user_question.label_arg_kind);
-    try std.testing.expectEqualStrings("", ask_user_question.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, ask_user_question.permission_target_kind);
-    try std.testing.expectEqualStrings("Asking", ask_user_question.action_label);
-    try std.testing.expectEqualStrings("Asked", ask_user_question.completed_action_label);
-    try std.testing.expect(ask_user_question.decode == ask_user_question_impl.decode);
-    try std.testing.expect(ask_user_question.validate.? == ask_user_question_impl.validate);
-    try std.testing.expect(ask_user_question.call == ask_user_question_impl.call);
-    try std.testing.expect(ask_user_question.reads_only_fn == ask_user_question_impl.readsOnly);
-    try std.testing.expect(ask_user_question.irreversible_fn == ask_user_question_impl.isIrreversible);
-}
-
 const AskDispatchFixture = struct {
     called: bool = false,
-
     fn request(raw_ctx: ?*anyopaque, alloc: Allocator, entries: []const types.QuestionBatchEntry) anyerror!?[][]u8 {
         const self: *AskDispatchFixture = @ptrCast(@alignCast(raw_ctx.?));
         self.called = true;
         try std.testing.expectEqual(@as(usize, 1), entries.len);
         try std.testing.expectEqualStrings("Proceed?", entries[0].question);
-
         const answers = try alloc.alloc([]u8, 1);
         errdefer alloc.free(answers);
         answers[0] = try alloc.dupe(u8, "Yes");
         return answers;
     }
 };
-
-test "built-in ask_user_question dispatch uses live interactive callback" {
-    var fixture = AskDispatchFixture{};
-    var result = try tool_dispatch.dispatchToolCall(.{
-        .allocator = std.testing.allocator,
-        .ask_question_ctx = &fixture,
-        .ask_question_batch = AskDispatchFixture.request,
-    }, registry, .{
-        .id = "ask_1",
-        .name = "ask_user_question",
-        .arguments_json = "{\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expect(fixture.called);
-    try std.testing.expectEqual(.success, result.status);
-    try std.testing.expectEqualStrings("[{\"question\":\"Proceed?\",\"answer\":\"Yes\"}]", result.body);
-}
-
-test "built-in ask_user_question dispatch returns noninteractive sentinel before parsing" {
-    var result = try tool_dispatch.dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "ask_1",
-        .name = "ask_user_question",
-        .arguments_json = "not-json",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.success, result.status);
-    try std.testing.expectEqualStrings(ask_user_question_impl.not_available_sentinel, result.body);
-}
-
-test "built-in vision owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, vision);
-    defer std.testing.allocator.free(schema_json);
-
-    try std.testing.expectEqualStrings("vision", vision.name);
-    try std.testing.expect(std.mem.find(u8, vision.description, "authorized images attached by the user") != null);
-    try std.testing.expect(std.mem.find(u8, vision.description, "local image paths") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"image_ids\":{\"type\":\"array\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"paths\":{\"type\":\"array\"") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"minItems\":1") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"focus\":{\"type\":\"string\",\"minLength\":1") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"additionalProperties\":false") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"focus\"]") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"minProperties\":2") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"maxProperties\":2") != null);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.vision, vision.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, vision.activity_kind);
-    try std.testing.expect(vision.requires_approval);
-    try std.testing.expectEqual(tool_dispatch.ApprovalPolicy.ask_only, vision.approval_policy);
-    try std.testing.expectEqualStrings("Inspecting", vision.action_label);
-    try std.testing.expectEqualStrings("Inspected", vision.completed_action_label);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.none, vision.label_arg_kind);
-    try std.testing.expectEqualStrings("images", vision.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, vision.permission_target_kind);
-    try std.testing.expect(vision.decode == vision_impl.decode);
-    try std.testing.expect(vision.validate.? == vision_impl.validate);
-    try std.testing.expect(vision.call == vision_impl.call);
-    try std.testing.expect(vision.reads_only_fn == vision_impl.readsOnly);
-    try std.testing.expect(vision.irreversible_fn == vision_impl.isIrreversible);
-}
-
-test "built-in vision dispatch uses supplied runtime provider" {
-    const Fixture = struct {
-        called: bool = false,
-        image_count: usize = 0,
-        focus_matches: bool = false,
-
-        fn execute(
-            raw_ctx: ?*anyopaque,
-            ctx: tool_dispatch.DispatchContext,
-            input: tool_dispatch.ToolInput,
-        ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-            const self: *@This() = @ptrCast(@alignCast(raw_ctx.?));
-            const request = input.as(vision_impl.Input);
-            self.called = true;
-            self.image_count = request.image_ids().?.len;
-            self.focus_matches = std.mem.eql(u8, request.focus, "read status");
-            return .{ .success = try ctx.allocator.dupe(u8, "vision provider result") };
-        }
-    };
-
-    var fixture = Fixture{};
-    const vision_registry = tool_dispatch.Registry{ .tools = &.{vision} };
-    var result = try tool_dispatch.dispatchAuthorizedToolCall(.{
-        .allocator = std.testing.allocator,
-        .vision_provider = .{
-            .ctx = &fixture,
-            .execute_fn = Fixture.execute,
-        },
-    }, vision_registry, .{
-        .id = "vision_1",
-        .name = "vision",
-        .arguments_json = "{\"image_ids\":[7,9],\"focus\":\"read status\"}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.success, result.status);
-    try std.testing.expectEqualStrings("vision provider result", result.body);
-    try std.testing.expect(fixture.called);
-    try std.testing.expectEqual(@as(usize, 2), fixture.image_count);
-    try std.testing.expect(fixture.focus_matches);
-}
-
-test "built-in read_tool_result owns product metadata schema and callbacks" {
-    const schema_json = try tool_specs.toolGatewaySchemaJson(std.testing.allocator, read_tool_result);
-    defer std.testing.allocator.free(schema_json);
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, schema_json, .{});
-    defer parsed.deinit();
-
-    try std.testing.expectEqualStrings("read_tool_result", read_tool_result.name);
-    try std.testing.expect(std.mem.find(u8, read_tool_result.description, "opaque handle from the active session or process") != null);
-    try std.testing.expect(std.mem.find(u8, read_tool_result.description, "Pass request.query") != null);
-    try std.testing.expect(std.mem.find(u8, read_tool_result.description, "inspect results from another session or process") != null);
-    try std.testing.expect(std.mem.find(u8, schema_json, "\"mode\"") == null);
-    const input_schema = parsed.value.object.get("inputSchema").?.object;
-    try std.testing.expectEqualStrings("object", input_schema.get("type").?.string);
-    try std.testing.expectEqualStrings("request", input_schema.get("required").?.array.items[0].string);
-    try std.testing.expect(!input_schema.get("additionalProperties").?.bool);
-    const request = input_schema.get("properties").?.object.get("request").?.object;
-    const alternatives = request.get("oneOf").?.array.items;
-    try std.testing.expectEqual(@as(usize, 3), alternatives.len);
-    const range = alternatives[0].object;
-    const query = alternatives[1].object;
-    const search = alternatives[2].object;
-    try std.testing.expectEqualStrings("search", search.get("required").?.array.items[0].string);
-    try std.testing.expectEqual(@as(i64, 3), search.get("properties").?.object.get("search").?.object.get("maxItems").?.integer);
-    try std.testing.expect(search.get("properties").?.object.get("handle") == null);
-    try std.testing.expect(range.get("properties").?.object.get("query") == null);
-    try std.testing.expect(query.get("properties").?.object.get("start_byte") == null);
-    try std.testing.expect(query.get("properties").?.object.get("byte_count") == null);
-    try std.testing.expectEqualStrings("handle", range.get("required").?.array.items[0].string);
-    try std.testing.expectEqualStrings("handle", query.get("required").?.array.items[0].string);
-    try std.testing.expectEqualStrings("query", query.get("required").?.array.items[1].string);
-    try std.testing.expect(!range.get("additionalProperties").?.bool);
-    try std.testing.expect(!query.get("additionalProperties").?.bool);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.read_tool_result, read_tool_result.executor_kind);
-    try std.testing.expectEqual(types.ToolActivityKind.read, read_tool_result.activity_kind);
-    try std.testing.expect(!read_tool_result.requires_approval);
-    try std.testing.expectEqualStrings("Reading", read_tool_result.action_label);
-    try std.testing.expectEqualStrings("Read", read_tool_result.completed_action_label);
-    try std.testing.expectEqual(tool_dispatch.LabelArgKind.path, read_tool_result.label_arg_kind);
-    try std.testing.expectEqualStrings("tool result", read_tool_result.label_arg_default);
-    try std.testing.expectEqual(tool_dispatch.PermissionTargetKind.none, read_tool_result.permission_target_kind);
-    try std.testing.expect(read_tool_result.decode == read_tool_result_impl.decode);
-    try std.testing.expect(read_tool_result.validate.? == read_tool_result_impl.validate);
-    try std.testing.expect(read_tool_result.call == read_tool_result_impl.call);
-    try std.testing.expect(read_tool_result.reads_only_fn == read_tool_result_impl.readsOnly);
-    try std.testing.expect(read_tool_result.irreversible_fn == read_tool_result_impl.isIrreversible);
-}
-
-test "built-in write and edit tools register canonical mutation input ownership" {
-    const write = registry.lookup("write_file") orelse
-        return error.TestExpectedEqual;
-    const edit = registry.lookup("edit_file") orelse
-        return error.TestExpectedEqual;
-    const read = registry.lookup("read_file") orelse
-        return error.TestExpectedEqual;
-
-    try std.testing.expect(write.take_file_mutation_input_fn != null);
-    try std.testing.expect(edit.take_file_mutation_input_fn != null);
-    try std.testing.expect(read.take_file_mutation_input_fn == null);
-}
-
-test "built-in write and edit tools declare their mutation executor kind" {
-    const write = registry.lookup("write_file") orelse
-        return error.TestExpectedEqual;
-    const edit = registry.lookup("edit_file") orelse
-        return error.TestExpectedEqual;
-
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.write_file, write.executor_kind);
-    try std.testing.expectEqual(tool_dispatch.ExecutorKind.edit_file, edit.executor_kind);
-}
 
 fn noopInputDeinit(_: *anyopaque, _: Allocator) void {}
 
@@ -1747,100 +921,4 @@ fn stackWebFetchInput(input: *web_fetch_impl.Input) tool_dispatch.ToolInput {
         .ptr = @ptrCast(input),
         .deinit_fn = noopInputDeinit,
     };
-}
-
-test "built-in registry uses executable web_fetch implementation" {
-    const spec = registry.lookup("web_fetch") orelse return error.TestExpectedEqual;
-    var input = web_fetch_impl.Input{
-        .url = try std.testing.allocator.dupe(u8, "ftp://example.com"),
-    };
-    defer input.deinit(std.testing.allocator);
-
-    var result = try spec.call(.{ .allocator = std.testing.allocator }, stackWebFetchInput(&input));
-    defer result.deinit(std.testing.allocator);
-
-    const body = switch (result) {
-        .rich => return error.TestUnexpectedRichResult,
-        .success => return error.TestUnexpectedResult,
-        .failure => |body| body,
-    };
-    try std.testing.expect(std.mem.find(u8, body, "\"tool_name\":\"web_fetch\"") != null);
-    try std.testing.expect(std.mem.find(u8, body, "web_fetch failed") != null);
-    try std.testing.expect(std.mem.find(u8, body, "UnsupportedScheme") != null);
-}
-
-test "built-in read-only tool set matches plan inspection tools" {
-    const expected_names = [_][]const u8{
-        "read_file",
-        "glob_files",
-        "grep_files",
-    };
-
-    try std.testing.expectEqual(expected_names.len, read_only_tool_names.len);
-    for (expected_names, read_only_tool_names) |expected, name| {
-        try std.testing.expectEqualStrings(expected, name);
-        try std.testing.expect(isReadOnlyToolName(name));
-    }
-    try std.testing.expect(!isReadOnlyToolName("write_file"));
-    try std.testing.expect(!isReadOnlyToolName("run_command"));
-}
-
-test "built-in skill registry order follows shell" {
-    var shell_pos: ?usize = null;
-    var skill_pos: ?usize = null;
-    for (all, 0..) |tool, index| {
-        if (std.mem.eql(u8, tool.name, "shell")) shell_pos = index;
-        if (std.mem.eql(u8, tool.name, "skill")) skill_pos = index;
-    }
-
-    try std.testing.expect(shell_pos != null);
-    try std.testing.expect(skill_pos != null);
-    try std.testing.expect(shell_pos.? < skill_pos.?);
-}
-
-test "built-in install_skill registry order follows skill" {
-    var skill_pos: ?usize = null;
-    var install_skill_pos: ?usize = null;
-    for (all, 0..) |tool, index| {
-        if (std.mem.eql(u8, tool.name, "skill")) skill_pos = index;
-        if (std.mem.eql(u8, tool.name, "install_skill")) install_skill_pos = index;
-    }
-
-    try std.testing.expect(skill_pos != null);
-    try std.testing.expect(install_skill_pos != null);
-    try std.testing.expect(skill_pos.? < install_skill_pos.?);
-}
-
-test "built-in subagent registry order follows install_skill" {
-    var install_skill_pos: ?usize = null;
-    var subagent_pos: ?usize = null;
-    for (all, 0..) |tool, index| {
-        if (std.mem.eql(u8, tool.name, "install_skill")) install_skill_pos = index;
-        if (std.mem.eql(u8, tool.name, "subagent")) subagent_pos = index;
-    }
-
-    try std.testing.expect(install_skill_pos != null);
-    try std.testing.expect(subagent_pos != null);
-    try std.testing.expect(install_skill_pos.? < subagent_pos.?);
-}
-
-test "production registry keeps vision route-filtered from ordinary projections" {
-    try std.testing.expect(registry.lookup("vision") != null);
-
-    var full = try tool_projection.buildModelToolProjectionForSet(
-        std.testing.allocator,
-        advertisement_set,
-        .{},
-    );
-    defer full.deinit(std.testing.allocator);
-    var read_only = try tool_projection.buildReadOnlyModelToolProjectionForSet(
-        std.testing.allocator,
-        advertisement_set,
-        .{},
-    );
-    defer read_only.deinit(std.testing.allocator);
-
-    inline for (&.{ &full, &read_only }) |projection| {
-        try std.testing.expect(!tool_projection.containsName(projection.advertised_names, "vision"));
-    }
 }

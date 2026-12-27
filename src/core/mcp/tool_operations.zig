@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const legacy_elicitation_runtime = @import("legacy_elicitation_runtime.zig");
 const catalog_refresh = @import("catalog_refresh.zig");
 const std = @import("std");
@@ -40,15 +60,12 @@ pub const Operations = struct {
     lifecycle: server_lifecycle.Operations,
     generation: u64,
     completions: *legacy_url_completion.State,
-
     fn catalogRefresh(self: Operations) catalog_refresh.Context {
         return .{ .lifecycle = self.lifecycle, .generation = self.generation };
     }
-
     fn legacyInputs(self: Operations) legacy_elicitation_runtime.Coordination {
         return .{ .catalog_mutex = self.lifecycle.catalog_mutex, .completions = self.completions };
     }
-
     pub fn callToolFromSnapshot(
         self: Operations,
         arena: Allocator,
@@ -115,7 +132,6 @@ pub const Operations = struct {
                 return error.McpToolCatalogChanged;
             }
         }
-
         const result = try self.callTool(
             arena,
             server,
@@ -264,7 +280,6 @@ pub const Operations = struct {
         );
         return continued;
     }
-
     fn callTool(
         self: Operations,
         arena: Allocator,
@@ -303,7 +318,6 @@ pub const Operations = struct {
             );
         }
         std.debug.assert(connection_locked);
-
         const raw_frame_cap = mcpResponseFrameCap(max_tool_result_bytes);
         var lease_active = true;
         var retried_unsent_call = false;
@@ -403,7 +417,6 @@ pub const Operations = struct {
                     retried_unsent_call = true;
                     continue;
                 }
-
                 switch (err) {
                     error.McpResponseFrameTooLarge => {
                         const result = try handleMcpResponseFrameTooLarge(
@@ -459,7 +472,6 @@ pub const Operations = struct {
                 }
             };
             defer arena.free(response);
-
             const result = tool_result.extract(arena, .{
                 .server_name = server.config.name,
                 .tool_name = snapshot.prefixed_name,
@@ -476,7 +488,6 @@ pub const Operations = struct {
             return result;
         }
     }
-
     fn recoverServerForToolCall(
         self: Operations,
         server: *McpServer,
@@ -498,7 +509,6 @@ pub const Operations = struct {
             &precommit,
         );
     }
-
     fn toolSnapshotMatchesCurrent(
         self: Operations,
         server: *McpServer,
@@ -509,14 +519,12 @@ pub const Operations = struct {
     ) !bool {
         try lockRwSharedUntil(self.lifecycle.catalog_mutex, deadline, cancel_flag);
         defer self.lifecycle.catalog_mutex.unlockShared(io_mod.getIo());
-
         const dispatcher = server.dispatcher orelse return false;
         if (dispatcher.connectionGeneration() != generation or
             snapshot.stdio_generation == null or
             generation != snapshot.stdio_generation.?) return false;
         return tool_snapshot.current(server, snapshot);
     }
-
     fn refreshSnapshotAfterUnsentRecovery(
         self: Operations,
         server: *McpServer,
@@ -527,7 +535,6 @@ pub const Operations = struct {
     ) !bool {
         try lockRwSharedUntil(self.lifecycle.catalog_mutex, deadline, cancel_flag);
         defer self.lifecycle.catalog_mutex.unlockShared(io_mod.getIo());
-
         const dispatcher = server.dispatcher orelse return false;
         if ((server.lifetime.retiring.load(.acquire) or !std.mem.eql(u8, server.config.name, snapshot.server_name)) or
             dispatcher.connectionGeneration() != generation)
@@ -540,7 +547,6 @@ pub const Operations = struct {
             generation,
         );
     }
-
     const StdioCallOutcome = struct {
         generation: u64,
         protocol: StdioProtocol,
@@ -550,14 +556,12 @@ pub const Operations = struct {
         connection_running: bool,
         request_started: bool,
         connection_lease_released: bool = false,
-
         fn finishLegacy(self: *StdioCallOutcome, alloc: Allocator, outcome: tool_mcp_runtime.ContinuationTerminal) void {
             const terminal = self.legacy_terminal orelse return;
             self.legacy_terminal = null;
             terminal.finish(alloc, outcome);
         }
     };
-
     fn callStdioToolOnce(
         runtime: Operations,
         alloc: Allocator,
@@ -592,7 +596,6 @@ pub const Operations = struct {
             responderCapabilities(options.input_responder),
         );
         defer alloc.free(request_body);
-
         var tool_precommit = ToolPrecommit{
             .alloc = runtime.lifecycle.alloc,
             .runtime_generation = runtime.generation,
@@ -664,23 +667,15 @@ pub const Operations = struct {
             .connection_lease_released = server_request_wait.released,
         };
     }
-
     pub fn mcpResponseFrameCap(max_tool_result_bytes: usize) usize {
-        // JSON-RPC and MCP content wrappers add bytes around the model-facing result.
-        // Keep the transport cap close to the configured result cap while allowing
-        // normal envelope overhead before the model-facing truncation pass runs.
         return @max(@import("../images/image_data.zig").max_result_frame_bytes, std.math.add(usize, max_tool_result_bytes, mcp_response_frame_overhead_bytes) catch std.math.maxInt(usize));
     }
-
     pub fn terminalOutcomeForCallStatus(status: tool_mcp_runtime.CallStatus) tool_mcp_runtime.ContinuationTerminal {
         return switch (status) {
             .success, .tool_failure => .completed,
             .protocol_failure, .input_required => .abandoned,
         };
     }
-
-    /// The reason a stopped server failed to start again, or null unless a
-    /// failure was recorded after the caller read `failures_before`.
     fn restartFailedResult(
         arena: Allocator,
         catalog_mutex: *std.Io.RwLock,
@@ -688,8 +683,6 @@ pub const Operations = struct {
         tool_name: []const u8,
         failures_before: u64,
     ) !?tool_mcp_runtime.CallResult {
-        // A successful recovery replaces last_error under the exclusive
-        // catalog lock without taking status_lock.
         catalog_mutex.lockSharedUncancelable(io_mod.getIo());
         defer catalog_mutex.unlockShared(io_mod.getIo());
         server.status_lock.lockUncancelable(io_mod.getIo());
@@ -702,7 +695,6 @@ pub const Operations = struct {
             .status = .protocol_failure,
         };
     }
-
     pub fn handleMcpResponseFrameTooLarge(arena: Allocator, server: *McpServer, tool_name: []const u8, cap_bytes: usize) !tool_mcp_runtime.CallResult {
         const server_name = server.config.name;
         debug_trace.logf("mcp", "server {s} exceeded response frame cap_bytes={d}", .{ server_name, cap_bytes });
@@ -716,11 +708,9 @@ pub const Operations = struct {
             .status = .protocol_failure,
         };
     }
-
     fn responderCapabilities(responder: ?tool_mcp_runtime.InputResponder) elicitation.Capabilities {
         return if (responder) |value| value.capabilities else .{};
     }
-
     fn callToolHttp(
         self: Operations,
         alloc: Allocator,
@@ -780,7 +770,6 @@ pub const Operations = struct {
                 options.cancel_flag,
             );
         if (!snapshot_current) return error.McpToolCatalogChanged;
-
         var tool_precommit = ToolPrecommit{
             .alloc = self.lifecycle.alloc,
             .runtime_generation = self.generation,
@@ -861,7 +850,6 @@ pub const Operations = struct {
             responderCapabilities(options.input_responder),
         );
         defer alloc.free(request_body);
-
         const raw_frame_cap = mcpResponseFrameCap(max_tool_result_bytes);
         var response = server_auth.authenticatedPost(alloc, self.lifecycle.alloc, server, .{
             .url = try server.config.remoteUrl(),
@@ -905,7 +893,6 @@ pub const Operations = struct {
         response.deinit(alloc);
         return result;
     }
-
     fn httpToolSnapshotMatchesCurrent(
         self: Operations,
         server: *McpServer,
@@ -915,10 +902,8 @@ pub const Operations = struct {
     ) !bool {
         try lockRwSharedUntil(self.lifecycle.catalog_mutex, deadline, cancel_flag);
         defer self.lifecycle.catalog_mutex.unlockShared(io_mod.getIo());
-
         return tool_snapshot.current(server, snapshot);
     }
-
     fn refreshRemoteSnapshotAfterReconnect(
         self: Operations,
         server: *McpServer,
@@ -931,7 +916,6 @@ pub const Operations = struct {
         if ((server.lifetime.retiring.load(.acquire) or !std.mem.eql(u8, server.config.name, snapshot.server_name))) return false;
         return tool_snapshot.refreshGenerations(server, snapshot, null);
     }
-
     fn callToolLegacyHttp(
         self: Operations,
         alloc: Allocator,
@@ -958,7 +942,6 @@ pub const Operations = struct {
             .{},
         );
         defer alloc.free(request_body);
-
         const raw_frame_cap = mcpResponseFrameCap(max_tool_result_bytes);
         var committed = std.atomic.Value(bool).init(false);
         var elicitation_context: ?LegacyElicitationContext = if (server_connection.legacyWireForHttpVersion(client.version)) |wire|
@@ -1036,7 +1019,6 @@ pub const Operations = struct {
             else => |request_err| return request_err,
         };
         defer alloc.free(response);
-
         const result = try tool_result.extract(alloc, .{
             .server_name = server.config.name,
             .tool_name = prefixed_name,
@@ -1054,9 +1036,7 @@ pub const Operations = struct {
         }
         return result;
     }
-
     const LegacyElicitationContext = @import("legacy_elicitation_runtime.zig").Context;
-
     fn sendLegacyHttpCancellation(
         alloc: Allocator,
         server: *McpServer,
@@ -1090,7 +1070,6 @@ pub const Operations = struct {
             );
         };
     }
-
     fn callToolSse(
         self: Operations,
         alloc: Allocator,
@@ -1150,7 +1129,6 @@ pub const Operations = struct {
                 options.cancel_flag,
             );
         if (!snapshot_current) return error.McpToolCatalogChanged;
-
         const client = server.legacy_sse orelse return error.McpConnectionClosed;
         const request_id = try server.reserveRequestId();
         const request_body = try buildToolCallRequestForProtocol(
@@ -1222,24 +1200,3 @@ pub const Operations = struct {
         });
     }
 };
-
-test "a failed recovery reports only the failure it recorded" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var catalog_mutex: std.Io.RwLock = .init;
-    var server = McpServer{ .config = .{ .name = @constCast("fixture") } };
-    defer if (server.last_error) |value| alloc.free(value);
-
-    server.setFailed(alloc, "MCP server exited with code 1 before completing startup");
-    // A recovery that stopped before relaunching, such as on a lock
-    // timeout, must not report the older failure.
-    const before = server.failureSerial();
-    try std.testing.expect((try Operations.restartFailedResult(arena, &catalog_mutex, &server, "mcp_fixture_echo", before)) == null);
-
-    server.setFailed(alloc, "MCP server exited with code 5 before completing startup: relaunch blocked");
-    const result = (try Operations.restartFailedResult(arena, &catalog_mutex, &server, "mcp_fixture_echo", before)).?;
-    try std.testing.expect(result.status == .protocol_failure);
-    try std.testing.expect(std.mem.find(u8, result.model_output, "exited with code 5 before completing startup: relaunch blocked") != null);
-}

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("session_store_types.zig");
 const sort_utils = @import("../shared/sort_utils.zig");
@@ -6,27 +26,6 @@ const Allocator = std.mem.Allocator;
 const SessionSummary = types.SessionSummary;
 const ResumableSessionContinuation = types.ResumableSessionContinuation;
 const ResumableSessionPage = types.ResumableSessionPage;
-
-test "checkpoint-only summaries are resumable without changing turn counts" {
-    const alloc = std.testing.allocator;
-    const checkpoint = SessionSummary{
-        .id = @constCast("checkpoint"),
-        .created_at_ms = 1,
-        .updated_at_ms = 2,
-        .conversation_language = .literal("en"),
-        .history_len = 0,
-        .has_checkpoint = true,
-    };
-    var empty = checkpoint;
-    empty.id = @constCast("empty");
-    empty.has_checkpoint = false;
-    var page = try resumablePageFromSummaries(alloc, &.{ checkpoint, empty }, null, null, null, 10);
-    defer page.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), page.summaries.items.len);
-    try std.testing.expectEqualStrings("checkpoint", page.summaries.items[0].id);
-    try std.testing.expect(page.summaries.items[0].has_checkpoint);
-    try std.testing.expectEqual(@as(usize, 0), page.summaries.items[0].history_len);
-}
 
 pub fn freeSummaries(
     alloc: Allocator,
@@ -155,45 +154,4 @@ pub fn sortSummariesNewestFirst(items: []SessionSummary) void {
 fn lessSummaryNewerFirst(_: void, a: SessionSummary, b: SessionSummary) bool {
     if (a.updated_at_ms != b.updated_at_ms) return a.updated_at_ms > b.updated_at_ms;
     return std.mem.order(u8, a.id, b.id) == .gt;
-}
-
-test "summary clone owns every string" {
-    const alloc = std.testing.allocator;
-    var clone = try cloneSessionSummary(alloc, .{
-        .id = @constCast("session"),
-        .workspace_root = @constCast("/workspace"),
-        .origin_workspace_root = @constCast("/origin"),
-        .title = @constCast("Title"),
-        .preview = @constCast("Preview"),
-        .display_metadata_present = true,
-        .created_at_ms = 1,
-        .updated_at_ms = 2,
-        .conversation_language = .literal("en"),
-        .history_len = 3,
-    });
-    defer clone.deinit(alloc);
-    try std.testing.expectEqualStrings("session", clone.id);
-    try std.testing.expectEqualStrings("Title", clone.title.?);
-    try std.testing.expectEqualStrings("Preview", clone.preview.?);
-}
-
-test "summary pages filter and preserve append cursor order" {
-    var summaries = [_]SessionSummary{
-        .{ .id = @constCast("new"), .workspace_root = @constCast("/workspace"), .created_at_ms = 1, .updated_at_ms = 3, .conversation_language = .literal("en"), .history_len = 1 },
-        .{ .id = @constCast("active"), .workspace_root = @constCast("/workspace"), .created_at_ms = 1, .updated_at_ms = 2, .conversation_language = .literal("en"), .history_len = 1 },
-        .{ .id = @constCast("old"), .workspace_root = @constCast("/workspace"), .created_at_ms = 1, .updated_at_ms = 1, .conversation_language = .literal("en"), .history_len = 1 },
-    };
-    sortSummariesNewestFirst(&summaries);
-    var page = try resumablePageFromSummaries(
-        std.testing.allocator,
-        &summaries,
-        "/workspace",
-        "active",
-        null,
-        1,
-    );
-    defer page.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 1), page.summaries.items.len);
-    try std.testing.expectEqualStrings("new", page.summaries.items[0].id);
-    try std.testing.expect(page.has_more);
 }

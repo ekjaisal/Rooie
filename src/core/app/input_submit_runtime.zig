@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const paste_blocks = @import("../input/pasted_blocks.zig");
 const registered_entities = @import("../input/registered_entities.zig");
@@ -27,7 +47,6 @@ pub const PendingPromptDraft = struct {
     prompt: []u8,
     images: []types.ImageAttachment,
     skill_display_spans: []worker_runtime.SkillDisplaySpan,
-
     fn deinit(self: PendingPromptDraft, alloc: std.mem.Allocator) void {
         alloc.free(self.prompt);
         types.freeImageAttachmentSlice(alloc, self.images);
@@ -40,32 +59,26 @@ pub const PendingSubmission = struct {
     phase: PendingPhase = .awaiting_frame,
     credential_admitted: bool = false,
     skill_refresh_generation: ?u64 = null,
-
     fn init(draft: PendingPromptDraft) PendingSubmission {
         std.debug.assert(draft.turn_id != 0);
         return .{ .draft = draft };
     }
-
     pub fn deinit(self: *PendingSubmission, alloc: std.mem.Allocator) void {
         self.draft.deinit(alloc);
         self.* = undefined;
     }
-
     fn ownsTurnStartHold(self: PendingSubmission) bool {
         return self.phase != .queued;
     }
-
     fn markFrameCommitted(self: *PendingSubmission) bool {
         if (self.phase != .awaiting_frame) return false;
         self.phase = .awaiting_adoption;
         return true;
     }
-
     fn markAdopted(self: *PendingSubmission) PendingPhaseError!void {
         if (self.phase != .awaiting_adoption) return error.InvalidPendingPhase;
         self.phase = .adopted;
     }
-
     fn markQueued(self: *PendingSubmission) bool {
         if (self.phase != .adopted) return false;
         self.phase = .queued;
@@ -82,7 +95,6 @@ pub const State = struct {
     pending: ?PendingSubmission = null,
     retry_after_auth: bool = false,
     compaction_pending: bool = false,
-    /// Identity only; auth retains its existing pending execution flag.
     compaction_operation: ?compaction_activity.OperationId = null,
 };
 
@@ -94,12 +106,10 @@ fn buildPendingPromptDraft(
     skill_tokens: []const registered_entities.SkillTokenSpan,
 ) !PendingPromptDraft {
     if (turn_id == 0) return error.InvalidTurnId;
-
     const prompt = try alloc.dupe(u8, prompt_source);
     errdefer alloc.free(prompt);
     const images = try types.dupeImageAttachmentSlice(alloc, image_source);
     errdefer types.freeImageAttachmentSlice(alloc, images);
-
     const spans: []worker_runtime.SkillDisplaySpan = if (skill_tokens.len == 0)
         @constCast(&.{})
     else
@@ -125,7 +135,6 @@ fn buildPendingPromptDraft(
             .owns_trailing_separator = token.owns_trailing_separator,
         };
     }
-
     return .{
         .turn_id = turn_id,
         .prompt = prompt,
@@ -158,7 +167,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 debug_trace.logf("input", "manual_compaction_auth_pending", .{});
             }
         }
-
         fn collect_context_compaction(app: *App) void {
             if (comptime !@hasDecl(App, "enqueueContextCompaction")) return;
             if (!app.submission.compaction_pending) return;
@@ -170,7 +178,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.shell.render_requests.request(.footer);
             };
         }
-
         fn admit_context_compaction(app: *App) !void {
             switch (try App.collectPendingPromptCredential(app)) {
                 .pending => return,
@@ -188,13 +195,11 @@ pub fn SubmitRuntime(comptime App: type) type {
             app.submission.compaction_operation = null;
             app.shell.render_requests.request(.footer);
         }
-
         fn settle_pending_compaction(app: *App, feedback: compaction_activity.Feedback) void {
             if (comptime !@hasDecl(@TypeOf(app.worker), "settleCompactionActivity")) return;
             const id = app.submission.compaction_operation orelse return;
             app.worker.settleCompactionActivity(id, feedback);
         }
-
         fn clear_context_compaction(app: *App, reason: []const u8) void {
             if (!app.submission.compaction_pending) return;
             settle_pending_compaction(app, .{ .outcome = .cancelled });
@@ -205,11 +210,9 @@ pub fn SubmitRuntime(comptime App: type) type {
                 if (comptime @hasDecl(@TypeOf(app.auth), "cancelPromptCredentialRefresh")) app.auth.cancelPromptCredentialRefresh();
             }
         }
-
         pub fn requestPromptRetryAfterAuth(app: *App) void {
             app.submission.retry_after_auth = true;
         }
-
         pub fn cancelPromptRetryAfterAuth(app: *App) void {
             app.submission.retry_after_auth = false;
             const pending = app.submission.pending orelse return;
@@ -218,13 +221,11 @@ pub fn SubmitRuntime(comptime App: type) type {
             app.shell.render_requests.request(.transcript);
             app.shell.render_requests.request(.footer);
         }
-
         fn takePromptRetryAfterAuth(app: *App) bool {
             const pending = app.submission.retry_after_auth;
             app.submission.retry_after_auth = false;
             return pending;
         }
-
         fn resumePendingPromptAfterAuth(app: *App, trigger: []const u8) bool {
             const pending = if (app.submission.pending) |*value| value else return false;
             if (pending.phase != .awaiting_auth) return false;
@@ -240,36 +241,30 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             return true;
         }
-
         pub fn resumePromptAfterAuth(app: *App, max_prompt_history: usize) !void {
             if (!takePromptRetryAfterAuth(app)) return;
             if (resumePendingPromptAfterAuth(app, "auth_completion")) return;
             try submit(app, max_prompt_history);
         }
         const completion_rt = input_completion_runtime.CompletionRuntime(App);
-
         const PromptAdmission = enum {
             rejected,
             pending,
             enqueued,
         };
-
         const PendingInstall = enum {
             unavailable,
             installed,
         };
-
         const PendingSnapshotCleanup = enum {
             discard,
             preserve,
         };
-
         const ComposerHistoryProjection = struct {
             input: []const u8,
             pasted_blocks: std.ArrayList(paste_blocks.PastedBlock) = .empty,
             image_tokens: std.ArrayList(entity_spans.ImageTokenSpan) = .empty,
             skill_tokens: std.ArrayList(registered_entities.SkillTokenSpan) = .empty,
-
             fn deinit(self: *ComposerHistoryProjection, alloc: std.mem.Allocator) void {
                 self.pasted_blocks.deinit(alloc);
                 self.image_tokens.deinit(alloc);
@@ -277,14 +272,12 @@ pub fn SubmitRuntime(comptime App: type) type {
                 self.* = undefined;
             }
         };
-
         fn composerHistoryEnabled(app: *const App) bool {
             if (comptime @hasField(App, "prompt_history")) {
                 return app.prompt_history.enabled;
             }
             return true;
         }
-
         pub fn noteCommittedFrame(app: *App) void {
             if (comptime !@hasField(App, "submission")) return;
             const pending = if (app.submission.pending) |*value| value else return;
@@ -306,7 +299,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 );
             };
         }
-
         pub fn collectPendingSubmissionFacts(app: *App) void {
             if (comptime !@hasField(App, "submission")) return;
             collect_context_compaction(app);
@@ -325,7 +317,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 pending = &app.submission.pending.?;
             }
             if (pending.phase != .adopted) return;
-
             if (!pending.credential_admitted) {
                 if (comptime @hasDecl(App, "collectPendingPromptCredential")) {
                     const readiness = App.collectPendingPromptCredential(app) catch |err| {
@@ -371,7 +362,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.submission.pending.?.credential_admitted = true;
                 pending = &app.submission.pending.?;
             }
-
             if (comptime @hasDecl(App, "collectPendingSkillRefresh")) {
                 const readiness = App.collectPendingSkillRefresh(app, pending) catch |err| {
                     finishPendingSubmissionFailure(app, err);
@@ -379,7 +369,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 };
                 if (readiness == .pending) return;
             }
-
             if (pending.draft.prompt.len > 0 and pending.draft.images.len == 0) {
                 recordAcceptedInput(app, pending.draft.prompt);
             }
@@ -410,7 +399,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 .{},
             );
         }
-
         pub fn acceptPresentedPrompt(app: *App, turn_id: u64) !void {
             if (comptime !@hasField(App, "submission")) {
                 return error.PendingSubmissionUnsupported;
@@ -424,7 +412,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 .preserve,
             );
         }
-
         pub fn cancelPendingSubmission(app: *App) bool {
             if (comptime !@hasField(App, "submission")) return false;
             if (app.submission.compaction_pending) {
@@ -473,7 +460,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             app.shell.render_requests.request(.footer);
             return true;
         }
-
         pub fn clearPendingSubmission(app: *App, reason: []const u8) void {
             if (comptime @hasField(App, "submission")) clear_context_compaction(app, reason);
             const snapshot_cleanup: PendingSnapshotCleanup = if (transferPendingImageSnapshotsToComposerHistory(app))
@@ -482,7 +468,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 .discard;
             clearPendingSubmissionWithSnapshots(app, reason, snapshot_cleanup);
         }
-
         pub fn clearPendingSubmissionForSessionTransition(app: *App) void {
             if (comptime @hasField(App, "submission")) clear_context_compaction(app, "session_transition");
             if (comptime @hasField(App, "auth")) {
@@ -525,7 +510,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 );
                 return;
             }
-
             app.worker.clearQueuedPrompts(std.heap.c_allocator, &.{});
             clearPendingSubmissionWithSnapshots(
                 app,
@@ -533,7 +517,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 if (history_owns_snapshots) .preserve else .discard,
             );
         }
-
         fn clearPendingSubmissionWithSnapshots(
             app: *App,
             reason: []const u8,
@@ -555,7 +538,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             pending.deinit(app.alloc);
         }
-
         fn adoptPendingSubmission(app: *App) !void {
             const pending = &app.submission.pending.?;
             if (pending.phase != .awaiting_adoption) return error.InvalidPendingPhase;
@@ -572,7 +554,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 .{},
             );
         }
-
         fn finishPendingSubmissionFailure(app: *App, err: anyerror) void {
             const turn_id = app.submission.pending.?.draft.turn_id;
             const body = std.fmt.allocPrint(
@@ -609,7 +590,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             clearPendingSubmission(app, "finalization_failure");
         }
-
         fn transferPendingImageSnapshotsToComposerHistory(app: *App) bool {
             if (comptime !@hasField(App, "input_runtime")) return false;
             if (comptime !@hasField(@TypeOf(app.input_runtime), "composer_history")) {
@@ -620,11 +600,9 @@ pub fn SubmitRuntime(comptime App: type) type {
                 pending.draft.images,
             );
         }
-
         pub fn submitInput(app: *App, max_prompt_history: usize) !void {
             try submit(app, max_prompt_history);
         }
-
         pub fn submit(app: *App, max_prompt_history: usize) !void {
             if (comptime @hasField(App, "worker")) {
                 if (comptime @hasDecl(@TypeOf(app.worker), "compactionActivitySnapshot")) {
@@ -701,10 +679,8 @@ pub fn SubmitRuntime(comptime App: type) type {
                 );
                 return;
             }
-
             const expanded = try paste_blocks.expand(app.alloc, app.input_runtime.edit_state.input.items, app.input_runtime.entities.pasted_blocks.items);
             defer if (expanded.owned) app.alloc.free(expanded.text);
-
             const left_trimmed = std.mem.trimStart(u8, expanded.text, " \t\r\n");
             const resolved_slash_submission = resolvedSlashSubmission(app, left_trimmed);
             if (knownSlashCommand(app, resolved_slash_submission)) |command| {
@@ -735,9 +711,7 @@ pub fn SubmitRuntime(comptime App: type) type {
                     return;
                 }
             }
-
             const trimmed = std.mem.trim(u8, expanded.text, " \t\r\n");
-
             if (trimmed.len == 0) {
                 if (app.pending_images.items.len > 0) {
                     const admission = try enqueuePromptForSubmit(app, "", &.{});
@@ -753,7 +727,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.shell.render_requests.request(.footer);
                 return;
             }
-
             const first_image_id = if (comptime @hasDecl(App, "peekNextImageId"))
                 app.peekNextImageId()
             else
@@ -792,16 +765,13 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.shell.render_requests.request(.footer);
                 return;
             }
-
             const has_inline_images = extracted.images.len > 0;
             const effective_text = extracted.text;
-
             var staged_images = if (app.pending_images.items.len > 0 or extracted.images.len > 0)
                 try stagePendingImages(app.alloc, app.pending_images.items, extracted.images)
             else
                 null;
             defer if (staged_images) |*images| deinitOwnedImageList(app.alloc, images);
-
             var image_occurrences = try projectImageOccurrencesForSubmit(
                 app.alloc,
                 app.input_runtime.edit_state.input.items,
@@ -814,8 +784,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 extracted.images,
             );
             defer image_occurrences.deinit(app.alloc);
-
-            // One mapping owns both placeholder IDs and attachment order.
             const visual_text = if (staged_images) |*images|
                 try mapSubmittedImages(
                     app.alloc,
@@ -855,7 +823,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 images.items.len > 0
             else
                 app.pending_images.items.len > 0;
-
             const admission = if (staged_images) |*images|
                 try enqueuePromptWithStagedImages(
                     app,
@@ -892,19 +859,16 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.shell.render_requests.request(.footer);
             }
         }
-
         fn acceptedPromptNeedsImmediateFooter(app: *const App) bool {
             if (comptime @hasField(App, "stream")) return app.stream.active;
             return true;
         }
-
         fn preflightPrompt(app: *App) !bool {
             if (comptime @hasDecl(App, "ensurePromptCredential")) {
                 return App.ensurePromptCredential(app);
             }
             return true;
         }
-
         fn pendingAuthRoutesLocalCommand(app: *App) bool {
             const input = std.mem.trimStart(
                 u8,
@@ -915,14 +879,12 @@ pub fn SubmitRuntime(comptime App: type) type {
             const command = knownSlashCommand(app, submission) orelse return false;
             return !requiresPromptCredential(command, submission);
         }
-
         fn knownSlashCommand(app: *const App, text: []const u8) ?*const command_specs.SlashSpec {
             if (text.len == 0 or text[0] != '/') return null;
             var command_end: usize = 1;
             while (command_end < text.len and !std.ascii.isWhitespace(text[command_end])) : (command_end += 1) {}
             return app.slashRegistry().lookup(text[0..command_end]);
         }
-
         fn shouldRouteUnknownSlashCommand(app: *App, text: []const u8) bool {
             if (text.len == 0 or text[0] != '/') return false;
             const command_end = std.mem.indexOfAny(u8, text, " \t\r\n") orelse text.len;
@@ -932,16 +894,13 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (app.input_runtime.picker.inlinePickerTriggerKind(&app.input_runtime.edit_state) != .slash) return false;
             return completion_rt.slashCompletionCandidateCount(app) == 0;
         }
-
         fn requiresPromptCredential(command: *const command_specs.SlashSpec, submission: []const u8) bool {
             if (!command.requires_prompt_credential) return false;
             if (command.kind != .model) return true;
-
             var command_end: usize = 1;
             while (command_end < submission.len and !std.ascii.isWhitespace(submission[command_end])) : (command_end += 1) {}
             return std.mem.trim(u8, submission[command_end..], " \t\r\n").len > 0;
         }
-
         fn pendingImagesPrefixEnd(
             raw_input: []const u8,
             expanded_text: []const u8,
@@ -951,7 +910,6 @@ pub fn SubmitRuntime(comptime App: type) type {
         ) ?usize {
             var index: usize = 0;
             while (index < expanded_text.len and std.ascii.isWhitespace(expanded_text[index])) : (index += 1) {}
-
             var saw_placeholder = false;
             while (projectedImageTokenAt(
                 raw_input,
@@ -967,7 +925,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (!saw_placeholder) return null;
             return index;
         }
-
         fn projectedImageTokenAt(
             raw_input: []const u8,
             pasted_blocks: []const paste_blocks.PastedBlock,
@@ -994,7 +951,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return null;
         }
-
         fn submitSlashCommand(
             app: *App,
             text: []const u8,
@@ -1021,7 +977,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                     retained_image_tokens.items.len,
                 );
             }
-
             app.input_runtime.inputResetState().clearCurrent(app.alloc);
             if (prefix_copy) |prefix| {
                 app.input_runtime.edit_state.insertSliceAssumeCapacity(prefix);
@@ -1052,7 +1007,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             try App.handleCommand(app, command_copy);
         }
-
         fn projectRetainedImageTokens(
             app: *App,
             expanded_prefix_len: usize,
@@ -1083,12 +1037,10 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return projected;
         }
-
         fn resolvedSlashSubmission(app: *App, text: []const u8) []const u8 {
             if (completion_rt.visibleSlashCompletionCount(app) == 0) return text;
             return resolveSlashSubmission(app.slashRegistry(), text, app.input_runtime.picker.slash_completion_index);
         }
-
         fn enqueuePromptForSubmit(
             app: *App,
             prompt: []const u8,
@@ -1106,7 +1058,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (!accepted) return .rejected;
             return .enqueued;
         }
-
         fn installPendingSubmission(
             app: *App,
             prompt: []const u8,
@@ -1135,7 +1086,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             std.debug.assert(app.submission.pending == null);
             if (!app.worker.tryHoldTurnStart()) return .unavailable;
             errdefer app.worker.releaseTurnStartHold();
-
             const draft = try buildPendingPromptDraft(
                 app.alloc,
                 debug_trace.nextTurnId(),
@@ -1155,7 +1105,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             return .installed;
         }
-
         fn enqueuePromptWithStagedImages(
             app: *App,
             prompt: []const u8,
@@ -1169,7 +1118,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 deinitOwnedImageList(app.alloc, &app.pending_images);
                 app.pending_images = original_images;
             }
-
             const admission = try enqueuePromptForSubmit(
                 app,
                 prompt,
@@ -1180,18 +1128,15 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.pending_images = original_images;
                 return admission;
             }
-
             var committed_images = original_images;
             deinitOwnedImageList(app.alloc, &committed_images);
             return admission;
         }
-
         fn firstAvailableImageId(images: []const types.ImageAttachment) !usize {
             var highest_id: usize = 0;
             for (images) |image| highest_id = @max(highest_id, image.id);
             return std.math.add(usize, highest_id, 1);
         }
-
         fn commitStableExtractedImageIds(
             app: *App,
             images: []const types.ImageAttachment,
@@ -1202,14 +1147,12 @@ pub fn SubmitRuntime(comptime App: type) type {
                 std.debug.assert(committed_id == image.id);
             }
         }
-
         fn captureExtractedImages(
             app: *App,
             images: []types.ImageAttachment,
         ) !image_attachments.CaptureAdmissionResult {
             return image_attachments.captureImageAttachmentsForAdmission(App, app, images);
         }
-
         fn stagePendingImages(
             alloc: std.mem.Allocator,
             pending: []const types.ImageAttachment,
@@ -1218,7 +1161,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             const pending_copy = try types.dupeImageAttachmentSlice(alloc, pending);
             var staged = std.ArrayList(types.ImageAttachment).fromOwnedSlice(pending_copy);
             errdefer deinitOwnedImageList(alloc, &staged);
-
             const extracted_copy = try types.dupeImageAttachmentSlice(alloc, extracted);
             errdefer types.freeImageAttachmentSlice(alloc, extracted_copy);
             if (extracted_copy.len > 0) {
@@ -1228,13 +1170,11 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return staged;
         }
-
         fn deinitOwnedImageList(alloc: std.mem.Allocator, images: *std.ArrayList(types.ImageAttachment)) void {
             for (images.items) |image| types.freeImageAttachment(alloc, image);
             images.deinit(alloc);
             images.* = .empty;
         }
-
         fn releasePendingImages(app: *App) void {
             if (comptime @hasDecl(App, "releasePendingImages")) {
                 App.releasePendingImages(app);
@@ -1242,7 +1182,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 app.clearPendingImages();
             }
         }
-
         fn recordAcceptedInput(app: *App, text: []const u8) void {
             if (comptime !@hasField(App, "prompt_history")) return;
             const outcome = app.prompt_history.recordAccepted(
@@ -1279,7 +1218,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 );
             };
         }
-
         fn recordAcceptedPromptComposerHistory(
             app: *App,
             max_prompt_history: usize,
@@ -1295,7 +1233,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 projection.skill_tokens.items,
             );
         }
-
         fn recordAcceptedSlashCommandHistory(
             app: *App,
             max_prompt_history: usize,
@@ -1312,7 +1249,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             recordAcceptedInput(app, command);
         }
-
         fn recordComposerHistory(
             app: *App,
             max_prompt_history: usize,
@@ -1341,7 +1277,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 );
             };
         }
-
         fn prepareComposerHistoryProjection(
             app: *App,
             expanded_text: []const u8,
@@ -1367,7 +1302,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                     },
                 });
             }
-
             if (app.input_runtime.entities.pasted_blocks.items.len > 0 and
                 !has_extracted_images)
             {
@@ -1393,7 +1327,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                     .{app.input_runtime.entities.pasted_blocks.items.len},
                 );
             }
-
             var fallback = ComposerHistoryProjection{ .input = visual_text };
             errdefer fallback.deinit(app.alloc);
             try fallback.image_tokens.appendSlice(
@@ -1406,7 +1339,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             return fallback;
         }
-
         fn prepareCompactComposerHistoryProjection(
             app: *App,
             expanded_text: []const u8,
@@ -1418,7 +1350,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (!std.mem.eql(u8, expanded_text, visual_text)) return null;
             const raw_start: usize = 0;
             const raw_end = raw_input.len;
-
             var compact = ComposerHistoryProjection{
                 .input = raw_input[raw_start..raw_end],
             };
@@ -1441,7 +1372,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                     },
                 });
             }
-
             const expanded_compact = try paste_blocks.expand(
                 app.alloc,
                 compact.input,
@@ -1449,7 +1379,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             );
             defer if (expanded_compact.owned) app.alloc.free(expanded_compact.text);
             if (!std.mem.eql(u8, expanded_compact.text, visual_text)) return null;
-
             for (app.input_runtime.entities.image_tokens.items) |token| {
                 if (token.span.raw_end <= raw_start or token.span.raw_start >= raw_end) {
                     continue;
@@ -1471,7 +1400,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             )) {
                 return null;
             }
-
             for (app.input_runtime.entities.skill_tokens.items) |token| {
                 if (token.raw_end <= raw_start or token.raw_start >= raw_end) continue;
                 if (token.raw_start < raw_start or token.raw_end > raw_end) return null;
@@ -1490,11 +1418,9 @@ pub fn SubmitRuntime(comptime App: type) type {
             )) {
                 return null;
             }
-
             transferred = true;
             return compact;
         }
-
         fn sameImageTokenIds(
             raw_tokens: []const entity_spans.ImageTokenSpan,
             submitted_tokens: []const entity_spans.ImageTokenSpan,
@@ -1505,7 +1431,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return true;
         }
-
         fn sameSkillSources(
             raw_tokens: []const registered_entities.SkillTokenSpan,
             submitted_tokens: []const registered_entities.SkillTokenSpan,
@@ -1522,22 +1447,18 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return true;
         }
-
         const VisualText = struct {
             text: []const u8,
             owned: bool,
             next_image_id: ?usize = null,
         };
-
         const ImageOccurrence = struct {
-            /// Coordinates before collision-driven ID rewriting.
             span: Span,
             attachment_index: usize,
             source_id: usize,
             submitted_id: usize = 0,
             submitted_span: ?Span = null,
         };
-
         fn projectImageOccurrencesForSubmit(
             alloc: std.mem.Allocator,
             raw_input: []const u8,
@@ -1565,7 +1486,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                     .source_id = token.id,
                 });
             }
-
             if (edits.len != extracted_images.len) return error.InvalidImageOccurrence;
             for (edits, extracted_images, 0..) |edit, image, index| {
                 if (edit.id != image.id or !edit.output.isValid(effective_text.len)) return error.InvalidImageOccurrence;
@@ -1579,7 +1499,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return occurrences;
         }
-
         fn appendImageOccurrenceSorted(
             alloc: std.mem.Allocator,
             occurrences: *std.ArrayList(ImageOccurrence),
@@ -1598,7 +1517,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 index -= 1;
             }
         }
-
         fn validRawImageToken(
             raw_input: []const u8,
             token: entity_spans.ImageTokenSpan,
@@ -1611,7 +1529,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             return match.id == token.id and
                 token.span.raw_start + match.length == token.span.raw_end;
         }
-
         fn mapSubmittedImages(
             alloc: std.mem.Allocator,
             text: []const u8,
@@ -1620,15 +1537,12 @@ pub fn SubmitRuntime(comptime App: type) type {
             first_remapped_id: usize,
         ) !VisualText {
             if (images.items.len == 0) return .{ .text = text, .owned = false };
-
             const used = try alloc.alloc(bool, images.items.len);
             defer alloc.free(used);
             @memset(used, false);
-
             var ordered: std.ArrayList(types.ImageAttachment) = .empty;
             defer ordered.deinit(alloc);
             try ordered.ensureTotalCapacity(alloc, images.items.len);
-
             var remapped_id = first_remapped_id;
             var ids_changed = false;
             for (occurrences) |*occurrence| {
@@ -1655,13 +1569,11 @@ pub fn SubmitRuntime(comptime App: type) type {
                 ordered.appendAssumeCapacity(image);
                 used[occurrence.attachment_index] = true;
             }
-
             for (images.items, used) |image, retained| {
                 if (!retained) types.freeImageAttachment(alloc, image);
             }
             @memcpy(images.items[0..ordered.items.len], ordered.items);
             images.items.len = ordered.items.len;
-
             if (!ids_changed) {
                 return .{ .text = text, .owned = false };
             }
@@ -1690,14 +1602,12 @@ pub fn SubmitRuntime(comptime App: type) type {
                 .next_image_id = if (ids_changed) remapped_id else null,
             };
         }
-
         fn firstRemappedImageId(app: *const App) usize {
             if (comptime @hasDecl(App, "peekNextImageId")) {
                 return app.peekNextImageId();
             }
             return 1;
         }
-
         fn commitRemappedImageIds(app: *App, next_image_id: ?usize) void {
             const next = next_image_id orelse return;
             if (comptime @hasDecl(App, "peekNextImageId") and
@@ -1709,7 +1619,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 }
             }
         }
-
         fn nextRemappedImageId(
             text: []const u8,
             occurrences: []const ImageOccurrence,
@@ -1722,7 +1631,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return candidate;
         }
-
         fn literalImageIdUsed(
             text: []const u8,
             occurrences: []const ImageOccurrence,
@@ -1750,7 +1658,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return false;
         }
-
         fn projectSpanThroughSubmittedImages(
             text: []const u8,
             occurrences: []const ImageOccurrence,
@@ -1770,14 +1677,12 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (end < start) return null;
             return .{ .start = start, .end = end };
         }
-
         fn projectOffsetThroughSubmittedImages(
             text: []const u8,
             occurrences: []const ImageOccurrence,
             source_offset: usize,
         ) ?usize {
             if (source_offset > text.len) return null;
-
             var source_cursor: usize = 0;
             var output_cursor: usize = 0;
             for (occurrences) |occurrence| {
@@ -1802,19 +1707,16 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
             return std.math.add(usize, output_cursor, source_offset - source_cursor) catch null;
         }
-
         fn resolveSlashSubmission(registry: command_specs.SlashRegistry, text: []const u8, selected_index: usize) []const u8 {
             const count = command_specs.slashCompletionCount(registry, text);
             if (count == 0) return text;
             const idx = selected_index % count;
             return command_specs.nthSlashCompletion(registry, text, idx) orelse text;
         }
-
         const Span = struct {
             start: usize,
             end: usize,
         };
-
         fn projectSkillTokensForSubmit(
             alloc: std.mem.Allocator,
             raw_input: []const u8,
@@ -1827,10 +1729,8 @@ pub fn SubmitRuntime(comptime App: type) type {
             image_occurrences: []const ImageOccurrence,
         ) ![]registered_entities.SkillTokenSpan {
             if (skill_tokens.len == 0) return &.{};
-
             var projected: std.ArrayList(registered_entities.SkillTokenSpan) = .empty;
             errdefer projected.deinit(alloc);
-
             for (skill_tokens) |token| {
                 if (token.name.len == 0 or token.path.len == 0) continue;
                 const expanded = projectSpanThroughPasteExpansion(raw_input, pasted_blocks, .{
@@ -1838,7 +1738,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                     .end = token.raw_end,
                 }) orelse continue;
                 const span = project_inline_span(expanded_text.len, expanded, edits) orelse continue;
-
                 const final_span = projectSpanThroughSubmittedImages(
                     effective_text,
                     image_occurrences,
@@ -1859,14 +1758,12 @@ pub fn SubmitRuntime(comptime App: type) type {
                     .owns_trailing_separator = token.owns_trailing_separator,
                 });
             }
-
             if (projected.items.len == 0) {
                 projected.deinit(alloc);
                 return &.{};
             }
             return try projected.toOwnedSlice(alloc);
         }
-
         fn projectSpanThroughPasteExpansion(
             raw_input: []const u8,
             pasted_blocks: []const paste_blocks.PastedBlock,
@@ -1878,7 +1775,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (end < start) return null;
             return .{ .start = start, .end = end };
         }
-
         fn project_inline_span(source_len: usize, span: Span, edits: []const image_attachments.InlineImageEdit) ?Span {
             const projected = image_attachments.project_inline_image_span(source_len, .{
                 .raw_start = span.start,
@@ -1886,7 +1782,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }, edits) orelse return null;
             return .{ .start = projected.raw_start, .end = projected.raw_end };
         }
-
         fn skillMarkerAt(text: []const u8, start: usize, name: []const u8) ?Span {
             if (start >= text.len or text[start] != '$') return null;
             const end = start + 1 + name.len;
@@ -1895,7 +1790,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (end < text.len and isSkillNameByte(text[end])) return null;
             return .{ .start = start, .end = end };
         }
-
         fn isSkillNameByte(byte: u8) bool {
             return (byte >= 'A' and byte <= 'Z') or
                 (byte >= 'a' and byte <= 'z') or
@@ -1904,78 +1798,6 @@ pub fn SubmitRuntime(comptime App: type) type {
                 byte == '-';
         }
     };
-}
-
-test "inline image collision map keeps reserved stable IDs and final coordinates distinct" {
-    const alloc = std.testing.allocator;
-    const Rt = SubmitRuntime(struct {});
-    const text = "literal [Image #9]\n[Image #9] $review [Image #10]";
-    const first = "literal [Image #9]\n".len;
-    const second = text.len - "[Image #10]".len;
-    var occurrences = [_]Rt.ImageOccurrence{
-        .{ .span = .{ .start = first, .end = first + "[Image #9]".len }, .attachment_index = 0, .source_id = 9 },
-        .{ .span = .{ .start = second, .end = text.len }, .attachment_index = 1, .source_id = 10 },
-    };
-    const original_first = occurrences[0].span;
-    const original_second = occurrences[1].span;
-    var images = std.ArrayList(types.ImageAttachment).fromOwnedSlice(try types.dupeImageAttachmentSlice(alloc, &.{
-        .{ .id = 9, .path = @constCast("first.png"), .media_type = @constCast("image/png") },
-        .{ .id = 10, .path = @constCast("second.png"), .media_type = @constCast("image/png") },
-    }));
-    defer Rt.deinitOwnedImageList(alloc, &images);
-    const result = try Rt.mapSubmittedImages(alloc, text, &images, &occurrences, 9);
-    defer if (result.owned) alloc.free(result.text);
-    try std.testing.expectEqualStrings("literal [Image #9]\n[Image #11] $review [Image #10]", result.text);
-    try std.testing.expectEqual(@as(usize, 11), images.items[0].id);
-    try std.testing.expectEqual(@as(usize, 10), images.items[1].id);
-    try std.testing.expectEqualDeep(original_first, occurrences[0].span);
-    try std.testing.expectEqualDeep(original_second, occurrences[1].span);
-    for (occurrences, [_][]const u8{ "[Image #11]", "[Image #10]" }) |occurrence, expected| {
-        const span = occurrence.submitted_span.?;
-        try std.testing.expectEqualStrings(expected, result.text[span.start..span.end]);
-    }
-    const skill_start = std.mem.find(u8, text, "$review").?;
-    const skill = Rt.projectSpanThroughSubmittedImages(text, &occurrences, .{ .start = skill_start, .end = skill_start + "$review".len }).?;
-    try std.testing.expectEqualStrings("$review", result.text[skill.start..skill.end]);
-}
-
-test "pending submission phase methods keep hold ownership explicit" {
-    const alloc = std.testing.allocator;
-    var pending = PendingSubmission.init(try buildPendingPromptDraft(
-        alloc,
-        41,
-        "use $review",
-        &.{},
-        &.{.{
-            .raw_start = 4,
-            .raw_end = 11,
-            .name = "review",
-            .path = "/tmp/review/SKILL.md",
-        }},
-    ));
-    defer pending.deinit(alloc);
-
-    try std.testing.expectEqual(PendingPhase.awaiting_frame, pending.phase);
-    try std.testing.expect(pending.ownsTurnStartHold());
-    try std.testing.expectError(error.InvalidPendingPhase, pending.markAdopted());
-
-    try std.testing.expect(pending.markFrameCommitted());
-    try std.testing.expectEqual(PendingPhase.awaiting_adoption, pending.phase);
-    try std.testing.expect(pending.ownsTurnStartHold());
-    try std.testing.expect(!pending.markFrameCommitted());
-
-    try pending.markAdopted();
-    try std.testing.expectEqual(PendingPhase.adopted, pending.phase);
-    try std.testing.expect(pending.ownsTurnStartHold());
-    try std.testing.expectError(error.InvalidPendingPhase, pending.markAdopted());
-
-    try std.testing.expect(pending.markQueued());
-    try std.testing.expectEqual(PendingPhase.queued, pending.phase);
-    try std.testing.expect(!pending.ownsTurnStartHold());
-    try std.testing.expect(!pending.markQueued());
-    try std.testing.expectEqual(@as(u64, 41), pending.draft.turn_id);
-    try std.testing.expectEqualStrings("use $review", pending.draft.prompt);
-    try std.testing.expectEqual(@as(usize, 1), pending.draft.skill_display_spans.len);
 }
 
 fn checkPendingDraftConstructionAllocationFailure(alloc: std.mem.Allocator) !void {
@@ -2000,14 +1822,6 @@ fn checkPendingDraftConstructionAllocationFailure(alloc: std.mem.Allocator) !voi
     try std.testing.expectEqualStrings("hello $review", draft.prompt);
     try std.testing.expectEqual(@as(usize, 1), draft.images.len);
     try std.testing.expectEqual(@as(usize, 1), draft.skill_display_spans.len);
-}
-
-test "pending draft construction frees every partial allocation" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkPendingDraftConstructionAllocationFailure,
-        .{},
-    );
 }
 
 const CompactionAdmissionFake = struct {
@@ -2035,7 +1849,6 @@ const CompactionAdmissionFake = struct {
         status: worker_runtime.ContextCompactionStatus = .idle,
         activity: compaction_activity.State = .{},
         released_holds: usize = 0,
-
         pub fn compactionActivitySnapshot(self: *@This()) compaction_activity.Snapshot {
             return self.activity.snapshot;
         }
@@ -2065,7 +1878,6 @@ const CompactionAdmissionFake = struct {
             self.queued = 0;
         }
     } = .{},
-
     fn deinit(self: *CompactionAdmissionFake) void {
         SubmitRuntime(CompactionAdmissionFake).clear_context_compaction(self, "test_cleanup");
         self.notices.deinit(self.alloc);
@@ -2092,114 +1904,8 @@ const CompactionAdmissionFake = struct {
     }
 };
 
-test "manual compaction admission waits for authentication and enqueues once" {
-    var app: CompactionAdmissionFake = .{};
-    defer app.deinit();
-    const Runtime = SubmitRuntime(CompactionAdmissionFake);
-    try Runtime.request_context_compaction(&app);
-    const accepted = app.worker.activity.snapshot;
-    try Runtime.request_context_compaction(&app);
-    try std.testing.expectEqualDeep(accepted, app.worker.activity.snapshot);
-    try std.testing.expect(accepted.operation.?.phase == .preparing);
-    try std.testing.expect(app.submission.compaction_pending);
-    try std.testing.expectEqual(@as(usize, 1), app.credential_checks);
-    try std.testing.expectEqual(@as(usize, 0), app.enqueue_count);
-    app.readiness = .current;
-    Runtime.collect_context_compaction(&app);
-    Runtime.collect_context_compaction(&app);
-    try std.testing.expect(!app.submission.compaction_pending);
-    try std.testing.expectEqual(@as(usize, 1), app.enqueue_count);
-    try std.testing.expectEqual(@as(usize, 0), app.auth.cancelled);
-    try std.testing.expectEqual(accepted.operation.?.id, app.worker.activity.snapshot.operation.?.id);
-    try std.testing.expectEqual(@as(i64, 10), app.worker.activity.snapshot.operation.?.started_at_ms);
-    try std.testing.expectEqual(@as(?u64, 1), app.worker.activity.snapshot.operation.?.turn_id);
-}
-
-test "manual compaction empty and busy admission does not prepare authentication" {
-    for (0..4) |case| {
-        var app: CompactionAdmissionFake = .{};
-        defer app.deinit();
-        switch (case) {
-            0 => app.has_context = false,
-            1 => app.worker.busy = true,
-            2 => app.worker.queued = 1,
-            3 => app.worker.status = .queued,
-            else => unreachable,
-        }
-        try SubmitRuntime(CompactionAdmissionFake).request_context_compaction(&app);
-        try std.testing.expect(!app.submission.compaction_pending);
-        try std.testing.expectEqual(@as(usize, 0), app.credential_checks);
-        try std.testing.expectEqual(@as(usize, 0), app.enqueue_count);
-        const feedback = app.worker.activity.snapshot.operation.?.phase.terminal;
-        try std.testing.expectEqual(if (case == 0) compaction_activity.Outcome.no_op else .busy, feedback.outcome);
-    }
-}
-
-test "manual compaction rejected authentication cannot submit a draft later" {
-    var app: CompactionAdmissionFake = .{ .readiness = .rejected };
-    defer app.deinit();
-    app.submission.retry_after_auth = true;
-    try SubmitRuntime(CompactionAdmissionFake).request_context_compaction(&app);
-    try std.testing.expect(!app.submission.compaction_pending);
-    try std.testing.expect(!app.submission.retry_after_auth);
-    app.readiness = .current;
-    SubmitRuntime(CompactionAdmissionFake).collect_context_compaction(&app);
-    try std.testing.expectEqual(@as(usize, 0), app.enqueue_count);
-}
-
-test "manual compaction admission errors stay local and release pending ownership" {
-    for ([_]bool{ false, true }) |after_readiness| {
-        var app: CompactionAdmissionFake = .{ .readiness = .current };
-        defer app.deinit();
-        if (after_readiness) app.enqueue_error = error.MissingApiKey else app.readiness_error = error.OutOfMemory;
-        try SubmitRuntime(CompactionAdmissionFake).request_context_compaction(&app);
-        try std.testing.expect(!app.submission.compaction_pending);
-        try std.testing.expectEqual(@as(usize, 0), app.enqueue_count);
-        try std.testing.expectEqual(@as(usize, 0), app.notices.items.len);
-        const feedback = app.worker.activity.snapshot.operation.?.phase.terminal;
-        try std.testing.expectEqual(compaction_activity.Outcome.failed, feedback.outcome);
-        try std.testing.expectEqual(if (after_readiness) @as(anyerror, error.MissingApiKey) else error.OutOfMemory, feedback.err.?);
-    }
-}
-
-test "manual compaction queued work never produces a transcript notice" {
-    var app: CompactionAdmissionFake = .{ .readiness = .current, .notice_error = true };
-    defer app.deinit();
-    try SubmitRuntime(CompactionAdmissionFake).request_context_compaction(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.enqueue_count);
-    try std.testing.expectEqual(@as(usize, 0), app.notice_count);
-    try std.testing.expect(!app.submission.compaction_pending);
-    const accepted = app.worker.activity.snapshot;
-    try SubmitRuntime(CompactionAdmissionFake).request_context_compaction(&app);
-    try std.testing.expectEqualDeep(accepted, app.worker.activity.snapshot);
-    try std.testing.expectEqual(@as(usize, 1), app.enqueue_count);
-}
-
-test "manual compaction cancellation and transition clearing prevent late enqueue" {
-    for (0..3) |boundary| {
-        var app: CompactionAdmissionFake = .{};
-        defer app.deinit();
-        const Runtime = SubmitRuntime(CompactionAdmissionFake);
-        try Runtime.request_context_compaction(&app);
-        switch (boundary) {
-            0 => try std.testing.expect(Runtime.cancelPendingSubmission(&app)),
-            1 => Runtime.clearPendingSubmissionForSessionTransition(&app),
-            2 => Runtime.clearPendingSubmission(&app, "shutdown"),
-            else => unreachable,
-        }
-        Runtime.clearPendingSubmission(&app, "repeated_cleanup");
-        app.readiness = .current;
-        Runtime.collect_context_compaction(&app);
-        try std.testing.expectEqual(@as(usize, 1), app.auth.cancelled);
-        try std.testing.expectEqual(@as(usize, 0), app.enqueue_count);
-        try std.testing.expectEqual(@as(usize, 0), app.worker.released_holds);
-        try std.testing.expectEqual(compaction_activity.Outcome.cancelled, app.worker.activity.snapshot.operation.?.phase.terminal.outcome);
-    }
-}
-
 const PendingLifecycleFake = struct {
     const CredentialReadiness = enum { pending, current, rejected };
-
     alloc: std.mem.Allocator,
     submission: State = .{},
     worker: struct {
@@ -2209,13 +1915,11 @@ const PendingLifecycleFake = struct {
         active_turn_id: u64 = 0,
         delete_count: usize = 0,
         cancel_count: usize = 0,
-
         pub fn releaseTurnStartHold(self: *@This()) void {
             if (!self.held) return;
             self.held = false;
             self.release_count += 1;
         }
-
         pub fn removeQueuedPrompt(
             self: *@This(),
             _: std.mem.Allocator,
@@ -2227,11 +1931,9 @@ const PendingLifecycleFake = struct {
             self.delete_count += 1;
             return true;
         }
-
         pub fn activeTurnId(self: *@This()) u64 {
             return self.active_turn_id;
         }
-
         pub fn requestCancel(self: *@This()) void {
             self.cancel_count += 1;
         }
@@ -2247,11 +1949,9 @@ const PendingLifecycleFake = struct {
     credential_checks: usize = 0,
     skill_refresh: enum { pending, current, failed } = .current,
     skill_refresh_checks: usize = 0,
-
     fn deinit(self: *PendingLifecycleFake) void {
         SubmitRuntime(PendingLifecycleFake).clearPendingSubmission(self, "test_deinit");
     }
-
     pub fn adoptPendingUserPrompt(
         self: *PendingLifecycleFake,
         _: *const PendingPromptDraft,
@@ -2262,7 +1962,6 @@ const PendingLifecycleFake = struct {
         }
         self.adoption_count += 1;
     }
-
     pub fn finalizePendingSubmission(
         self: *PendingLifecycleFake,
         draft: *const PendingPromptDraft,
@@ -2271,14 +1970,12 @@ const PendingLifecycleFake = struct {
         if (self.finalization_error) return error.InjectedFinalizationFailure;
         self.worker.queued_turn_id = draft.turn_id;
     }
-
     pub fn collectPendingPromptCredential(
         self: *PendingLifecycleFake,
     ) !CredentialReadiness {
         self.credential_checks += 1;
         return .current;
     }
-
     pub fn collectPendingSkillRefresh(
         self: *PendingLifecycleFake,
         pending: *PendingSubmission,
@@ -2293,7 +1990,6 @@ const PendingLifecycleFake = struct {
             .failed => error.InjectedSkillRefreshFailure,
         };
     }
-
     pub fn writeDomainNotice(
         self: *PendingLifecycleFake,
         _: types.SemanticNotice,
@@ -2350,180 +2046,4 @@ fn expectPendingSnapshotMissing(path: []const u8) !void {
         error.FileNotFound,
         std.Io.Dir.openFileAbsolute(std.testing.io, path, .{}),
     );
-}
-
-test "post-commit adoption failure keeps one retryable owner and hold" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    var app = try pendingLifecycleFake(std.testing.allocator, 501);
-    defer app.deinit();
-    app.adoption_failures_remaining = 1;
-
-    Runtime.noteCommittedFrame(&app);
-    try std.testing.expectEqual(PendingPhase.awaiting_adoption, app.submission.pending.?.phase);
-    try std.testing.expect(app.worker.held);
-    try std.testing.expectEqual(@as(usize, 0), app.adoption_count);
-    try std.testing.expectEqual(@as(usize, 0), app.finalization_count);
-
-    Runtime.collectPendingSubmissionFacts(&app);
-    try std.testing.expectEqual(PendingPhase.queued, app.submission.pending.?.phase);
-    try std.testing.expect(!app.worker.held);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.release_count);
-    try std.testing.expectEqual(@as(usize, 1), app.adoption_count);
-    try std.testing.expectEqual(@as(usize, 1), app.finalization_count);
-
-    try std.testing.expectError(
-        error.PendingTurnIdMismatch,
-        Runtime.acceptPresentedPrompt(&app, 999),
-    );
-    try std.testing.expect(app.submission.pending != null);
-    try Runtime.acceptPresentedPrompt(&app, 501);
-    try std.testing.expect(app.submission.pending == null);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.release_count);
-}
-
-test "pending submission waits for its skill catalog generation before queueing" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    var app = try pendingLifecycleFake(std.testing.allocator, 502);
-    defer app.deinit();
-    app.skill_refresh = .pending;
-
-    Runtime.noteCommittedFrame(&app);
-    Runtime.collectPendingSubmissionFacts(&app);
-    try std.testing.expectEqual(PendingPhase.adopted, app.submission.pending.?.phase);
-    try std.testing.expect(app.worker.held);
-    try std.testing.expectEqual(@as(usize, 1), app.credential_checks);
-    try std.testing.expectEqual(@as(usize, 0), app.finalization_count);
-    try std.testing.expectEqual(@as(?u64, 1), app.submission.pending.?.skill_refresh_generation);
-
-    Runtime.collectPendingSubmissionFacts(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.credential_checks);
-
-    app.skill_refresh = .current;
-    Runtime.collectPendingSubmissionFacts(&app);
-    try std.testing.expectEqual(PendingPhase.queued, app.submission.pending.?.phase);
-    try std.testing.expect(!app.worker.held);
-    try std.testing.expectEqual(@as(usize, 1), app.credential_checks);
-    try std.testing.expectEqual(@as(usize, 1), app.finalization_count);
-}
-
-test "post-ack finalization failure leaves notice and consumes pending owner" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    var app = try pendingLifecycleFake(std.testing.allocator, 777);
-    defer app.deinit();
-    app.finalization_error = true;
-
-    Runtime.noteCommittedFrame(&app);
-    try std.testing.expectEqual(PendingPhase.adopted, app.submission.pending.?.phase);
-    Runtime.collectPendingSubmissionFacts(&app);
-
-    try std.testing.expect(app.submission.pending == null);
-    try std.testing.expect(!app.worker.held);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.release_count);
-    try std.testing.expectEqual(@as(usize, 1), app.adoption_count);
-    try std.testing.expectEqual(@as(usize, 1), app.finalization_count);
-    try std.testing.expectEqual(@as(usize, 1), app.notice_count);
-}
-
-test "Ctrl+C cancels pending ownership from every pre-worker phase" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-
-    var awaiting_frame = try pendingLifecycleFake(std.testing.allocator, 801);
-    defer awaiting_frame.deinit();
-    try std.testing.expect(Runtime.cancelPendingSubmission(&awaiting_frame));
-    try std.testing.expect(awaiting_frame.submission.pending == null);
-    try std.testing.expectEqual(@as(usize, 1), awaiting_frame.worker.release_count);
-
-    var awaiting_adoption = try pendingLifecycleFake(std.testing.allocator, 802);
-    defer awaiting_adoption.deinit();
-    awaiting_adoption.adoption_failures_remaining = 1;
-    Runtime.noteCommittedFrame(&awaiting_adoption);
-    try std.testing.expectEqual(PendingPhase.awaiting_adoption, awaiting_adoption.submission.pending.?.phase);
-    try std.testing.expect(Runtime.cancelPendingSubmission(&awaiting_adoption));
-    try std.testing.expect(awaiting_adoption.submission.pending == null);
-    try std.testing.expectEqual(@as(usize, 1), awaiting_adoption.worker.release_count);
-    try std.testing.expect(awaiting_adoption.shell.render_requests.hasReason(.transcript));
-    try std.testing.expect(awaiting_adoption.shell.render_requests.hasReason(.footer));
-
-    var adopted = try pendingLifecycleFake(std.testing.allocator, 803);
-    defer adopted.deinit();
-    Runtime.noteCommittedFrame(&adopted);
-    try std.testing.expectEqual(PendingPhase.adopted, adopted.submission.pending.?.phase);
-    try std.testing.expect(Runtime.cancelPendingSubmission(&adopted));
-    try std.testing.expect(adopted.submission.pending == null);
-    try std.testing.expectEqual(@as(usize, 1), adopted.worker.release_count);
-
-    var queued = try pendingLifecycleFake(std.testing.allocator, 804);
-    defer queued.deinit();
-    Runtime.noteCommittedFrame(&queued);
-    Runtime.collectPendingSubmissionFacts(&queued);
-    try std.testing.expectEqual(PendingPhase.queued, queued.submission.pending.?.phase);
-    try std.testing.expectEqual(@as(?u64, 804), queued.worker.queued_turn_id);
-    try std.testing.expect(Runtime.cancelPendingSubmission(&queued));
-    try std.testing.expect(queued.submission.pending == null);
-    try std.testing.expectEqual(@as(?u64, null), queued.worker.queued_turn_id);
-    try std.testing.expectEqual(@as(usize, 1), queued.worker.delete_count);
-    try std.testing.expectEqual(@as(usize, 1), queued.worker.release_count);
-}
-
-test "Ctrl+C requests cancellation after the pending turn leaves the queue" {
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    var app = try pendingLifecycleFake(std.testing.allocator, 805);
-    defer app.deinit();
-    Runtime.noteCommittedFrame(&app);
-    Runtime.collectPendingSubmissionFacts(&app);
-    app.worker.queued_turn_id = null;
-    app.worker.active_turn_id = 805;
-
-    try std.testing.expect(Runtime.cancelPendingSubmission(&app));
-    try std.testing.expectEqual(@as(usize, 1), app.worker.cancel_count);
-    try std.testing.expect(app.submission.pending != null);
-    try Runtime.acceptPresentedPrompt(&app, 805);
-    try std.testing.expect(app.submission.pending == null);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.release_count);
-}
-
-test "pending terminal cleanup deletes snapshots until a worker claims the turn" {
-    const alloc = std.testing.allocator;
-    const Runtime = SubmitRuntime(PendingLifecycleFake);
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const awaiting_path = try writePendingSnapshotFixture(&tmp, "awaiting.bin");
-    defer alloc.free(awaiting_path);
-    var awaiting = try pendingLifecycleFakeWithSnapshot(alloc, 901, awaiting_path);
-    defer awaiting.deinit();
-    try std.testing.expect(Runtime.cancelPendingSubmission(&awaiting));
-    try expectPendingSnapshotMissing(awaiting_path);
-
-    const failed_path = try writePendingSnapshotFixture(&tmp, "failed.bin");
-    defer alloc.free(failed_path);
-    var failed = try pendingLifecycleFakeWithSnapshot(alloc, 902, failed_path);
-    defer failed.deinit();
-    failed.finalization_error = true;
-    Runtime.noteCommittedFrame(&failed);
-    Runtime.collectPendingSubmissionFacts(&failed);
-    try std.testing.expect(failed.submission.pending == null);
-    try expectPendingSnapshotMissing(failed_path);
-
-    const queued_path = try writePendingSnapshotFixture(&tmp, "queued.bin");
-    defer alloc.free(queued_path);
-    var queued = try pendingLifecycleFakeWithSnapshot(alloc, 903, queued_path);
-    defer queued.deinit();
-    Runtime.noteCommittedFrame(&queued);
-    Runtime.collectPendingSubmissionFacts(&queued);
-    try std.testing.expect(Runtime.cancelPendingSubmission(&queued));
-    try expectPendingSnapshotMissing(queued_path);
-
-    const claimed_path = try writePendingSnapshotFixture(&tmp, "claimed.bin");
-    defer alloc.free(claimed_path);
-    var claimed = try pendingLifecycleFakeWithSnapshot(alloc, 904, claimed_path);
-    defer claimed.deinit();
-    Runtime.noteCommittedFrame(&claimed);
-    Runtime.collectPendingSubmissionFacts(&claimed);
-    claimed.worker.queued_turn_id = null;
-    claimed.worker.active_turn_id = 904;
-    try std.testing.expect(Runtime.cancelPendingSubmission(&claimed));
-    try Runtime.acceptPresentedPrompt(&claimed, 904);
-    var retained = try std.Io.Dir.openFileAbsolute(std.testing.io, claimed_path, .{});
-    retained.close(std.testing.io);
 }

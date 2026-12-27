@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const build_options = @import("build_options");
 const mcp_json = @import("mcp_json.zig");
@@ -14,7 +34,6 @@ const modern_protocol_version = protocol_negotiation.modern_protocol_version;
 pub fn buildDiscoverRequest(alloc: Allocator, request_id: u64) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try out.writer.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
     try out.writer.print("{d}", .{request_id});
     try out.writer.writeAll(",\"method\":\"server/discover\",\"params\":{\"_meta\":");
@@ -67,7 +86,6 @@ pub fn buildToolCallRequestForProtocol(
 ) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
-
     try out.writer.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
     try out.writer.print("{d}", .{request_id});
     try out.writer.writeAll(",\"method\":\"tools/call\",\"params\":{");
@@ -81,8 +99,6 @@ pub fn buildToolCallRequestForProtocol(
     try out.writer.writeAll("\"name\":");
     try std.json.Stringify.value(original_name, .{}, &out.writer);
     try out.writer.writeAll(",\"arguments\":");
-    // Models may pretty-print arguments; a raw newline would split the NDJSON
-    // frame, so compact them onto a single line before framing.
     try mcp_json.write_compact(&out.writer, arguments_json);
     if (continuation) |value| {
         try out.writer.writeAll(",\"inputResponses\":");
@@ -93,7 +109,6 @@ pub fn buildToolCallRequestForProtocol(
         }
     }
     try out.writer.writeAll("}}");
-
     return try out.toOwnedSlice();
 }
 
@@ -104,8 +119,8 @@ pub fn writeModernRequestMetadataWithProgress(
 ) !void {
     try writer.writeAll("{\"io.modelcontextprotocol/protocolVersion\":\"");
     try writer.writeAll(modern_protocol_version);
-    try writer.writeAll("\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"fx\",\"version\":");
-    try std.json.Stringify.value(build_options.app_version, .{}, writer);
+    try writer.writeAll("\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"rooie\",\"version\":");
+    try std.json.Stringify.value(build_options.version, .{}, writer);
     try writer.writeAll("},\"io.modelcontextprotocol/clientCapabilities\":{");
     if (capabilities.any()) {
         try writer.writeAll("\"elicitation\":{");
@@ -166,8 +181,8 @@ pub fn buildLegacyInitializeRequest(
     } else if (negotiated_wire == .legacy_mcp_2025_11 and elicitation_capabilities.url) {
         try out.writer.writeAll("\"elicitation\":{\"url\":{}}");
     }
-    try out.writer.writeAll("},\"clientInfo\":{\"name\":\"fx\",\"version\":");
-    try std.json.Stringify.value(build_options.app_version, .{}, &out.writer);
+    try out.writer.writeAll("},\"clientInfo\":{\"name\":\"rooie\",\"version\":");
+    try std.json.Stringify.value(build_options.version, .{}, &out.writer);
     try out.writer.writeAll("}}}");
     return out.toOwnedSlice();
 }

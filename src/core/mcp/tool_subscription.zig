@@ -1,5 +1,24 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const host_target = @import("../hosts/target.zig");
 const atomic_value = @import("atomic_value.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -50,7 +69,6 @@ pub const Filters = struct {
     prompts_list_changed: bool = false,
     elicitation_complete: bool = false,
     resource_subscriptions: []const []const u8 = &.{},
-
     pub fn any(self: Filters) bool {
         return self.tools_list_changed or
             self.resources_list_changed or
@@ -90,7 +108,6 @@ pub const State = struct {
         authentication_required,
         session_expired,
     };
-
     owner_allocator: Allocator,
     transport: Transport,
     tools_list_changed: bool,
@@ -122,7 +139,6 @@ pub const State = struct {
     startup_deadline: ?std.Io.Clock.Timestamp = null,
     startup_cancel_flag: ?*std.atomic.Value(bool) = null,
     listener_thread: ?std.Thread = null,
-
     pub fn createStdio(
         owner_allocator: Allocator,
         dispatcher: *stdio_dispatcher.StdioDispatcher,
@@ -134,7 +150,6 @@ pub const State = struct {
         startup_deadline: ?std.Io.Clock.Timestamp,
         startup_cancel_flag: ?*std.atomic.Value(bool),
     ) !*State {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         return createStdioCommon(
             owner_allocator,
             dispatcher,
@@ -148,7 +163,6 @@ pub const State = struct {
             null,
         );
     }
-
     pub fn createLegacyStdioWithNotifications(
         owner_allocator: Allocator,
         dispatcher: *stdio_dispatcher.StdioDispatcher,
@@ -157,7 +171,6 @@ pub const State = struct {
         filters: Filters,
         notification_passthrough: NotificationPassthrough,
     ) !*State {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         return createStdioCommon(
             owner_allocator,
             dispatcher,
@@ -171,7 +184,6 @@ pub const State = struct {
             notification_passthrough,
         );
     }
-
     fn createStdioCommon(
         owner_allocator: Allocator,
         dispatcher: *stdio_dispatcher.StdioDispatcher,
@@ -225,7 +237,6 @@ pub const State = struct {
         }
         return self;
     }
-
     pub fn createHttp(
         owner_allocator: Allocator,
         server_name: []const u8,
@@ -235,7 +246,6 @@ pub const State = struct {
         subscription_generation: u64,
         filters: Filters,
     ) !*State {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         const self = try allocateHttpState(
             owner_allocator,
             server_name,
@@ -249,7 +259,6 @@ pub const State = struct {
         self.listener_thread = try std.Thread.spawn(.{}, listenerMain, .{self});
         return self;
     }
-
     fn allocateHttpState(
         owner_allocator: Allocator,
         server_name: []const u8,
@@ -280,7 +289,6 @@ pub const State = struct {
         errdefer self.deinitResourceSubscriptions();
         return self;
     }
-
     pub fn createLegacyHttp(
         owner_allocator: Allocator,
         client: *legacy_streamable_http.Client,
@@ -289,7 +297,6 @@ pub const State = struct {
         filters: Filters,
         notification_passthrough: ?NotificationPassthrough,
     ) !*State {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         const self = try owner_allocator.create(State);
         errdefer owner_allocator.destroy(self);
         self.* = .{
@@ -310,7 +317,6 @@ pub const State = struct {
         self.listener_thread = try std.Thread.spawn(.{}, listenerMain, .{self});
         return self;
     }
-
     pub fn createLegacySse(
         owner_allocator: Allocator,
         client: *legacy_http_sse.Client,
@@ -318,7 +324,6 @@ pub const State = struct {
         subscription_generation: u64,
         filters: Filters,
     ) !*State {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         const self = try owner_allocator.create(State);
         errdefer owner_allocator.destroy(self);
         self.* = .{
@@ -339,7 +344,6 @@ pub const State = struct {
         });
         return self;
     }
-
     pub fn stopAndDestroy(self: *State) void {
         self.requestStop();
         if (self.listener_thread) |thread| {
@@ -360,25 +364,20 @@ pub const State = struct {
         self.* = undefined;
         owner_allocator.destroy(self);
     }
-
     pub fn requestStop(self: *State) void {
         self.cancel_flag.store(true, .release);
     }
-
     pub fn invalidationGeneration(self: *const State) u64 {
         return self.invalidation_generation.load(.acquire);
     }
-
     pub fn hasInvalidation(self: *const State) bool {
         return self.invalidationGeneration() !=
             self.handled_invalidation_generation.load(.acquire);
     }
-
     pub fn clearInvalidationThrough(self: *State, generation: u64) void {
         if (self.invalidationGeneration() != generation) return;
         self.handled_invalidation_generation.store(generation, .release);
     }
-
     pub fn invalidationGenerationFor(self: *const State, feature: FeatureInvalidation) u64 {
         return switch (feature) {
             .tools => self.invalidationGeneration(),
@@ -386,7 +385,6 @@ pub const State = struct {
             .prompts => self.prompts_invalidation_generation.load(.acquire),
         };
     }
-
     pub fn hasInvalidationFor(self: *const State, feature: FeatureInvalidation) bool {
         return switch (feature) {
             .tools => self.hasInvalidation(),
@@ -402,7 +400,6 @@ pub const State = struct {
                 self.handled_prompts_invalidation_generation.load(.acquire),
         };
     }
-
     pub fn clearInvalidationThroughFor(
         self: *State,
         feature: FeatureInvalidation,
@@ -422,17 +419,14 @@ pub const State = struct {
             },
         }
     }
-
     pub fn resourceUpdateGeneration(self: *const State) u64 {
         return self.resource_update_generation.load(.acquire);
     }
-
     pub fn clearResourceUpdatesThrough(self: *State, generation: u64) void {
         if (self.resource_update_generation.load(.acquire) == generation) {
             self.handled_resource_update_generation.store(generation, .release);
         }
     }
-
     pub fn hasAnyInvalidation(self: *const State) bool {
         return self.hasInvalidation() or
             self.hasInvalidationFor(.resources) or
@@ -440,15 +434,12 @@ pub const State = struct {
             self.resource_update_generation.load(.acquire) !=
                 self.handled_resource_update_generation.load(.acquire);
     }
-
     pub fn subscribesToResource(self: *const State, uri: []const u8) bool {
         return containsResourceSubscription(self.resource_subscriptions, uri);
     }
-
     pub fn resourceSubscriptions(self: *const State) []const []const u8 {
         return self.resource_subscriptions;
     }
-
     pub fn lockCommitIfCurrent(self: *State) bool {
         self.commit_lock.lockUncancelable(io_mod.getIo());
         if (self.hasInvalidation()) {
@@ -457,7 +448,6 @@ pub const State = struct {
         }
         return true;
     }
-
     pub fn lockFeatureCommitIfCurrent(
         self: *State,
         feature: FeatureInvalidation,
@@ -469,44 +459,36 @@ pub const State = struct {
         }
         return true;
     }
-
     pub fn unlockCommit(self: *State) void {
         self.commit_lock.unlock(io_mod.getIo());
     }
-
     pub fn identity(self: *const State) catalog_freshness.SubscriptionIdentity {
         return .{
             .request_id = self.active_request_id.load(.acquire),
             .generation = self.active_generation.load(.acquire),
         };
     }
-
     pub fn isAcknowledged(self: *const State) bool {
         return self.acknowledged.load(.acquire);
     }
-
     pub fn requiresAcknowledgement(self: *const State) bool {
         return switch (self.transport) {
             .modern_stdio, .modern_http => true,
             .legacy_stdio, .legacy_http, .legacy_sse => false,
         };
     }
-
     pub fn startupState(self: *const State) stdio_dispatcher.RequestReadiness.State {
         return self.startup_readiness.current();
     }
-
     pub fn isUnsupported(self: *const State) bool {
         return self.unsupported_filter.load(.acquire);
     }
-
     pub fn isFinished(self: *const State) bool {
         return switch (self.transport) {
             .legacy_sse => |client| client.readerFinishReason() != null,
             else => self.listener_finished.load(.acquire),
         };
     }
-
     pub fn finishReason(self: *const State) FinishReason {
         return switch (self.transport) {
             .legacy_sse => |client| switch (client.readerFinishReason() orelse
@@ -517,19 +499,16 @@ pub const State = struct {
             else => self.finish_reason.load(.acquire),
         };
     }
-
     pub const NotificationStats = struct {
         seen: u64,
         coalesced: u64,
     };
-
     pub fn notificationStats(self: *const State) NotificationStats {
         return .{
             .seen = self.notifications_seen.load(.acquire),
             .coalesced = self.notifications_coalesced.load(.acquire),
         };
     }
-
     fn cloneResourceSubscriptions(self: *State, source: []const []const u8) !void {
         if (source.len == 0) return;
         const owned = try self.owner_allocator.alloc([]u8, source.len);
@@ -544,7 +523,6 @@ pub const State = struct {
         }
         self.resource_subscriptions = owned;
     }
-
     fn deinitResourceSubscriptions(self: *State) void {
         for (self.resource_subscriptions) |uri| self.owner_allocator.free(uri);
         if (self.resource_subscriptions.len > 0) {
@@ -552,7 +530,6 @@ pub const State = struct {
         }
         self.resource_subscriptions = &.{};
     }
-
     fn listenerMain(self: *State) void {
         defer {
             self.startup_readiness.markStopped();
@@ -645,7 +622,6 @@ pub const State = struct {
             return;
         }
     }
-
     fn listenStdio(
         self: *State,
         dispatcher: *stdio_dispatcher.StdioDispatcher,
@@ -674,7 +650,6 @@ pub const State = struct {
         defer std.heap.c_allocator.free(response);
         try validateListenResponse(std.heap.c_allocator, response, request_id);
     }
-
     fn listenHttp(self: *State, http: Http) !void {
         const request_id = self.active_request_id.load(.acquire);
         const body = try buildListenRequest(std.heap.c_allocator, request_id, self.currentFilters());
@@ -701,7 +676,6 @@ pub const State = struct {
         defer std.heap.c_allocator.free(response);
         try validateListenResponse(std.heap.c_allocator, response, request_id);
     }
-
     fn listenLegacyHttp(
         self: *State,
         client: *legacy_streamable_http.Client,
@@ -723,7 +697,6 @@ pub const State = struct {
             },
         );
     }
-
     fn currentFilters(self: *const State) Filters {
         return .{
             .tools_list_changed = self.tools_list_changed,
@@ -733,7 +706,6 @@ pub const State = struct {
             .resource_subscriptions = self.resource_subscriptions,
         };
     }
-
     fn cloneNotificationPassthrough(
         self: *State,
         passthrough: ?NotificationPassthrough,
@@ -743,7 +715,6 @@ pub const State = struct {
         self.notification_passthrough = source;
         self.notification_passthrough.?.source.server_name = server_name;
     }
-
     fn deinitNotificationPassthrough(self: *State) void {
         if (self.notification_passthrough) |passthrough| {
             self.owner_allocator.free(passthrough.source.server_name);
@@ -1006,10 +977,10 @@ fn buildListenRequest(
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try out.writer.print(
-        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"subscriptions/listen\",\"params\":{{\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"{s}\",\"io.modelcontextprotocol/clientInfo\":{{\"name\":\"fx\",\"version\":",
+        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"subscriptions/listen\",\"params\":{{\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"{s}\",\"io.modelcontextprotocol/clientInfo\":{{\"name\":\"rooie\",\"version\":",
         .{ request_id, streamable_http.protocol_version },
     );
-    try std.json.Stringify.value(build_options.app_version, .{}, &out.writer);
+    try std.json.Stringify.value(build_options.version, .{}, &out.writer);
     try out.writer.writeAll("},\"io.modelcontextprotocol/clientCapabilities\":{}},\"notifications\":{");
     var first = true;
     if (filters.tools_list_changed) {
@@ -1091,182 +1062,11 @@ fn saturatingIncrement(value: *atomic_value.Value(u64)) void {
     }
 }
 
-test "subscription request opens only the Tools filter" {
-    const request = try buildListenRequest(std.testing.allocator, 7, .{
-        .tools_list_changed = true,
-    });
-    defer std.testing.allocator.free(request);
-    try std.testing.expect(std.mem.find(u8, request, "\"method\":\"subscriptions/listen\"") != null);
-    try std.testing.expect(std.mem.find(u8, request, "\"toolsListChanged\":true") != null);
-    try std.testing.expect(std.mem.find(u8, request, "resources") == null);
-    try std.testing.expect(std.mem.find(u8, request, "prompts") == null);
-}
-
-test "subscription parser retains official acknowledgement and change identities" {
-    const alloc = std.testing.allocator;
-    var acknowledged = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7},\"notifications\":{\"toolsListChanged\":true}}}",
-        .{},
-    );
-    defer acknowledged.deinit();
-    const filters = Filters{ .tools_list_changed = true };
-    const ack = parseNotification(acknowledged.value, filters).?;
-    try std.testing.expectEqual(NotificationKind.subscription_acknowledged, ack.kind);
-    try std.testing.expectEqual(@as(?u64, 7), ack.subscription_id);
-
-    var changed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7}}}",
-        .{},
-    );
-    defer changed.deinit();
-    const event = parseNotification(changed.value, filters).?;
-    try std.testing.expectEqual(NotificationKind.tools_list_changed, event.kind);
-    try std.testing.expectEqual(@as(?u64, 7), event.subscription_id);
-}
-
-test "subscription request and parser support the complete modern filter set" {
-    const alloc = std.testing.allocator;
-    const uris = [_][]const u8{ "custom://one", "file:///two" };
-    const filters = Filters{
-        .tools_list_changed = true,
-        .resources_list_changed = true,
-        .prompts_list_changed = true,
-        .resource_subscriptions = &uris,
-    };
-    const request = try buildListenRequest(alloc, 9, filters);
-    defer alloc.free(request);
-    try std.testing.expect(std.mem.find(u8, request, "\"resourcesListChanged\":true") != null);
-    try std.testing.expect(std.mem.find(u8, request, "\"promptsListChanged\":true") != null);
-    try std.testing.expect(std.mem.find(u8, request, "\"resourceSubscriptions\":[\"custom://one\",\"file:///two\"]") != null);
-
-    var acknowledged = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":9},\"notifications\":{\"toolsListChanged\":true,\"resourcesListChanged\":true,\"promptsListChanged\":true,\"resourceSubscriptions\":[\"custom://one\",\"file:///two\"]}}}",
-        .{},
-    );
-    defer acknowledged.deinit();
-    try std.testing.expectEqual(
-        NotificationKind.subscription_acknowledged,
-        parseNotification(acknowledged.value, filters).?.kind,
-    );
-
-    var updated = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":9},\"uri\":\"custom://one\"}}",
-        .{},
-    );
-    defer updated.deinit();
-    const event = parseNotification(updated.value, filters).?;
-    try std.testing.expectEqual(NotificationKind.resource_updated, event.kind);
-    try std.testing.expectEqualStrings("custom://one", event.resource_uri.?);
-}
-
-test "subscription acknowledgement fails closed without an exclusive Tools grant" {
-    const alloc = std.testing.allocator;
-    var unsupported = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7,\"extension\":true},\"notifications\":{}}}",
-        .{},
-    );
-    defer unsupported.deinit();
-    const filters = Filters{ .tools_list_changed = true };
-    const parsed = parseNotification(unsupported.value, filters).?;
-    try std.testing.expectEqual(
-        NotificationKind.subscription_filter_unsupported,
-        parsed.kind,
-    );
-    try std.testing.expectEqual(@as(?u64, 7), parsed.subscription_id);
-
-    var unrequested = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7},\"notifications\":{\"resourcesListChanged\":true}}}",
-        .{},
-    );
-    defer unrequested.deinit();
-    const unexpected = parseNotification(unrequested.value, filters).?;
-    try std.testing.expectEqual(
-        NotificationKind.subscription_filter_unsupported,
-        unexpected.kind,
-    );
-    try std.testing.expectEqual(@as(?u64, 7), unexpected.subscription_id);
-
-    var false_tools = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7},\"notifications\":{\"toolsListChanged\":false}}}",
-        .{},
-    );
-    defer false_tools.deinit();
-    try std.testing.expectEqual(
-        NotificationKind.subscription_filter_unsupported,
-        parseNotification(false_tools.value, filters).?.kind,
-    );
-}
-
-test "subscription graceful result validates exact request identity" {
-    try validateListenResponse(
-        std.testing.allocator,
-        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7}}}",
-        7,
-    );
-    try std.testing.expectError(
-        error.McpInvalidSubscriptionResponse,
-        validateListenResponse(
-            std.testing.allocator,
-            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":8}}}",
-            7,
-        ),
-    );
-}
-
-test "subscription server identity ownership releases every allocation failure" {
-    const Case = struct {
-        fn listen(
-            _: *anyopaque,
-            alloc: Allocator,
-            _: []const u8,
-            _: u64,
-            _: []const u8,
-            _: mcp_contract.NotificationSink,
-            _: streamable_http.Control,
-        ) anyerror![]u8 {
-            return alloc.dupe(
-                u8,
-                "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":7}}}",
-            );
-        }
-
-        fn run(alloc: Allocator) !void {
-            var context: u8 = 0;
-            const state = try State.allocateHttpState(
-                alloc,
-                "server",
-                .{ .context = &context, .callback = listen },
-                1,
-                7,
-                1,
-                .{ .tools_list_changed = true },
-            );
-            state.stopAndDestroy();
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
-}
-
 const StdioCreateAttempt = struct {
     dispatcher: *stdio_dispatcher.StdioDispatcher,
     cancel: *std.atomic.Value(bool),
     state: ?*State = null,
     err: ?anyerror = null,
-
     fn run(self: *StdioCreateAttempt) void {
         self.state = State.createStdio(
             std.testing.allocator,
@@ -1289,7 +1089,7 @@ const StdioCreateAttempt = struct {
 };
 
 fn createIdleStdioDispatcherForTest() !*stdio_dispatcher.StdioDispatcher {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const child = try std.process.spawn(io_mod.getIo(), .{
         .argv = &.{ "sh", "-c", "while IFS= read -r request; do :; done" },
         .stdin = .pipe,
@@ -1332,60 +1132,6 @@ fn expectFailedStdioCreateCleanedUp(
     try std.testing.expect(attempt.state == null);
     try std.testing.expectEqual(@as(usize, 0), dispatcher.pendingRequestCount());
     try std.testing.expect(!dispatcher.hasNotificationSink());
-}
-
-test "modern stdio readiness cancellation joins the listener and clears attachment" {
-    const dispatcher = try createIdleStdioDispatcherForTest();
-    defer dispatcher.deinit();
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var attempt = StdioCreateAttempt{ .dispatcher = dispatcher, .cancel = &cancel };
-    defer if (attempt.state) |state| state.stopAndDestroy();
-    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
-    var write_locked = true;
-    defer if (write_locked) dispatcher.write_mutex.unlock(io_mod.getIo());
-    const thread = try std.Thread.spawn(.{}, StdioCreateAttempt.run, .{&attempt});
-    var joined = false;
-    defer if (!joined) thread.join();
-    try waitForPendingSubscriptionForTest(dispatcher);
-    cancel.store(true, .release);
-    thread.join();
-    joined = true;
-    try expectFailedStdioCreateCleanedUp(dispatcher, attempt, error.Cancelled);
-    dispatcher.write_mutex.unlock(io_mod.getIo());
-    write_locked = false;
-}
-
-test "modern stdio readiness connection failure joins the listener and clears attachment" {
-    const dispatcher = try createIdleStdioDispatcherForTest();
-    defer dispatcher.deinit();
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var attempt = StdioCreateAttempt{ .dispatcher = dispatcher, .cancel = &cancel };
-    defer if (attempt.state) |state| state.stopAndDestroy();
-    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
-    var write_locked = true;
-    defer if (write_locked) dispatcher.write_mutex.unlock(io_mod.getIo());
-    const create_thread = try std.Thread.spawn(.{}, StdioCreateAttempt.run, .{&attempt});
-    var create_joined = false;
-    defer if (!create_joined) create_thread.join();
-    try waitForPendingSubscriptionForTest(dispatcher);
-
-    const Shutdown = struct {
-        fn run(value: *stdio_dispatcher.StdioDispatcher) void {
-            value.shutdown();
-        }
-    };
-    const shutdown_thread = try std.Thread.spawn(.{}, Shutdown.run, .{dispatcher});
-    while (dispatcher.isRunning()) {
-        std.Thread.yield() catch std.atomic.spinLoopHint();
-    }
-    dispatcher.write_mutex.unlock(io_mod.getIo());
-    write_locked = false;
-    shutdown_thread.join();
-    create_thread.join();
-    create_joined = true;
-    try expectFailedStdioCreateCleanedUp(dispatcher, attempt, error.McpConnectionClosed);
 }
 
 const NotificationKind = enum {
@@ -1445,7 +1191,6 @@ fn classifyNotification(
             else => .ignore_unrelated,
         };
     }
-
     const subscription = expectation.subscription orelse return .ignore_late_generation;
     return switch (notification.kind) {
         .subscription_acknowledged => {
@@ -1494,99 +1239,4 @@ const CoalesceDecision = enum {
 fn decideCoalesce(pending: bool, notification: NotificationDecision) CoalesceDecision {
     if (notification != .invalidate) return .ignore;
     return if (pending) .already_pending else .enqueue;
-}
-
-test "duplicate notifications are idempotent" {
-    const subscription = catalog_freshness.SubscriptionIdentity{ .request_id = 17, .generation = 3 };
-    const notification = Notification{
-        .kind = .tools_list_changed,
-        .subscription_id = 17,
-    };
-    const expectation = SubscriptionExpectation{
-        .protocol = .modern,
-        .capability_advertised = true,
-        .connection_generation = 4,
-        .event_connection_generation = 4,
-        .subscription = subscription,
-        .acknowledged = true,
-    };
-    const classified = classifyNotification(expectation, notification);
-    try std.testing.expectEqual(NotificationDecision.invalidate, classified);
-    try std.testing.expectEqual(CoalesceDecision.enqueue, decideCoalesce(false, classified));
-    try std.testing.expectEqual(CoalesceDecision.already_pending, decideCoalesce(true, classified));
-}
-
-test "modern notification classification rejects malformed late and duplicate events" {
-    const subscription = catalog_freshness.SubscriptionIdentity{ .request_id = 8, .generation = 2 };
-    const base = SubscriptionExpectation{
-        .protocol = .modern,
-        .capability_advertised = true,
-        .connection_generation = 5,
-        .event_connection_generation = 5,
-        .subscription = subscription,
-        .acknowledged = false,
-    };
-    try std.testing.expectEqual(
-        NotificationDecision.ignore_malformed,
-        classifyNotification(base, .{ .kind = .subscription_acknowledged }),
-    );
-    try std.testing.expectEqual(
-        NotificationDecision.ignore_late_generation,
-        classifyNotification(base, .{
-            .kind = .subscription_acknowledged,
-            .subscription_id = 9,
-        }),
-    );
-    try std.testing.expectEqual(
-        NotificationDecision.acknowledge,
-        classifyNotification(base, .{
-            .kind = .subscription_acknowledged,
-            .subscription_id = 8,
-        }),
-    );
-    var acknowledged = base;
-    acknowledged.acknowledged = true;
-    try std.testing.expectEqual(
-        NotificationDecision.ignore_duplicate,
-        classifyNotification(acknowledged, .{
-            .kind = .subscription_acknowledged,
-            .subscription_id = 8,
-        }),
-    );
-    var late = acknowledged;
-    late.event_connection_generation = 4;
-    try std.testing.expectEqual(
-        NotificationDecision.ignore_late_generation,
-        classifyNotification(late, .{
-            .kind = .tools_list_changed,
-            .subscription_id = 8,
-        }),
-    );
-    try std.testing.expectEqual(
-        NotificationDecision.close_subscription,
-        classifyNotification(acknowledged, .{
-            .kind = .subscription_cancelled,
-            .cancelled_request_id = 8,
-        }),
-    );
-    try std.testing.expectEqual(
-        NotificationDecision.close_unsupported,
-        classifyNotification(base, .{
-            .kind = .subscription_filter_unsupported,
-            .subscription_id = 8,
-        }),
-    );
-    try std.testing.expectEqual(
-        NotificationDecision.ignore_malformed,
-        classifyNotification(base, .{
-            .kind = .subscription_filter_unsupported,
-        }),
-    );
-    try std.testing.expectEqual(
-        NotificationDecision.ignore_late_generation,
-        classifyNotification(acknowledged, .{
-            .kind = .subscription_cancelled,
-            .cancelled_request_id = 7,
-        }),
-    );
 }

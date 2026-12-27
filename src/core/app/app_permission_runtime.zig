@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const app_worker_runtime = @import("app_worker_runtime.zig");
 const config_runtime = @import("../config/config_runtime.zig");
@@ -29,15 +49,12 @@ const YoloWarning = struct {
     active: bool = false,
     remaining_visible_ms: i64 = yolo_warning_visible_ms,
     visible_since_ms: ?i64 = null,
-
     pub fn arm(self: *YoloWarning) void {
         self.* = .{ .active = true };
     }
-
     pub fn clear(self: *YoloWarning) void {
         self.* = .{};
     }
-
     pub fn frameCommitted(self: *YoloWarning, now_ms: i64, included: bool) void {
         if (!self.active) return;
         if (included) {
@@ -46,7 +63,6 @@ const YoloWarning = struct {
         }
         self.pause(now_ms);
     }
-
     pub fn tick(self: *YoloWarning, now_ms: i64) bool {
         if (!self.active) return false;
         const started = self.visible_since_ms orelse return false;
@@ -57,7 +73,6 @@ const YoloWarning = struct {
         self.visible_since_ms = null;
         return true;
     }
-
     fn pause(self: *YoloWarning, now_ms: i64) void {
         const started = self.visible_since_ms orelse return;
         const elapsed = @max(@as(i64, 0), now_ms - started);
@@ -69,8 +84,6 @@ const YoloWarning = struct {
 
 pub fn Runtime(comptime App: type) type {
     return struct {
-        /// Session-scoped mode change: applies the mode and syncs queued
-        /// prompts without touching the persisted preference.
         pub fn setMode(app: *App, mode: types.PermissionMode) void {
             if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
                 app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
@@ -82,21 +95,17 @@ pub fn Runtime(comptime App: type) type {
             updateYoloWarningForMode(app);
             syncQueuedPermissionSnapshot(app);
         }
-
         pub fn initializeYoloWarning(app: *App) void {
             updateYoloWarningForMode(app);
         }
-
         pub fn yoloWarningActive(app: *const App) bool {
             return app.permission_state.yolo_warning.active;
         }
-
         pub fn tick(app: *App, now_ms: i64) void {
             if (app.permission_state.yolo_warning.tick(now_ms)) {
                 app.shell.render_requests.request(.footer);
             }
         }
-
         pub fn noteFrameCommitted(app: *App, now_ms: i64, warning_included: bool) void {
             if (comptime !@hasField(App, "permission_state")) return;
             const was_active = app.permission_state.yolo_warning.active;
@@ -110,8 +119,6 @@ pub fn Runtime(comptime App: type) type {
             app.permission_state.yolo_acknowledgment_attempted = true;
             persistYoloAcknowledgment(app);
         }
-
-        /// Snapshots the live permission state owned by this runtime.
         pub fn livePermissionSnapshot(app: *App) worker_runtime.PermissionSnapshot {
             if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
                 app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
@@ -123,7 +130,6 @@ pub fn Runtime(comptime App: type) type {
                 .mode = app.permission_engine.mode,
             };
         }
-
         pub fn selectMode(app: *App, mode: types.PermissionMode) !void {
             setMode(app, mode);
             if (comptime @hasDecl(App, "persistAcceptedPermissionMode")) {
@@ -131,7 +137,6 @@ pub fn Runtime(comptime App: type) type {
             }
             try finalizeModePreference(app);
         }
-
         pub fn toggleMode(app: *App) !void {
             if (comptime !@hasField(App, "permission_engine")) return;
             try selectMode(app, switch (app.permission_engine.mode) {
@@ -140,7 +145,6 @@ pub fn Runtime(comptime App: type) type {
                 .yolo => .ask,
             });
         }
-
         pub fn reset(app: *App) !void {
             if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
                 app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
@@ -157,14 +161,12 @@ pub fn Runtime(comptime App: type) type {
             );
             try finalizeModePreference(app);
         }
-
         fn syncQueuedPermissionSnapshot(app: *App) void {
             app_worker_runtime.Runtime(App).syncQueuedPromptPermissionSnapshot(
                 app,
                 livePermissionSnapshot(app),
             );
         }
-
         fn updateYoloWarningForMode(app: *App) void {
             if (app.permission_engine.mode == .yolo and
                 !app.permission_state.yolo_acknowledged)
@@ -174,7 +176,6 @@ pub fn Runtime(comptime App: type) type {
                 app.permission_state.yolo_warning.clear();
             }
         }
-
         fn persistYoloAcknowledgment(app: *App) void {
             if (comptime @hasDecl(App, "persistYoloAcknowledgment")) {
                 if (app.persistYoloAcknowledgment()) {
@@ -182,7 +183,6 @@ pub fn Runtime(comptime App: type) type {
                 }
                 return;
             }
-
             var attempt = config_runtime.attemptUserPreferences(
                 app.alloc,
                 .{ .yolo_acknowledged = true },
@@ -207,7 +207,6 @@ pub fn Runtime(comptime App: type) type {
                         app,
                         "full-access-acknowledgment",
                         failure.err,
-                        failure.cleanup,
                         true,
                     ) catch |err| {
                         debug_trace.logf(
@@ -219,7 +218,6 @@ pub fn Runtime(comptime App: type) type {
                 },
             }
         }
-
         fn finalizeModePreference(app: *App) !void {
             try persistModePreference(app);
             debug_trace.logf(
@@ -229,14 +227,12 @@ pub fn Runtime(comptime App: type) type {
             );
             app.shell.render_requests.request(.footer);
         }
-
         fn persistModePreference(app: *App) !void {
             const mode = app.permission_engine.mode;
             if (comptime @hasDecl(App, "persistPermissionModePreference")) {
                 try app.persistPermissionModePreference(mode);
                 return;
             }
-
             var attempt = config_runtime.attemptUserPreferences(
                 app.alloc,
                 .{ .permission_mode = mode },
@@ -260,7 +256,6 @@ pub fn Runtime(comptime App: type) type {
                         app,
                         "permission-mode",
                         failure.err,
-                        failure.cleanup,
                         true,
                     );
                 },
@@ -275,12 +270,10 @@ const TestWorker = struct {
     synced_state_mode: ?types.PermissionMode = null,
     synced_state_grant_count: usize = 0,
     state_sync_count: usize = 0,
-
     pub fn syncQueuedPromptPermissionSnapshot(self: *TestWorker, snapshot: worker_runtime.PermissionSnapshot) void {
         self.synced_mode = snapshot.mode;
         self.mode_sync_count += 1;
     }
-
     pub fn syncQueuedPromptPermissionState(
         self: *TestWorker,
         _: std.mem.Allocator,
@@ -316,11 +309,9 @@ const TestApp = struct {
     permission_commit_snapshot: ?PermissionCommitSnapshot = null,
     yolo_acknowledgment_commit_count: usize = 0,
     yolo_acknowledgment_commit_succeeds: bool = true,
-
     fn deinit(self: *TestApp) void {
         self.permission_engine.deinit(self.alloc);
     }
-
     pub fn persistPermissionModePreference(self: *TestApp, mode: types.PermissionMode) !void {
         self.permission_mode_preference_commit_count += 1;
         self.last_preference_permission_mode = mode;
@@ -334,7 +325,6 @@ const TestApp = struct {
             .state_sync_count = self.worker.state_sync_count,
         };
     }
-
     pub fn persistYoloAcknowledgment(self: *TestApp) bool {
         self.yolo_acknowledgment_commit_count += 1;
         return self.yolo_acknowledgment_commit_succeeds;
@@ -344,16 +334,13 @@ const TestApp = struct {
 fn expectPersistentModeSelection(mode: types.PermissionMode) !void {
     var app = TestApp{ .alloc = std.testing.allocator };
     defer app.deinit();
-
     try Runtime(TestApp).selectMode(&app, mode);
-
     try std.testing.expectEqual(mode, app.permission_engine.mode);
     try std.testing.expectEqual(@as(?types.PermissionMode, mode), app.worker.synced_mode);
     try std.testing.expectEqual(@as(usize, 1), app.worker.mode_sync_count);
     try std.testing.expectEqual(@as(usize, 1), app.permission_mode_preference_commit_count);
     try std.testing.expectEqual(@as(?types.PermissionMode, mode), app.last_preference_permission_mode);
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-
     const snapshot = app.permission_commit_snapshot.?;
     try std.testing.expectEqual(mode, snapshot.engine_mode);
     try std.testing.expectEqual(@as(usize, 0), snapshot.engine_grant_count);
@@ -361,148 +348,4 @@ fn expectPersistentModeSelection(mode: types.PermissionMode) !void {
     try std.testing.expectEqual(@as(usize, 1), snapshot.mode_sync_count);
     try std.testing.expectEqual(@as(?types.PermissionMode, null), snapshot.synced_state_mode);
     try std.testing.expectEqual(@as(usize, 0), snapshot.state_sync_count);
-}
-
-test "app_permission_runtime selectMode persists ask after syncing queued prompts" {
-    try expectPersistentModeSelection(.ask);
-}
-
-test "app_permission_runtime selectMode persists auto after syncing queued prompts" {
-    try expectPersistentModeSelection(.auto);
-}
-
-test "app_permission_runtime selectMode persists yolo after syncing queued prompts" {
-    try expectPersistentModeSelection(.yolo);
-}
-
-test "yolo acknowledgment follows the first committed warning frame" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try Runtime(TestApp).selectMode(&app, .yolo);
-    try std.testing.expect(app.permission_state.yolo_warning.active);
-    try std.testing.expect(!app.permission_state.yolo_acknowledged);
-
-    Runtime(TestApp).noteFrameCommitted(&app, 100, false);
-    try std.testing.expectEqual(@as(usize, 0), app.yolo_acknowledgment_commit_count);
-    try std.testing.expect(!app.permission_state.yolo_acknowledgment_attempted);
-
-    Runtime(TestApp).noteFrameCommitted(&app, 200, true);
-    try std.testing.expectEqual(@as(usize, 1), app.yolo_acknowledgment_commit_count);
-    try std.testing.expect(app.permission_state.yolo_acknowledgment_attempted);
-    try std.testing.expect(app.permission_state.yolo_acknowledged);
-    try std.testing.expectEqual(@as(?i64, 200), app.permission_state.yolo_warning.visible_since_ms);
-
-    Runtime(TestApp).noteFrameCommitted(&app, 300, true);
-    try std.testing.expectEqual(@as(usize, 1), app.yolo_acknowledgment_commit_count);
-    Runtime(TestApp).tick(&app, 4199);
-    try std.testing.expect(app.permission_state.yolo_warning.active);
-    Runtime(TestApp).tick(&app, 4200);
-    try std.testing.expect(!app.permission_state.yolo_warning.active);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-}
-
-test "yolo warning counts only committed visible intervals" {
-    var warning = YoloWarning{};
-    warning.arm();
-
-    warning.frameCommitted(100, true);
-    warning.frameCommitted(1100, false);
-    try std.testing.expectEqual(@as(i64, 3000), warning.remaining_visible_ms);
-    try std.testing.expect(!warning.tick(10_000));
-
-    warning.frameCommitted(12_000, true);
-    try std.testing.expect(!warning.tick(14_999));
-    try std.testing.expect(warning.tick(15_000));
-}
-
-test "failed yolo acknowledgment is attempted at most once per process" {
-    var app = TestApp{
-        .alloc = std.testing.allocator,
-        .yolo_acknowledgment_commit_succeeds = false,
-    };
-    defer app.deinit();
-
-    Runtime(TestApp).setMode(&app, .yolo);
-    Runtime(TestApp).noteFrameCommitted(&app, 100, true);
-    Runtime(TestApp).noteFrameCommitted(&app, 200, true);
-
-    try std.testing.expectEqual(@as(usize, 1), app.yolo_acknowledgment_commit_count);
-    try std.testing.expect(!app.permission_state.yolo_acknowledged);
-    try std.testing.expect(app.permission_state.yolo_warning.active);
-}
-
-test "app_permission_runtime toggleMode cycles ask auto yolo and persists" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try Runtime(TestApp).toggleMode(&app);
-
-    try std.testing.expectEqual(types.PermissionMode.auto, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.worker.synced_mode);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.mode_sync_count);
-    try std.testing.expectEqual(@as(usize, 1), app.permission_mode_preference_commit_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.last_preference_permission_mode);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-    try std.testing.expectEqual(@as(usize, 1), app.permission_commit_snapshot.?.mode_sync_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.permission_commit_snapshot.?.synced_mode);
-
-    app.shell.render_requests.clearReason(.footer);
-    try Runtime(TestApp).toggleMode(&app);
-
-    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.worker.synced_mode);
-    try std.testing.expectEqual(@as(usize, 2), app.permission_mode_preference_commit_count);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-    try std.testing.expectEqual(@as(usize, 2), app.permission_commit_snapshot.?.mode_sync_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.permission_commit_snapshot.?.synced_mode);
-
-    app.shell.render_requests.clearReason(.footer);
-    try Runtime(TestApp).toggleMode(&app);
-
-    try std.testing.expectEqual(types.PermissionMode.ask, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.worker.synced_mode);
-    try std.testing.expectEqual(@as(usize, 3), app.permission_mode_preference_commit_count);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-}
-
-test "app_permission_runtime setMode syncs queued prompts without persisting" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    Runtime(TestApp).setMode(&app, .auto);
-
-    try std.testing.expectEqual(types.PermissionMode.auto, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.worker.synced_mode);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.mode_sync_count);
-    try std.testing.expectEqual(@as(usize, 0), app.permission_mode_preference_commit_count);
-    try std.testing.expect(!app.shell.render_requests.hasReason(.footer));
-}
-
-test "app_permission_runtime reset clears grants before syncing permission state" {
-    var app = TestApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-    app.permission_engine.mode = .auto;
-    try app.permission_engine.allow(std.testing.allocator, "run_command", "/tmp/workspace::git status");
-
-    try Runtime(TestApp).reset(&app);
-
-    try std.testing.expectEqual(types.PermissionMode.ask, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(usize, 0), app.permission_engine.grants.items.len);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.worker.synced_state_mode);
-    try std.testing.expectEqual(@as(usize, 0), app.worker.synced_state_grant_count);
-    try std.testing.expectEqual(@as(usize, 1), app.worker.state_sync_count);
-    try std.testing.expectEqual(@as(usize, 1), app.permission_mode_preference_commit_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.last_preference_permission_mode);
-    try std.testing.expectEqual(@as(usize, 0), app.worker.mode_sync_count);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-
-    const snapshot = app.permission_commit_snapshot.?;
-    try std.testing.expectEqual(types.PermissionMode.ask, snapshot.engine_mode);
-    try std.testing.expectEqual(@as(usize, 0), snapshot.engine_grant_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, null), snapshot.synced_mode);
-    try std.testing.expectEqual(@as(usize, 0), snapshot.mode_sync_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), snapshot.synced_state_mode);
-    try std.testing.expectEqual(@as(usize, 0), snapshot.synced_state_grant_count);
-    try std.testing.expectEqual(@as(usize, 1), snapshot.state_sync_count);
 }

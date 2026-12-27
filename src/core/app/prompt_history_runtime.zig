@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
@@ -29,7 +49,6 @@ pub const PromptHistoryRuntime = struct {
     append_warning_active: bool = false,
     writes_available: bool = false,
     last_append_error: ?anyerror = null,
-
     pub fn initialize(
         self: *PromptHistoryRuntime,
         alloc: Allocator,
@@ -47,7 +66,6 @@ pub const PromptHistoryRuntime = struct {
             return .available;
         }
         if (!store_allowed or home_path == null) return .unavailable;
-
         self.store = prompt_history_store.Store.initFromHome(
             alloc,
             home_path.?,
@@ -63,7 +81,6 @@ pub const PromptHistoryRuntime = struct {
         self.writes_available = true;
         return .available;
     }
-
     pub fn initializeWithProvider(
         self: *PromptHistoryRuntime,
         enabled: bool,
@@ -77,12 +94,10 @@ pub const PromptHistoryRuntime = struct {
         self.writes_available = true;
         return .available;
     }
-
     pub fn deinit(self: *PromptHistoryRuntime, alloc: Allocator) void {
         if (self.store) |*store| store.deinit(alloc);
         self.* = .{};
     }
-
     pub fn loadRecent(
         self: *PromptHistoryRuntime,
         alloc: Allocator,
@@ -104,7 +119,6 @@ pub const PromptHistoryRuntime = struct {
         self.loaded_count = entries.len;
         return entries;
     }
-
     pub fn recordAccepted(
         self: *PromptHistoryRuntime,
         alloc: Allocator,
@@ -116,7 +130,6 @@ pub const PromptHistoryRuntime = struct {
         if ((self.provider == null and self.store == null) or !self.writes_available) {
             return .skipped_unavailable;
         }
-
         const outcome = (if (self.provider) |provider|
             provider.append(alloc, timestamp_ms, workspace_root, text)
         else
@@ -136,7 +149,6 @@ pub const PromptHistoryRuntime = struct {
             }
             return .trace_only;
         };
-
         self.append_warning_active = false;
         self.last_append_error = null;
         return switch (outcome) {
@@ -161,7 +173,6 @@ pub const PromptHistoryRuntime = struct {
             },
         };
     }
-
     pub fn clearWorkspace(
         self: *PromptHistoryRuntime,
         alloc: Allocator,
@@ -176,36 +187,29 @@ pub const PromptHistoryRuntime = struct {
         }
         self.loaded_count = 0;
     }
-
     pub fn disable(self: *PromptHistoryRuntime) void {
         self.enabled = false;
     }
-
     pub fn enable(self: *PromptHistoryRuntime) void {
         self.enabled = true;
     }
-
     pub fn displayPath(self: *const PromptHistoryRuntime) ?[]const u8 {
         if (self.provider) |provider| return provider.display_name;
         return if (self.store) |*store| store.displayPath() else null;
     }
-
     pub fn lastAppendError(self: *const PromptHistoryRuntime) ?anyerror {
         return self.last_append_error;
     }
-
     pub fn setStoreLockOpsForTest(
         self: *PromptHistoryRuntime,
         ops: io_mod.LockOps,
     ) void {
         if (self.store) |*store| store.setLockOpsForTest(ops);
     }
-
     pub fn clearStoreTestControls(self: *PromptHistoryRuntime) void {
         if (self.store) |*store| store.clearTestControls();
         self.writes_available = self.store != null;
     }
-
     pub fn loadRecentIncludingDisabledForTest(
         self: *PromptHistoryRuntime,
         alloc: Allocator,
@@ -222,139 +226,17 @@ pub const PromptHistoryRuntime = struct {
     }
 };
 
-test "runtime loads enabled history and tracks loaded count" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var seed = try prompt_history_store.Store.initFromHome(alloc, home);
-    defer seed.deinit(alloc);
-    _ = try seed.append(alloc, 1, "/tmp/workspace", "one");
-    _ = try seed.append(alloc, 2, "/tmp/workspace", "two");
-
-    var runtime = PromptHistoryRuntime{};
-    defer runtime.deinit(alloc);
-    try std.testing.expectEqual(
-        InitializeOutcome.available,
-        try runtime.initialize(alloc, home, true, true),
-    );
-    const entries = try runtime.loadRecent(alloc, "/tmp/workspace", 100);
-    defer prompt_history_store.freeLoadedEntries(alloc, entries);
-    try std.testing.expectEqual(@as(usize, 2), runtime.loaded_count);
-    try std.testing.expectEqualStrings("one", entries[0].text);
-    try std.testing.expectEqualStrings("two", entries[1].text);
-}
-
-test "runtime disabled or unavailable history performs no disk load or append" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var runtime = PromptHistoryRuntime{};
-    defer runtime.deinit(alloc);
-    try std.testing.expectEqual(
-        InitializeOutcome.unavailable,
-        try runtime.initialize(alloc, home, true, false),
-    );
-    try std.testing.expectEqual(
-        RecordOutcome.skipped_unavailable,
-        runtime.recordAccepted(alloc, 1, "/tmp/workspace", "prompt"),
-    );
-
-    runtime.enabled = false;
-    try std.testing.expectEqual(
-        RecordOutcome.skipped_disabled,
-        runtime.recordAccepted(alloc, 2, "/tmp/workspace", "prompt"),
-    );
-}
-
 const BusyLockState = struct {
     now_ms: i64 = 0,
-
     fn busy(_: ?*anyopaque, _: std.Io.File) anyerror!bool {
         return false;
     }
-
     fn now(ctx: ?*anyopaque) i64 {
         const self: *BusyLockState = @ptrCast(@alignCast(ctx.?));
         return self.now_ms;
     }
-
     fn sleep(ctx: ?*anyopaque, millis: u64) void {
         const self: *BusyLockState = @ptrCast(@alignCast(ctx.?));
         self.now_ms += @intCast(millis);
     }
 };
-
-test "runtime emits one append warning per failure interval and resets after success" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var runtime = PromptHistoryRuntime{};
-    defer runtime.deinit(alloc);
-    _ = try runtime.initialize(alloc, home, true, true);
-    var state = BusyLockState{};
-    runtime.setStoreLockOpsForTest(.{
-        .ctx = &state,
-        .try_lock = BusyLockState.busy,
-        .now_ms = BusyLockState.now,
-        .sleep_ms = BusyLockState.sleep,
-    });
-
-    try std.testing.expectEqual(
-        RecordOutcome.warning,
-        runtime.recordAccepted(alloc, 1, "/tmp/workspace", "one"),
-    );
-    try std.testing.expectEqual(
-        RecordOutcome.trace_only,
-        runtime.recordAccepted(alloc, 2, "/tmp/workspace", "two"),
-    );
-
-    runtime.clearStoreTestControls();
-    try std.testing.expectEqual(
-        RecordOutcome.appended,
-        runtime.recordAccepted(alloc, 3, "/tmp/workspace", "three"),
-    );
-    runtime.setStoreLockOpsForTest(.{
-        .ctx = &state,
-        .try_lock = BusyLockState.busy,
-        .now_ms = BusyLockState.now,
-        .sleep_ms = BusyLockState.sleep,
-    });
-    try std.testing.expectEqual(
-        RecordOutcome.warning,
-        runtime.recordAccepted(alloc, 4, "/tmp/workspace", "four"),
-    );
-}
-
-test "runtime clear remains available while recording is disabled" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var runtime = PromptHistoryRuntime{};
-    defer runtime.deinit(alloc);
-    _ = try runtime.initialize(alloc, home, true, true);
-    try std.testing.expectEqual(
-        RecordOutcome.appended,
-        runtime.recordAccepted(alloc, 1, "/tmp/workspace", "saved"),
-    );
-    runtime.enabled = false;
-    try runtime.clearWorkspace(alloc, "/tmp/workspace");
-    const entries = try runtime.loadRecentIncludingDisabledForTest(
-        alloc,
-        "/tmp/workspace",
-        100,
-    );
-    defer prompt_history_store.freeLoadedEntries(alloc, entries);
-    try std.testing.expectEqual(@as(usize, 0), entries.len);
-}

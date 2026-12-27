@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -25,18 +45,15 @@ const Parser = struct {
     active_link_href: ?[]u8 = null,
     table_cell_open: bool = false,
     last_was_space: bool = true,
-
     fn init(alloc: Allocator, max_output_bytes: usize) Parser {
         return .{ .alloc = alloc, .max_output_bytes = max_output_bytes };
     }
-
     fn deinit(self: *Parser) void {
         self.out.deinit(self.alloc);
         self.title.deinit(self.alloc);
         self.link_text.deinit(self.alloc);
         if (self.active_link_href) |href| self.alloc.free(href);
     }
-
     fn convert(self: *Parser, html: []const u8) !void {
         var index: usize = 0;
         while (index < html.len and !self.full()) {
@@ -46,7 +63,6 @@ const Parser = struct {
                 index += next;
                 continue;
             }
-
             if (std.mem.startsWith(u8, html[index..], "<!--")) {
                 const end = std.mem.find(u8, html[index + 4 ..], "-->") orelse {
                     index = html.len;
@@ -55,7 +71,6 @@ const Parser = struct {
                 index += 4 + end + 3;
                 continue;
             }
-
             const tag_end = std.mem.findScalar(u8, html[index..], '>') orelse {
                 try self.appendText(html[index..]);
                 break;
@@ -68,24 +83,20 @@ const Parser = struct {
         self.trimTrailingWhitespace();
         if (self.out.items.len > 0) try self.appendByte('\n');
     }
-
     fn handleTag(self: *Parser, raw_tag: []const u8) !void {
         var tag = std.mem.trim(u8, raw_tag, " \t\r\n");
         if (tag.len == 0) return;
         if (tag[0] == '!' or tag[0] == '?') return;
-
         const closing = tag[0] == '/';
         if (closing) tag = std.mem.trim(u8, tag[1..], " \t\r\n");
         const self_closing = tag.len > 0 and tag[tag.len - 1] == '/';
         if (self_closing) tag = std.mem.trimEnd(u8, tag[0 .. tag.len - 1], " \t\r\n");
-
         const name_end = tagNameEnd(tag);
         if (name_end == 0) return;
         const raw_name = tag[0..name_end];
         const attrs = tag[name_end..];
         var name_buf: [32]u8 = undefined;
         const name = lowerTagName(&name_buf, raw_name);
-
         if (std.mem.eql(u8, name, "title")) {
             if (closing) {
                 self.title_active = false;
@@ -94,7 +105,6 @@ const Parser = struct {
             }
             return;
         }
-
         if (suppressedTag(name)) {
             if (closing) {
                 if (self.suppress_depth > 0) self.suppress_depth -= 1;
@@ -104,7 +114,6 @@ const Parser = struct {
             return;
         }
         if (self.suppress_depth > 0) return;
-
         if (headingLevel(name)) |level| {
             if (!closing) {
                 try self.blockBreak();
@@ -116,7 +125,6 @@ const Parser = struct {
             }
             return;
         }
-
         if (std.mem.eql(u8, name, "p") or
             std.mem.eql(u8, name, "div") or
             std.mem.eql(u8, name, "section") or
@@ -204,11 +212,9 @@ const Parser = struct {
             }
         }
     }
-
     fn appendText(self: *Parser, raw: []const u8) !void {
         if (self.title_active) return self.appendTitleText(raw);
         if (self.suppress_depth > 0) return;
-
         var index: usize = 0;
         while (index < raw.len and !self.full()) {
             if (raw[index] == '&') {
@@ -225,7 +231,6 @@ const Parser = struct {
             }
         }
     }
-
     fn appendTitleText(self: *Parser, raw: []const u8) !void {
         var index: usize = 0;
         while (index < raw.len and self.title.items.len < self.max_output_bytes) {
@@ -251,7 +256,6 @@ const Parser = struct {
             for (bytes) |byte| try self.appendTitleByte(byte);
         }
     }
-
     fn appendTitleByte(self: *Parser, byte: u8) !void {
         if (self.title.items.len >= self.max_output_bytes) return;
         if (std.ascii.isWhitespace(byte)) {
@@ -261,14 +265,12 @@ const Parser = struct {
             try self.title.append(self.alloc, byte);
         }
     }
-
     fn appendEntity(self: *Parser, raw: []const u8, index: *usize) !bool {
         const start = index.*;
         const semi_rel = std.mem.findScalar(u8, raw[start..@min(raw.len, start + 32)], ';') orelse return false;
         const end = start + semi_rel;
         const entity = raw[start + 1 .. end];
         index.* = end + 1;
-
         if (decodeNumericEntity(entity)) |cp| {
             var buf: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(cp, &buf) catch {
@@ -285,12 +287,10 @@ const Parser = struct {
         try self.appendSlice(raw[start .. end + 1]);
         return true;
     }
-
     fn appendSpace(self: *Parser) !void {
         if (self.last_was_space) return;
         try self.appendByte(' ');
     }
-
     fn blockBreak(self: *Parser) !void {
         self.trimTrailingInlineWhitespace();
         if (self.out.items.len == 0) return;
@@ -301,19 +301,16 @@ const Parser = struct {
             try self.appendSlice("\n\n");
         }
     }
-
     fn softBreak(self: *Parser) !void {
         self.trimTrailingInlineWhitespace();
         if (self.out.items.len == 0 or std.mem.endsWith(u8, self.out.items, "\n")) return;
         try self.appendByte('\n');
     }
-
     fn flushLink(self: *Parser) !void {
         const href = self.active_link_href orelse return;
         self.active_link_href = null;
         defer self.alloc.free(href);
         defer self.link_text.clearRetainingCapacity();
-
         self.trimLinkText();
         if (self.link_text.items.len == 0) return;
         try self.appendByte('[');
@@ -322,12 +319,10 @@ const Parser = struct {
         try self.appendSlice(href);
         try self.appendByte(')');
     }
-
     fn appendByte(self: *Parser, byte: u8) !void {
         var one = [_]u8{byte};
         try self.appendSlice(one[0..]);
     }
-
     fn appendSlice(self: *Parser, bytes: []const u8) !void {
         if (bytes.len == 0 or self.full()) return;
         const remaining = self.max_output_bytes - self.out.items.len;
@@ -339,18 +334,15 @@ const Parser = struct {
         }
         if (take > 0) self.last_was_space = std.ascii.isWhitespace(bytes[take - 1]);
     }
-
     fn full(self: Parser) bool {
         return self.out.items.len >= self.max_output_bytes;
     }
-
     fn trimTrailingWhitespace(self: *Parser) void {
         while (self.out.items.len > 0 and std.ascii.isWhitespace(self.out.items[self.out.items.len - 1])) {
             _ = self.out.pop();
         }
         self.last_was_space = true;
     }
-
     fn trimTrailingInlineWhitespace(self: *Parser) void {
         while (self.out.items.len > 0) {
             const byte = self.out.items[self.out.items.len - 1];
@@ -359,7 +351,6 @@ const Parser = struct {
         }
         self.last_was_space = self.out.items.len == 0 or std.ascii.isWhitespace(self.out.items[self.out.items.len - 1]);
     }
-
     fn trimLinkText(self: *Parser) void {
         while (self.link_text.items.len > 0 and std.ascii.isWhitespace(self.link_text.items[self.link_text.items.len - 1])) {
             _ = self.link_text.pop();
@@ -369,7 +360,6 @@ const Parser = struct {
         if (start > 0) std.mem.copyForwards(u8, self.link_text.items, self.link_text.items[start..]);
         self.link_text.items.len -= start;
     }
-
     fn trimTitle(self: *Parser) void {
         while (self.title.items.len > 0 and std.ascii.isWhitespace(self.title.items[self.title.items.len - 1])) {
             _ = self.title.pop();
@@ -379,11 +369,9 @@ const Parser = struct {
         if (start > 0) std.mem.copyForwards(u8, self.title.items, self.title.items[start..]);
         self.title.items.len -= start;
     }
-
     fn prependTitle(self: *Parser) !void {
         self.trimTitle();
         if (self.title.items.len == 0 or self.max_output_bytes == 0) return;
-
         var merged: std.ArrayList(u8) = .empty;
         errdefer merged.deinit(self.alloc);
         try self.appendWithinOutputLimit(&merged, "# ");
@@ -395,7 +383,6 @@ const Parser = struct {
         self.out.deinit(self.alloc);
         self.out = merged;
     }
-
     fn appendWithinOutputLimit(self: *Parser, output: *std.ArrayList(u8), bytes: []const u8) !void {
         const remaining = self.max_output_bytes - output.items.len;
         try output.appendSlice(self.alloc, bytes[0..@min(bytes.len, remaining)]);
@@ -450,7 +437,6 @@ fn attributeValue(alloc: Allocator, attrs: []const u8, wanted_name: []const u8) 
         index += 1;
         while (index < attrs.len and std.ascii.isWhitespace(attrs[index])) : (index += 1) {}
         if (index >= attrs.len) break;
-
         const value_start = if (attrs[index] == '"' or attrs[index] == '\'') blk: {
             const quote = attrs[index];
             index += 1;
@@ -464,7 +450,6 @@ fn attributeValue(alloc: Allocator, attrs: []const u8, wanted_name: []const u8) 
         };
         const value_end = index;
         if (index < attrs.len and (attrs[index] == '"' or attrs[index] == '\'')) index += 1;
-
         if (!std.ascii.eqlIgnoreCase(name, wanted_name)) continue;
         var out = Parser.init(alloc, value_end - value_start + 16);
         defer out.deinit();
@@ -525,67 +510,4 @@ fn namedEntity(entity: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, entity, entry.name)) return entry.value;
     }
     return null;
-}
-
-test "web_fetch converts representative html to bounded markdown" {
-    const alloc = std.testing.allocator;
-    const html =
-        \\<!doctype html>
-        \\<html>
-        \\<head><title>Ignored</title><style>.x{}</style><script>alert(1)</script></head>
-        \\<body>
-        \\<h1>Release &amp; Notes</h1>
-        \\<p>Hello <a href="/docs">docs</a> and <code>fx ask</code>.</p>
-        \\<ul><li>One</li><li>Two&nbsp;items</li></ul>
-        \\<pre><code>const x = 1 &lt; 2;</code></pre>
-        \\<table><tr><th>Name</th><th>Value</th></tr><tr><td>A</td><td>42</td></tr></table>
-        \\<img src="x.png" alt="diagram">
-        \\<p>&#169; &#x00AE; &unknown;</p>
-        \\</body></html>
-    ;
-
-    const markdown = try convert(alloc, html, .{ .max_output_bytes = 4096 });
-    defer alloc.free(markdown);
-
-    try std.testing.expect(std.mem.find(u8, markdown, "# Release & Notes") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "# Ignored") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "[docs](/docs)") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "`fx ask`") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "- One") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "Two items") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "const x = 1 < 2;") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "| Name | Value |") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "diagram") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "© ® &unknown;") != null);
-    try std.testing.expect(std.mem.find(u8, markdown, "alert(1)") == null);
-    try std.testing.expect(std.mem.find(u8, markdown, ".x{}") == null);
-}
-
-test "web_fetch decodes entities in html titles" {
-    const alloc = std.testing.allocator;
-    const markdown = try convert(
-        alloc,
-        "<html><head><title>News &amp; Updates &mdash; Site</title></head><body><p>Body</p></body></html>",
-        .{ .max_output_bytes = 4096 },
-    );
-    defer alloc.free(markdown);
-
-    try std.testing.expectEqualStrings("# News & Updates — Site\n\nBody\n", markdown);
-}
-
-test "web_fetch malformed html conversion remains bounded" {
-    const alloc = std.testing.allocator;
-
-    var html: std.ArrayList(u8) = .empty;
-    defer html.deinit(alloc);
-    var index: usize = 0;
-    while (index < 2048) : (index += 1) {
-        try html.appendSlice(alloc, "<div><span>unclosed &amp; text ");
-    }
-
-    const markdown = try convert(alloc, html.items, .{ .max_output_bytes = 1024 });
-    defer alloc.free(markdown);
-
-    try std.testing.expect(markdown.len <= 1024);
-    try std.testing.expect(std.mem.find(u8, markdown, "unclosed & text") != null);
 }

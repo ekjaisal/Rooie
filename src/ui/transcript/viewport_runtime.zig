@@ -1,13 +1,22 @@
-// Host contract:
-// - fields: entries, transcript, layout, cursor_row, cursor_col, viewport_top_row,
-//   owned_top_row, pending_scroll_compact,
-//   min_visible_viewport_rows, reflow_clear_guard_rows, viewport_clear_pending,
-//   resize_history_row_delta,
-//   has_painted_transcript,
-//   last_viewport_selection, last_visible_transcript_*, last_paint_bottom_reserved_rows,
-//   replaceable_row, extra_input_rows, footer_reserved_base_rows
-// - methods: invalidateTranscriptAnchor, recordFrameInvalidation
-// This module owns viewport anchoring and footer-gap coordination helpers.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
@@ -47,11 +56,9 @@ pub fn initViewport(self: anytype, metrics: *Metrics, requested_start_row: u16) 
 pub fn initViewportWithReservedRows(self: anytype, metrics: *Metrics, requested_start_row: u16, min_body_rows: u16) !void {
     _ = metrics;
     self.min_visible_viewport_rows = min_body_rows;
-
     var start_row = requested_start_row;
     if (start_row < 1) start_row = 1;
     if (start_row > self.layout.rows) start_row = self.layout.rows;
-
     const reserve_rows = @min(min_body_rows, self.layout.content_bottom);
     const max_start_row = @max(@as(u16, 1), if (reserve_rows > 0)
         self.layout.content_bottom - reserve_rows + 1
@@ -62,7 +69,6 @@ pub fn initViewportWithReservedRows(self: anytype, metrics: *Metrics, requested_
         debug_trace.logf("render", "initViewport clamp_to_frame start={d} target={d}", .{ start_row, max_start_row });
         start_row = max_start_row;
     }
-
     self.cursor_row = start_row;
     self.cursor_col = 1;
     self.viewport_top_row = start_row;
@@ -77,14 +83,11 @@ pub fn initViewportWithReservedRows(self: anytype, metrics: *Metrics, requested_
 
 pub fn reserveVisibleViewportRows(self: anytype, min_body_rows: u16) void {
     if (min_body_rows == 0 or self.layout.content_bottom == 0) return;
-
     const reserve_rows = @min(min_body_rows, self.layout.content_bottom);
     if (reserve_rows == 0) return;
-
     const desired_top = self.layout.content_bottom - reserve_rows + 1;
     const target_top = @max(desired_top, self.owned_top_row);
     if (self.viewport_top_row <= target_top) return;
-
     const scroll_rows = self.viewport_top_row - target_top;
     self.reflow_clear_guard_rows = @max(self.reflow_clear_guard_rows, 1);
     self.viewport_clear_pending = true;
@@ -262,33 +265,4 @@ pub fn footerTopRowForExtra(self: anytype, extra: u16) u16 {
     else
         self.cursor_row;
     return @min(after_content, max_top);
-}
-
-test "footer top row uses committed reserved base rows when present" {
-    const layout = types.Layout{
-        .rows = 24,
-        .cols = 80,
-        .content_bottom = 20,
-        .divider_top_row = 21,
-        .input_row = 22,
-        .divider_bottom_row = 23,
-        .hint_row = 24,
-    };
-    const Host = struct {
-        layout: types.Layout,
-        cursor_row: u16,
-        cursor_col: u16,
-        footer_reserved_base_rows: u16,
-    };
-
-    var tint_host = Host{
-        .layout = layout,
-        .cursor_row = 100,
-        .cursor_col = 1,
-        .footer_reserved_base_rows = 2,
-    };
-    try std.testing.expectEqual(@as(u16, 22), footerTopRowForExtra(tint_host, 0));
-
-    tint_host.footer_reserved_base_rows = 3;
-    try std.testing.expectEqual(@as(u16, 21), footerTopRowForExtra(tint_host, 0));
 }

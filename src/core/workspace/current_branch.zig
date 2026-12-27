@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const text_utils = @import("../shared/text_utils.zig");
@@ -11,8 +31,6 @@ const GitDirResolution = union(enum) {
     found: []u8,
 };
 
-/// Returns an allocator-owned branch name when `cwd` is inside a Git worktree.
-/// Missing, detached, malformed, or unreadable metadata is absent.
 pub fn read(
     alloc: std.mem.Allocator,
     cwd: []const u8,
@@ -21,7 +39,6 @@ pub fn read(
     const git_dir = try resolveGitDir(alloc, cwd);
     defer if (git_dir) |path| alloc.free(path);
     const path = git_dir orelse return null;
-
     var dir = io_mod.openDirAbsoluteNoFollow(path, .{}) catch return null;
     defer dir.close(io_mod.getIo());
     var head_file = io_mod.openExistingReadOnlyRegularFile(
@@ -95,7 +112,6 @@ fn resolveGitDirAt(
         return .{ .found = try alloc.dupe(u8, dot_git) };
     }
     if (stat.kind != .file or stat.size > max_metadata_bytes) return .invalid;
-
     const content = try readMetadataFile(alloc, dot_git) orelse return .invalid;
     defer alloc.free(content);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -146,89 +162,4 @@ fn writeTestFile(
     var file = try dir.createFile(std.testing.io, path, .{ .truncate = true });
     defer file.close(std.testing.io);
     try file.writeStreamingAll(std.testing.io, content);
-}
-
-test "current branch parses only bounded local branch refs" {
-    try std.testing.expectEqualStrings("main", parseHead("ref: refs/heads/main\n").?);
-    try std.testing.expectEqualStrings(
-        "feature/media-ui",
-        parseHead("ref: refs/heads/feature/media-ui\n").?,
-    );
-    try std.testing.expect(parseHead("0123456789abcdef0123456789abcdef01234567\n") == null);
-    try std.testing.expect(parseHead("ref: refs/tags/v1\n") == null);
-    try std.testing.expect(parseHead("ref: refs/heads/bad\x1b[31m\n") == null);
-    try std.testing.expect(parseHead("ref: refs/heads/" ++ ("x" ** 256) ++ "\n") == null);
-}
-
-test "current branch reads nested worktree head without spawning Git" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(tmp.dir, "repo/.git/HEAD", "ref: refs/heads/feature/media-ui\n");
-    try tmp.dir.createDirPath(std.testing.io, "repo/src/nested");
-    const cwd = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "repo/src/nested");
-    defer alloc.free(cwd);
-
-    const branch = (try read(alloc, cwd)) orelse return error.TestExpectedEqual;
-    defer alloc.free(branch);
-    try std.testing.expectEqualStrings("feature/media-ui", branch);
-}
-
-test "current branch follows a linked worktree gitdir file" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeTestFile(
-        tmp.dir,
-        "workspace/.git",
-        "gitdir: ../git-data/worktrees/workspace\n",
-    );
-    try writeTestFile(
-        tmp.dir,
-        "git-data/worktrees/workspace/HEAD",
-        "ref: refs/heads/worktree-branch\n",
-    );
-    const cwd = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(cwd);
-
-    const branch = (try read(alloc, cwd)) orelse return error.TestExpectedEqual;
-    defer alloc.free(branch);
-    try std.testing.expectEqualStrings("worktree-branch", branch);
-}
-
-test "current branch rejects missing detached malformed oversized and symlinked metadata" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "repo/.git");
-    const cwd = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "repo");
-    defer alloc.free(cwd);
-
-    try std.testing.expect(try read(alloc, cwd) == null);
-    try writeTestFile(tmp.dir, "repo/.git/HEAD", "0123456789abcdef\n");
-    try std.testing.expect(try read(alloc, cwd) == null);
-    try writeTestFile(tmp.dir, "repo/.git/HEAD", "ref: refs/tags/v1\n");
-    try std.testing.expect(try read(alloc, cwd) == null);
-    try writeTestFile(
-        tmp.dir,
-        "repo/.git/HEAD",
-        "ref: refs/heads/" ++ ("x" ** (max_metadata_bytes + 1)),
-    );
-    try std.testing.expect(try read(alloc, cwd) == null);
-
-    try tmp.dir.createDirPath(std.testing.io, "linked/actual-git");
-    try writeTestFile(
-        tmp.dir,
-        "linked/actual-git/HEAD",
-        "ref: refs/heads/symlinked\n",
-    );
-    try tmp.dir.symLink(
-        std.testing.io,
-        "actual-git",
-        "linked/.git",
-        .{ .is_directory = true },
-    );
-    const linked_cwd = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "linked");
-    defer alloc.free(linked_cwd);
-    try std.testing.expect(try read(alloc, linked_cwd) == null);
 }

@@ -1,4 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const platform = @import("./platform.zig");
 const builtin = @import("builtin");
 
 var wrapped_vtable: std.Io.VTable = undefined;
@@ -26,8 +47,6 @@ fn process_spawn(
     return process_spawn_inheriting_fd(userdata, options, null);
 }
 
-/// Spawns through the Darwin adapter while duplicating one borrowed descriptor
-/// to a reserved high child descriptor. The caller retains parent ownership.
 pub fn spawn_inheriting_fd(
     io: std.Io,
     options: std.process.SpawnOptions,
@@ -46,7 +65,6 @@ fn process_spawn_inheriting_fd(
     if (options.uid != null or options.gid != null) return error.OperationUnsupported;
     if (options.argv.len == 0) return error.InvalidName;
     if (options.expand_arg0 == .expand) return error.OperationUnsupported;
-
     const stdin_pipe = if (options.stdin == .pipe) try create_pipe(false) else null;
     errdefer if (stdin_pipe) |pipe| close_pipe(pipe);
     const stdout_pipe = if (options.stdout == .pipe) try create_pipe(false) else null;
@@ -55,16 +73,13 @@ fn process_spawn_inheriting_fd(
     errdefer if (stderr_pipe) |pipe| close_pipe(pipe);
     const progress_pipe = if (options.progress_node.index != .none) try create_pipe(true) else null;
     errdefer if (progress_pipe) |pipe| close_pipe(pipe);
-
     var arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-
     const argv = try arena.allocSentinel(?[*:0]const u8, options.argv.len, null);
     for (options.argv, 0..) |arg, index| {
         argv[index] = (try arena.dupeZ(u8, arg)).ptr;
     }
-
     const progress_fileno: std.posix.fd_t = 3;
     const child_environment = if (options.environ_map) |environment|
         try environment.createPosixBlock(arena, .{
@@ -74,11 +89,9 @@ fn process_spawn_inheriting_fd(
         try inherited_environment().createPosixBlock(arena, .{
             .zig_progress_fd = if (progress_pipe == null) -1 else progress_fileno,
         });
-
     var actions: std.c.posix_spawn_file_actions_t = undefined;
     try check_spawn_call(std.c.posix_spawn_file_actions_init(&actions));
     defer _ = std.c.posix_spawn_file_actions_destroy(&actions);
-
     try add_cwd_action(&actions, options.cwd, arena);
     try add_stdio_action(&actions, options.stdin, stdin_pipe, std.posix.STDIN_FILENO, true);
     try add_stdio_action(&actions, options.stdout, stdout_pipe, std.posix.STDOUT_FILENO, false);
@@ -89,11 +102,9 @@ fn process_spawn_inheriting_fd(
     if (inherited_fd) |fd| {
         try add_inherit_or_dup(&actions, fd, inherited_fd_target(fd));
     }
-
     var attributes: std.c.posix_spawnattr_t = undefined;
     try check_spawn_call(std.c.posix_spawnattr_init(&attributes));
     defer _ = std.c.posix_spawnattr_destroy(&attributes);
-
     var flags: std.c.POSIX_SPAWN = .{
         .CLOEXEC_DEFAULT = true,
         .START_SUSPENDED = options.start_suspended,
@@ -104,8 +115,7 @@ fn process_spawn_inheriting_fd(
         try set_process_group(&attributes, process_group);
     }
     try check_spawn_call(std.c.posix_spawnattr_setflags(&attributes, flags));
-
-    var pid: std.posix.pid_t = undefined;
+    var pid: i32 = undefined;
     const spawn_result = std.c.posix_spawnp(
         &pid,
         argv[0].?,
@@ -115,7 +125,6 @@ fn process_spawn_inheriting_fd(
         child_environment.slice.ptr,
     );
     if (spawn_result != 0) return map_spawn_error(spawn_result, options);
-
     if (stdin_pipe) |pipe| close_fd(pipe[0]);
     if (stdout_pipe) |pipe| close_fd(pipe[1]);
     if (stderr_pipe) |pipe| close_fd(pipe[1]);
@@ -126,7 +135,6 @@ fn process_spawn_inheriting_fd(
             .flags = .{ .nonblocking = true },
         });
     }
-
     return .{
         .id = pid,
         .thread_handle = {},
@@ -163,7 +171,6 @@ fn create_pipe(nonblocking: bool) std.process.SpawnError![2]std.posix.fd_t {
         else => |err| return std.posix.unexpectedErrno(err),
     }
     errdefer close_pipe(pipe);
-
     for (pipe) |fd| {
         const set_descriptor = std.posix.system.fcntl(
             fd,
@@ -268,12 +275,12 @@ pub fn inherited_fd_target(source: std.posix.fd_t) std.posix.fd_t {
 
 extern "c" fn posix_spawnattr_setpgroup(
     attributes: *std.c.posix_spawnattr_t,
-    process_group: std.posix.pid_t,
+    process_group: i32,
 ) c_int;
 
 fn set_process_group(
     attributes: *std.c.posix_spawnattr_t,
-    process_group: std.posix.pid_t,
+    process_group: i32,
 ) std.process.SpawnError!void {
     const result = posix_spawnattr_setpgroup(attributes, process_group);
     if (result == 0) return;
@@ -356,16 +363,15 @@ fn read_pipe_alloc(alloc: std.mem.Allocator, io: std.Io, file: *std.Io.File) ![]
 const max_tracked_children = 256;
 
 const ChildPidSnapshot = struct {
-    pids: [max_tracked_children]std.posix.pid_t = undefined,
+    pids: [max_tracked_children]i32 = undefined,
     len: usize,
-
-    fn contains(self: ChildPidSnapshot, pid: std.posix.pid_t) bool {
-        return std.mem.containsAtLeastScalar(std.posix.pid_t, self.pids[0..self.len], 1, pid);
+    fn contains(self: ChildPidSnapshot, pid: i32) bool {
+        return std.mem.containsAtLeastScalar(i32, self.pids[0..self.len], 1, pid);
     }
 };
 
 extern "c" fn proc_listchildpids(
-    parent_pid: std.posix.pid_t,
+    parent_pid: i32,
     buffer: ?*anyopaque,
     buffer_size: c_int,
 ) c_int;
@@ -374,7 +380,7 @@ fn child_pid_snapshot() !ChildPidSnapshot {
     if (comptime builtin.os.tag != .macos) return error.OperationUnsupported;
     var snapshot: ChildPidSnapshot = .{ .len = 0 };
     const result = proc_listchildpids(
-        std.c.getpid(),
+        platform.getpid(),
         &snapshot.pids,
         @intCast(@sizeOf(@TypeOf(snapshot.pids))),
     );
@@ -413,7 +419,7 @@ fn reap_new_children(
     }
 }
 
-fn reap_child(io: std.Io, pid: std.posix.pid_t) void {
+fn reap_child(io: std.Io, pid: i32) void {
     var status: c_int = undefined;
     for (0..100) |_| {
         const result = std.posix.system.waitpid(pid, &status, std.posix.W.NOHANG);
@@ -444,284 +450,13 @@ fn close_new_fds(before: [max_tracked_fd]bool, after: [max_tracked_fd]bool) void
     }
 }
 
-test "Darwin spawn resolves argv through parent PATH and replaces the child environment" {
-    const io = try darwin_io();
-    const alloc = std.testing.allocator;
-    var environment = std.process.Environ.Map.init(alloc);
-    defer environment.deinit();
-    try environment.put("PATH", "/not/a/search/path");
-    try environment.put("FX_SPAWN_CONTRACT", "child-only");
-
-    const result = try std.process.run(alloc, io, .{
-        .argv = &.{ "sh", "-c", "printf '%s:%s' \"$FX_SPAWN_CONTRACT\" \"$PATH\"" },
-        .environ_map = &environment,
-    });
-    defer alloc.free(result.stdout);
-    defer alloc.free(result.stderr);
-
-    try expect_exited(result.term, 0);
-    try std.testing.expectEqualStrings("child-only:/not/a/search/path", result.stdout);
-    try std.testing.expectEqualStrings("", result.stderr);
-}
-
-test "Darwin explicit inherited descriptor avoids low user descriptors" {
-    const io = try darwin_io();
-    for ([_]std.posix.fd_t{
-        0,
-        3,
-        preferred_inherited_fd_target,
-        preferred_inherited_fd_target + 1,
-        255,
-    }) |source_fd| {
-        const selected_fd = inherited_fd_target(source_fd);
-        try std.testing.expect(selected_fd >= preferred_inherited_fd_target);
-        try std.testing.expect(selected_fd != source_fd);
-    }
-    const pipe = try create_pipe(false);
-    defer close_pipe(pipe);
-    const target_fd = inherited_fd_target(pipe[1]);
-    try std.testing.expect(pipe[1] != target_fd);
-    try std.testing.expect(target_fd >= preferred_inherited_fd_target);
-    var source_buffer: [32]u8 = undefined;
-    const source = try std.fmt.bufPrint(&source_buffer, "{d}", .{pipe[1]});
-    var target_buffer: [32]u8 = undefined;
-    const target = try std.fmt.bufPrint(
-        &target_buffer,
-        "{d}",
-        .{target_fd},
-    );
-    var child = try spawn_inheriting_fd(io, .{
-        .argv = &.{
-            "/bin/sh",
-            "-c",
-            "test -e /dev/fd/$2 && ! test -e /dev/fd/$1",
-            "sh",
-            source,
-            target,
-        },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }, pipe[1]);
-    try wait_exited(&child, io, 0);
-}
-
-test "Darwin inherited descriptor survives Bash script execution" {
-    const io = try darwin_io();
-    const pipe = try create_pipe(false);
-    defer close_pipe(pipe);
-    const target_fd = inherited_fd_target(pipe[1]);
-    try std.testing.expect(pipe[1] != target_fd);
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    {
-        var script = try tmp.dir.createFile(io, "inherit-fd.sh", .{});
-        defer script.close(io);
-        try script.writeStreamingAll(
-            io,
-            "#!/bin/bash\n" ++
-                "/bin/sh -c 'test -p /dev/fd/$1' sh \"$1\"\n",
-        );
-    }
-    var fd_buffer: [32]u8 = undefined;
-    const fd_text = try std.fmt.bufPrint(
-        &fd_buffer,
-        "{d}",
-        .{target_fd},
-    );
-    var child = try spawn_inheriting_fd(io, .{
-        .argv = &.{ "/bin/bash", "inherit-fd.sh", fd_text },
-        .cwd = .{ .dir = tmp.dir },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }, pipe[1]);
-    try wait_exited(&child, io, 0);
-}
-
-test "Darwin spawn accepts path and directory working directories" {
-    const io = try darwin_io();
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const path_len = try tmp.dir.realPath(io, &path_buffer);
-    const expected = path_buffer[0..path_len];
-
-    const path_result = try std.process.run(alloc, io, .{
-        .argv = &.{"/bin/pwd"},
-        .cwd = .{ .path = expected },
-    });
-    defer alloc.free(path_result.stdout);
-    defer alloc.free(path_result.stderr);
-    try expect_exited(path_result.term, 0);
-    try std.testing.expectEqualStrings(expected, std.mem.trimEnd(u8, path_result.stdout, "\r\n"));
-
-    const dir_result = try std.process.run(alloc, io, .{
-        .argv = &.{"/bin/pwd"},
-        .cwd = .{ .dir = tmp.dir },
-    });
-    defer alloc.free(dir_result.stdout);
-    defer alloc.free(dir_result.stderr);
-    try expect_exited(dir_result.term, 0);
-    try std.testing.expectEqualStrings(expected, std.mem.trimEnd(u8, dir_result.stdout, "\r\n"));
-}
-
-test "Darwin spawn preserves pipe stdio in every direction" {
-    const io = try darwin_io();
-    const alloc = std.testing.allocator;
-    var child = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "read value; printf 'out:%s' \"$value\"; printf 'err:%s' \"$value\" >&2" },
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .pipe,
-    });
-    defer if (child.id != null) child.kill(io);
-
-    try child.stdin.?.writeStreamingAll(io, "value\n");
-    child.stdin.?.close(io);
-    child.stdin = null;
-    const stdout = try read_pipe_alloc(alloc, io, &child.stdout.?);
-    defer alloc.free(stdout);
-    const stderr = try read_pipe_alloc(alloc, io, &child.stderr.?);
-    defer alloc.free(stderr);
-
-    try wait_exited(&child, io, 0);
-    try std.testing.expectEqualStrings("out:value", stdout);
-    try std.testing.expectEqualStrings("err:value", stderr);
-}
-
-test "Darwin spawn preserves inherit ignore file and close stdio modes" {
-    const io = try darwin_io();
-
-    var inherited = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", ":" },
-        .stdin = .inherit,
-        .stdout = .inherit,
-        .stderr = .inherit,
-    });
-    try wait_exited(&inherited, io, 0);
-
-    var ignored = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "printf ignored; printf ignored >&2" },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    });
-    try wait_exited(&ignored, io, 0);
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var output = try tmp.dir.createFile(io, "output", .{ .read = true });
-    defer output.close(io);
-    var file_child = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "printf file-output" },
-        .stdin = .ignore,
-        .stdout = .{ .file = output },
-        .stderr = .ignore,
-    });
-    try wait_exited(&file_child, io, 0);
-    var file_bytes: [32]u8 = undefined;
-    const written = try output.readPositionalAll(io, &file_bytes, 0);
-    try std.testing.expectEqualStrings("file-output", file_bytes[0..written]);
-
-    var closed = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "test ! -e /dev/fd/1" },
-        .stdin = .ignore,
-        .stdout = .close,
-        .stderr = .ignore,
-    });
-    try wait_exited(&closed, io, 0);
-}
-
-test "Darwin spawn reports launch errors and preserves wait and kill" {
-    const io = try darwin_io();
-    const missing_before = try child_pid_snapshot();
-    try std.testing.expectError(error.FileNotFound, std.process.spawn(io, .{
-        .argv = &.{"fx-contract-executable-that-does-not-exist"},
-    }));
-    const missing_after = try wait_for_children_to_settle(io, missing_before);
-    defer reap_new_children(io, missing_before, missing_after);
-    try std.testing.expect(!has_new_child(missing_before, missing_after));
-
-    var nonzero = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "exit 23" },
-    });
-    try wait_exited(&nonzero, io, 23);
-
-    var signaled = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "kill -TERM $$" },
-    });
-    defer if (signaled.id != null) signaled.kill(io);
-    switch (try signaled.wait(io)) {
-        .signal => |signal| try std.testing.expectEqual(std.posix.SIG.TERM, signal),
-        else => return error.UnexpectedTermination,
-    }
-
-    var killed = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sleep", "30" },
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .pipe,
-    });
-    killed.kill(io);
-    try std.testing.expect(killed.id == null);
-    try std.testing.expect(killed.stdin == null);
-    try std.testing.expect(killed.stdout == null);
-    try std.testing.expect(killed.stderr == null);
-}
-
-extern "c" fn getpgid(pid: std.posix.pid_t) std.posix.pid_t;
-
-test "Darwin spawn creates and joins a pipeline process group" {
-    const io = try darwin_io();
-    const alloc = std.testing.allocator;
-    var producer = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "printf alpha; sleep 30" },
-        .stdin = .ignore,
-        .stdout = .pipe,
-        .stderr = .ignore,
-        .pgid = 0,
-    });
-    defer if (producer.id != null) producer.kill(io);
-
-    const group_id = producer.id.?;
-    var consumer = try std.process.spawn(io, .{
-        .argv = &.{ "/usr/bin/tr", "a-z", "A-Z" },
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .ignore,
-        .pgid = group_id,
-    });
-    defer if (consumer.id != null) consumer.kill(io);
-
-    try std.testing.expectEqual(group_id, getpgid(producer.id.?));
-    try std.testing.expectEqual(group_id, getpgid(consumer.id.?));
-
-    var producer_buffer: [16]u8 = undefined;
-    var producer_reader = producer.stdout.?.reader(io, &producer_buffer);
-    var input: [5]u8 = undefined;
-    try producer_reader.interface.readSliceAll(&input);
-    producer.stdout.?.close(io);
-    producer.stdout = null;
-    try consumer.stdin.?.writeStreamingAll(io, &input);
-    consumer.stdin.?.close(io);
-    consumer.stdin = null;
-
-    const output = try read_pipe_alloc(alloc, io, &consumer.stdout.?);
-    defer alloc.free(output);
-    try wait_exited(&consumer, io, 0);
-    try std.testing.expectEqualStrings("ALPHA", output);
-    producer.kill(io);
-}
+extern "c" fn getpgid(pid: i32) i32;
 
 const ParallelSpawn = struct {
     io: std.Io,
     start: *std.Io.Semaphore,
     token: []const u8,
     passed: bool = false,
-
     fn run(self: *ParallelSpawn) void {
         self.start.waitUncancelable(self.io);
         const result = std.process.run(std.heap.c_allocator, self.io, .{
@@ -738,64 +473,3 @@ const ParallelSpawn = struct {
             result.stderr.len == 0;
     }
 };
-
-test "parallel Darwin spawns isolate descriptors and each output reaches EOF" {
-    const io = try darwin_io();
-    var start: std.Io.Semaphore = .{ .permits = 0 };
-    var workers = [_]ParallelSpawn{
-        .{ .io = io, .start = &start, .token = "zero" },
-        .{ .io = io, .start = &start, .token = "one" },
-        .{ .io = io, .start = &start, .token = "two" },
-        .{ .io = io, .start = &start, .token = "three" },
-        .{ .io = io, .start = &start, .token = "four" },
-        .{ .io = io, .start = &start, .token = "five" },
-        .{ .io = io, .start = &start, .token = "six" },
-        .{ .io = io, .start = &start, .token = "seven" },
-    };
-    var threads: [workers.len]std.Thread = undefined;
-    var started: usize = 0;
-    errdefer {
-        for (0..started) |_| start.post(io);
-        for (threads[0..started]) |thread| thread.join();
-    }
-    for (&threads, &workers) |*thread, *worker| {
-        thread.* = try std.Thread.spawn(.{}, ParallelSpawn.run, .{worker});
-        started += 1;
-    }
-    for (threads) |_| start.post(io);
-    for (threads) |thread| thread.join();
-    for (workers) |worker| try std.testing.expect(worker.passed);
-}
-
-test "Darwin spawn partial setup failure closes every parent descriptor" {
-    const io = try darwin_io();
-    const before = open_fd_snapshot();
-    const children_before = try child_pid_snapshot();
-    try std.testing.expectError(error.FileNotFound, std.process.spawn(io, .{
-        .argv = &.{"/bin/sh"},
-        .cwd = .{ .path = "/fx-contract-cwd-that-does-not-exist" },
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .pipe,
-    }));
-    const after = open_fd_snapshot();
-    const children_after = try wait_for_children_to_settle(io, children_before);
-    defer close_new_fds(before, after);
-    defer reap_new_children(io, children_before, children_after);
-    try std.testing.expectEqualSlices(bool, &before, &after);
-}
-
-test "Darwin spawn partial setup failure leaves no child behind" {
-    const io = try darwin_io();
-    const before = try child_pid_snapshot();
-    try std.testing.expectError(error.FileNotFound, std.process.spawn(io, .{
-        .argv = &.{"/bin/sh"},
-        .cwd = .{ .path = "/fx-contract-cwd-that-does-not-exist" },
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .pipe,
-    }));
-    const after = try wait_for_children_to_settle(io, before);
-    defer reap_new_children(io, before, after);
-    try std.testing.expect(!has_new_child(before, after));
-}

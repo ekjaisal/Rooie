@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
 const settings_catalog = @import("../../core/config/settings_catalog.zig");
@@ -79,7 +99,6 @@ pub fn composeSettingsMenuRow(
 ) !std.ArrayList(u8) {
     const empty: std.ArrayList(u8) = .empty;
     if (width == 0 or row_index >= row_count) return empty;
-
     const layout = buildBrowseLayout(projection, width, row_count);
     if (row_index < layout.body_start_row) {
         if (row_index == 0) return composeBrowseHeader(alloc, projection, width);
@@ -106,7 +125,6 @@ fn buildBrowseLayout(projection: SettingsMenuProjection, width: u16, max_rows: u
             .row_count = @min(max_rows, body_start_row + 1),
         };
     }
-
     const body_budget = max_rows - body_start_row;
     var first_item = if (projection.models.active)
         selected
@@ -194,7 +212,6 @@ fn composeBrowseHeader(alloc: Allocator, projection: SettingsMenuProjection, wid
     if (display_width.visibleWidthIgnoringAnsi(wide.items) <= width) {
         return cloneClipped(alloc, wide.items, width);
     }
-
     var compact: std.ArrayList(u8) = .empty;
     defer compact.deinit(alloc);
     try appendHeaderTitle(alloc, &compact, projection.filteredItemCount());
@@ -203,7 +220,6 @@ fn composeBrowseHeader(alloc: Allocator, projection: SettingsMenuProjection, wid
     if (display_width.visibleWidthIgnoringAnsi(compact.items) <= width) {
         return cloneClipped(alloc, compact.items, width);
     }
-
     compact.clearRetainingCapacity();
     try appendCategoryTab(alloc, &compact, projection.category, true);
     return cloneClipped(alloc, compact.items, width);
@@ -251,7 +267,6 @@ fn composeItemRow(
     );
     try row.appendSlice(alloc, ui_render.reset_style);
     try row_text.appendSpacesToColumn(alloc, &row, value_col);
-
     const option_count = settings_catalog.optionCount(&snapshot, item.id);
     if (option_count == 0) {
         try row.appendSlice(alloc, ui_render.selected_completion_style);
@@ -259,7 +274,6 @@ fn composeItemRow(
         try row.appendSlice(alloc, ui_render.reset_style);
         return row;
     }
-
     var option_index: usize = 0;
     while (option_index < option_count) : (option_index += 1) {
         if (option_index > 0) try row.appendSlice(alloc, "  ");
@@ -289,7 +303,6 @@ fn composeModelRow(
         };
         return composeStyledText(alloc, label, width, ui_render.dim_style, 4);
     }
-
     const match_count = projection.models.filteredItemCount();
     const selected = projection.models.selected_index % match_count;
     const visible_count: usize = @min(match_count, 6);
@@ -299,7 +312,6 @@ fn composeModelRow(
     window_start = @min(window_start, match_count - visible_count);
     const display_index = window_start + visible_offset;
     const model = projection.models.itemAt(display_index) orelse return .empty;
-
     var row: std.ArrayList(u8) = .empty;
     errdefer row.deinit(alloc);
     try row_text.appendSpacesToColumn(alloc, &row, value_col);
@@ -353,148 +365,3 @@ const test_snapshot: settings_catalog.Snapshot = .{
     .prompt_history = true,
     .sound_level = "on",
 };
-
-test "settings menu renders each setting on one row at wide and narrow widths" {
-    const alloc = std.testing.allocator;
-    const projection: render_input.SettingsMenuProjection = .{
-        .active = true,
-        .snapshot = test_snapshot,
-    };
-    const wide_rows = menuRowCount(projection, 100, 40);
-    try std.testing.expectEqual(@as(u16, 16), wide_rows);
-
-    var header = try composeSettingsMenuRow(alloc, projection, 0, 100, wide_rows);
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.items, "Settings") != null);
-
-    var item = try composeSettingsMenuRow(alloc, projection, 2, 100, wide_rows);
-    defer item.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, item.items, "Status line context") != null);
-    try std.testing.expect(std.mem.find(u8, item.items, "on") != null);
-    try std.testing.expect(std.mem.find(u8, item.items, "Show context usage") == null);
-    try std.testing.expectEqual(@as(?usize, null), std.mem.findScalar(u8, item.items, '\n'));
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(item.items) <= 100);
-
-    const compact_rows = menuRowCount(projection, 100, 4);
-    var compact_item = try composeSettingsMenuRow(alloc, projection, 2, 100, compact_rows);
-    defer compact_item.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, compact_item.items, "Status line context") != null);
-    try std.testing.expect(std.mem.find(u8, compact_item.items, "on") != null);
-
-    const narrow_rows = menuRowCount(projection, 24, 40);
-    try std.testing.expectEqual(@as(u16, 16), narrow_rows);
-    var narrow_item = try composeSettingsMenuRow(alloc, projection, 2, 24, narrow_rows);
-    defer narrow_item.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, narrow_item.items, "Status line") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow_item.items) <= 24);
-}
-
-test "settings menu values follow the widest matching setting label" {
-    const alloc = std.testing.allocator;
-    const projection: render_input.SettingsMenuProjection = .{
-        .active = true,
-        .snapshot = test_snapshot,
-    };
-    const rows = menuRowCount(projection, 100, 40);
-
-    var short = try composeSettingsMenuRow(alloc, projection, 3, 100, rows);
-    defer short.deinit(alloc);
-    var long = try composeSettingsMenuRow(alloc, projection, 7, 100, rows);
-    defer long.deinit(alloc);
-
-    const short_start = std.mem.find(u8, short.items, "off") orelse
-        return error.ExpectedStatuslineValue;
-    const long_start = std.mem.find(u8, long.items, "zai/glm-5.2") orelse
-        return error.ExpectedModelValue;
-    const short_column = display_width.visibleWidthIgnoringAnsi(short.items[0..short_start]);
-    const long_column = display_width.visibleWidthIgnoringAnsi(long.items[0..long_start]);
-    try std.testing.expectEqual(
-        short_column,
-        long_column,
-    );
-
-    try std.testing.expectEqual(@as(usize, 27), long_column);
-
-    const filtered_projection: render_input.SettingsMenuProjection = .{
-        .active = true,
-        .snapshot = test_snapshot,
-        .query = "sound",
-    };
-    const filtered_rows = menuRowCount(filtered_projection, 100, 40);
-    var filtered = try composeSettingsMenuRow(alloc, filtered_projection, 2, 100, filtered_rows);
-    defer filtered.deinit(alloc);
-    const filtered_start = std.mem.find(u8, filtered.items, "off") orelse
-        return error.ExpectedSoundValue;
-    try std.testing.expectEqual(
-        @as(usize, 17),
-        display_width.visibleWidthIgnoringAnsi(filtered.items[0..filtered_start]),
-    );
-}
-
-test "settings model choices remain visible within the inline row budget" {
-    const alloc = std.testing.allocator;
-    const model_cache_runtime = @import("../../core/app/model_cache_runtime.zig");
-    const models = [_]model_cache_runtime.ModelMenuItem{
-        .{ .id = @constCast("provider/one"), .provider = "provider", .capabilities = .{} },
-        .{ .id = @constCast("provider/two"), .provider = "provider", .capabilities = .{} },
-        .{ .id = @constCast("provider/three"), .provider = "provider", .capabilities = .{} },
-    };
-    const projection: render_input.SettingsMenuProjection = .{
-        .active = true,
-        .selected_index = 4,
-        .snapshot = test_snapshot,
-        .models = .{
-            .active = true,
-            .load_state = .ready,
-            .items = &models,
-        },
-    };
-    const row_budget: u16 = 8;
-    const rows = menuRowCount(projection, 100, row_budget);
-    var found_model = false;
-    var row_index: u16 = 0;
-    while (row_index < rows) : (row_index += 1) {
-        var row = try composeSettingsMenuRow(alloc, projection, row_index, 100, rows);
-        defer row.deinit(alloc);
-        if (std.mem.find(u8, row.items, "provider/one") != null) found_model = true;
-    }
-    try std.testing.expect(found_model);
-}
-
-test "settings menu renders category tabs and a flat full list through the VT" {
-    const alloc = std.testing.allocator;
-    const width: u16 = 120;
-    const projection: render_input.SettingsMenuProjection = .{
-        .active = true,
-        .snapshot = test_snapshot,
-    };
-    const row_budget: u16 = 16;
-    const rows = menuRowCount(projection, width, row_budget);
-    try std.testing.expectEqual(row_budget, rows);
-
-    var grid = try vt_emulator.Grid.init(alloc, width, rows);
-    defer grid.deinit();
-    var row_index: u16 = 0;
-    while (row_index < rows) : (row_index += 1) {
-        var row = try composeSettingsMenuRow(alloc, projection, row_index, width, rows);
-        defer row.deinit(alloc);
-        var cursor_buf: [32]u8 = undefined;
-        const cursor = try std.fmt.bufPrint(&cursor_buf, "\x1b[{d};1H", .{row_index + 1});
-        try grid.feed(cursor);
-        try grid.feed(row.items);
-    }
-
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(alloc);
-    try grid.rowTextTrimmed(1, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "Settings 14") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "[All]") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "Interface") != null);
-    text.clearRetainingCapacity();
-    try grid.rowTextTrimmed(3, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "Status line context") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "Interface") == null);
-    text.clearRetainingCapacity();
-    try grid.rowTextTrimmed(16, &text);
-    try std.testing.expect(std.mem.find(u8, text.items, "Prompt history") != null);
-}

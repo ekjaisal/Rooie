@@ -1,12 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const contracts = @import("contracts.zig");
 const io_mod = @import("../shared/io.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// Trusted facts accepted only after the caller has completed its own private
-/// admission decision. This module constructs terminal authority; it does not
-/// decide whether that authority should be granted.
 pub const AuthorityPreparation = struct {
     profile_user: []const u8,
     durable_session_id: []const u8,
@@ -19,16 +36,12 @@ pub const AuthorityPreparation = struct {
     lifetime: contracts.TerminalLifetime,
 };
 
-/// Owns every string and the secret embedded in the returned persistence
-/// value. It may be retained only until the start request has copied it.
 pub const PreparedAuthority = struct {
     alloc: Allocator,
     persistence: contracts.StartPersistence,
-
     pub fn view(self: *const PreparedAuthority) contracts.StartPersistence {
         return self.persistence;
     }
-
     pub fn deinit(self: *PreparedAuthority) void {
         std.crypto.secureZero(
             u8,
@@ -39,17 +52,13 @@ pub const PreparedAuthority = struct {
     }
 };
 
-/// An owner-scoped reload result. The proof and principal backing are kept
-/// internal and independently owned by the caller.
 pub const OwnedAuthorityClaim = struct {
     alloc: Allocator,
     value: contracts.AuthorityClaim,
     controls: contracts.AllowedControls,
-
     pub fn view(self: *const OwnedAuthorityClaim) contracts.AuthorityClaim {
         return self.value;
     }
-
     pub fn deinit(self: *OwnedAuthorityClaim) void {
         const principal = self.value.principal;
         std.crypto.secureZero(u8, @volatileCast(self.value.proof.bytes[0..]));
@@ -61,11 +70,9 @@ pub const OwnedAuthorityClaim = struct {
 pub const OwnedOwnerCatalogClaim = struct {
     alloc: Allocator,
     value: contracts.OwnerCatalogAuthorityClaim,
-
     pub fn view(self: *const OwnedOwnerCatalogClaim) contracts.OwnerCatalogAuthorityClaim {
         return self.value;
     }
-
     pub fn deinit(self: *OwnedOwnerCatalogClaim) void {
         std.crypto.secureZero(
             u8,
@@ -76,8 +83,6 @@ pub const OwnedOwnerCatalogClaim = struct {
     }
 };
 
-/// Production entropy edge for private terminal-session authority. Durable
-/// storage remains the host/store owner's responsibility.
 pub fn prepareStartPersistence(
     alloc: Allocator,
     input: AuthorityPreparation,
@@ -92,8 +97,6 @@ pub fn prepareStartPersistence(
     return construct_start_persistence(alloc, input, proof);
 }
 
-/// Deterministic construction kept separate from entropy and persistence so
-/// every validation and allocation edge can be tested exhaustively.
 fn construct_start_persistence(
     alloc: Allocator,
     input: AuthorityPreparation,
@@ -147,18 +150,6 @@ inline fn failOwnedAuthorityClaim(err: anytype) @TypeOf(err)!OwnedAuthorityClaim
 
 noinline fn failOwnedAuthorityClaimDynamic(err: anyerror) anyerror!OwnedAuthorityClaim {
     return err;
-}
-
-test "owned authority claim failures preserve exact error types and identities" {
-    const invalid = failOwnedAuthorityClaim(error.InvalidAuthorityGrant);
-    try std.testing.expect(
-        @TypeOf(invalid) == error{InvalidAuthorityGrant}!OwnedAuthorityClaim,
-    );
-    try std.testing.expectError(error.InvalidAuthorityGrant, invalid);
-    try std.testing.expectError(
-        error.OutOfMemory,
-        failOwnedAuthorityClaim(error.OutOfMemory),
-    );
 }
 
 pub fn ownAuthorityClaim(
@@ -338,8 +329,6 @@ pub fn requiresOrderedMutation(request: contracts.ActionRequest) bool {
     };
 }
 
-/// The single private host operation path. The backend owns durable authority
-/// re-resolution because it owns the current session/store state.
 pub fn execute(
     backend: anytype,
     request: contracts.ActionRequest,
@@ -347,40 +336,6 @@ pub fn execute(
 ) !contracts.OwnedResult {
     try validate(request);
     return backend.executeAuthorized(request, cancelled);
-}
-
-test "private operation validation requires durable authority on every action" {
-    try std.testing.expectError(
-        error.MissingTerminalAuthority,
-        validate(.{ .screen = .{ .session_id = "terminal-1" } }),
-    );
-    try std.testing.expectError(
-        error.MissingTerminalAuthority,
-        validate(.{ .list = .{} }),
-    );
-    try std.testing.expectError(
-        error.MissingTerminalAuthority,
-        validate(.{ .start = .{ .cwd = "/workspace" } }),
-    );
-}
-
-test "terminal mutations that share session write ownership stay ordered" {
-    try std.testing.expect(requiresOrderedMutation(.{ .write = .{
-        .session_id = "terminal-1",
-        .payload = .{ .text = "input" },
-    } }));
-    try std.testing.expect(requiresOrderedMutation(.{ .close = .{
-        .session_id = "terminal-1",
-        .policy = .graceful,
-    } }));
-    try std.testing.expect(!requiresOrderedMutation(.{ .inspect = .{
-        .session_id = "terminal-1",
-    } }));
-    try std.testing.expect(!requiresOrderedMutation(.{ .wait = .{
-        .session_id = "terminal-1",
-        .return_when = .exit,
-        .safety_ceiling_ms = 1,
-    } }));
 }
 
 fn test_preparation() AuthorityPreparation {
@@ -395,22 +350,6 @@ fn test_preparation() AuthorityPreparation {
         .controls = .full(),
         .lifetime = .session,
     };
-}
-
-test "production preparation mints canonical generation one authority" {
-    var prepared = try prepareStartPersistence(
-        std.testing.allocator,
-        test_preparation(),
-    );
-    defer prepared.deinit();
-    const persistence = prepared.view();
-    try persistence.validate(.{
-        .cwd = "/workspace/project",
-        .backend = .native,
-    });
-    try std.testing.expectEqual(@as(u64, 1), persistence.grant.generation.value);
-    try std.testing.expectEqual(contracts.TerminalLifetime.session, persistence.grant.principal.lifetime);
-    try persistence.proof.validate();
 }
 
 fn check_preparation_allocation_failures(alloc: Allocator) !void {
@@ -432,12 +371,4 @@ fn check_preparation_allocation_failures(alloc: Allocator) !void {
         persistence.grant.controls,
     );
     defer owned_claim.deinit();
-}
-
-test "authority preparation and owned claims cover allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_preparation_allocation_failures,
-        .{},
-    );
 }

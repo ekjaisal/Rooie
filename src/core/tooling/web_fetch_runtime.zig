@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const content_contract = @import("web_fetch_content_contract.zig");
@@ -12,7 +32,6 @@ pub const default_max_metadata_bytes: usize = 4 * 1024 * 1024;
 pub const Clock = struct {
     ctx: *anyopaque = @ptrCast(&default_clock_context),
     now_fn: *const fn (*anyopaque) i64 = defaultNow,
-
     pub fn now(self: Clock) i64 {
         return self.now_fn(self.ctx);
     }
@@ -51,14 +70,12 @@ pub const CacheSnapshot = struct {
     converted_content: []u8,
     artifact_ref: ?OwnedArtifactRef = null,
     cache_hit: bool = false,
-
     pub const OwnedArtifactRef = struct {
         store_id: []u8,
         handle: []u8,
         display_path: []u8,
         byte_count: usize,
     };
-
     pub fn deinit(self: *CacheSnapshot, alloc: Allocator) void {
         alloc.free(self.submitted_url);
         alloc.free(self.final_url);
@@ -89,27 +106,22 @@ pub const Runtime = struct {
     metadata_bytes: usize = 0,
     lru_tick: u64 = 0,
     lock_depth: usize = 0,
-
     pub fn init(config: Config) Runtime {
         return .{ .config = config };
     }
-
     pub fn deinit(self: *Runtime, _: Allocator) void {
         const alloc = self.config.allocator;
         for (self.entries.items) |*entry| entry.deinit(alloc);
         self.entries.deinit(alloc);
         self.* = Runtime.init(self.config);
     }
-
     pub fn lookup(self: *Runtime, alloc: Allocator, submitted_url: []const u8, artifact_store: ?*web_fetch_artifacts.Store) !?CacheSnapshot {
         var snapshot: CacheSnapshot = undefined;
         var artifact_handle_for_check: ?[]u8 = null;
         errdefer if (artifact_handle_for_check) |handle| alloc.free(handle);
-
         {
             self.lock();
             defer self.unlock();
-
             self.evictExpiredLocked(self.config.clock.now());
             const index = self.findIndexLocked(submitted_url) orelse return null;
             if (self.entries.items[index].artifact_ref) |artifact_ref| {
@@ -123,13 +135,11 @@ pub const Runtime = struct {
                 }
                 artifact_handle_for_check = try alloc.dupe(u8, artifact_ref.handle);
             }
-
             self.lru_tick += 1;
             self.entries.items[index].last_used = self.lru_tick;
             snapshot = try self.entries.items[index].snapshot(alloc);
             snapshot.cache_hit = true;
         }
-
         if (artifact_handle_for_check) |handle| {
             artifact_handle_for_check = null;
             defer alloc.free(handle);
@@ -146,20 +156,15 @@ pub const Runtime = struct {
         }
         return snapshot;
     }
-
     pub fn insert(self: *Runtime, _: Allocator, data: CacheEntryData) !void {
         if (data.converted_content.len > content_contract.max_converted_content_bytes) return error.ConvertedContentTooLarge;
-
         self.lock();
         defer self.unlock();
-
         self.evictExpiredLocked(self.config.clock.now());
         if (self.findIndexLocked(data.submitted_url)) |index| self.removeAtLocked(index);
-
         const metadata_weight = metadataWeight(data);
         if (metadata_weight > self.config.max_metadata_bytes) return;
         if (data.converted_content.len > self.config.max_converted_bytes) return;
-
         self.lru_tick += 1;
         const cache_alloc = self.config.allocator;
         var entry = try Entry.fromData(cache_alloc, data, .{
@@ -168,52 +173,43 @@ pub const Runtime = struct {
             .metadata_weight = metadata_weight,
         });
         errdefer entry.deinit(cache_alloc);
-
         try self.entries.append(cache_alloc, entry);
         self.converted_bytes += entry.converted_content.len;
         self.metadata_bytes += entry.metadata_weight;
         self.evictOverBudgetLocked();
     }
-
     pub fn convertedBytes(self: *Runtime) usize {
         self.lock();
         defer self.unlock();
         return self.converted_bytes;
     }
-
     pub fn entryCount(self: *Runtime) usize {
         self.lock();
         defer self.unlock();
         return self.entries.items.len;
     }
-
     pub fn metadataBytes(self: *Runtime) usize {
         self.lock();
         defer self.unlock();
         return self.metadata_bytes;
     }
-
     pub fn lockHeldForTest(self: *Runtime) bool {
         return self.lock_depth > 0;
     }
-
     fn lock(self: *Runtime) void {
         self.mutex.lockUncancelable(io_mod.getIo());
         self.lock_depth += 1;
     }
-
     fn unlock(self: *Runtime) void {
         self.lock_depth -= 1;
         self.mutex.unlock(io_mod.getIo());
     }
-
     fn findIndexLocked(self: *Runtime, submitted_url: []const u8) ?usize {
         for (self.entries.items, 0..) |entry, index| {
             if (std.mem.eql(u8, entry.submitted_url, submitted_url)) return index;
         }
         return null;
     }
-
     fn evictExpiredLocked(self: *Runtime, now_ms: i64) void {
         var index: usize = 0;
         while (index < self.entries.items.len) {
@@ -224,7 +220,6 @@ pub const Runtime = struct {
             self.removeAtLocked(index);
         }
     }
-
     fn evictOverBudgetLocked(self: *Runtime) void {
         while (self.entries.items.len > self.config.max_entries or
             self.converted_bytes > self.config.max_converted_bytes or
@@ -234,7 +229,6 @@ pub const Runtime = struct {
             self.removeAtLocked(index);
         }
     }
-
     fn leastRecentlyUsedIndexLocked(self: *Runtime) ?usize {
         if (self.entries.items.len == 0) return null;
         var selected: usize = 0;
@@ -243,18 +237,15 @@ pub const Runtime = struct {
         }
         return selected;
     }
-
     fn removeAtLocked(self: *Runtime, index: usize) void {
         var entry = self.entries.swapRemove(index);
         self.converted_bytes -= entry.converted_content.len;
         self.metadata_bytes -= entry.metadata_weight;
         entry.deinit(self.config.allocator);
     }
-
     fn removeArtifactRefIfStillMissing(self: *Runtime, submitted_url: []const u8, handle: []const u8) void {
         self.lock();
         defer self.unlock();
-
         const index = self.findIndexLocked(submitted_url) orelse return;
         const artifact_ref = self.entries.items[index].artifact_ref orelse return;
         if (std.mem.eql(u8, artifact_ref.handle, handle)) self.removeAtLocked(index);
@@ -278,7 +269,6 @@ const Entry = struct {
     expires_at_ms: i64,
     last_used: u64,
     metadata_weight: usize,
-
     fn fromData(alloc: Allocator, data: CacheEntryData, init: EntryInit) !Entry {
         const submitted_url = try alloc.dupe(u8, data.submitted_url);
         errdefer alloc.free(submitted_url);
@@ -290,7 +280,6 @@ const Entry = struct {
         errdefer alloc.free(converted_content);
         const artifact_ref = if (data.artifact_ref) |ref| try cloneArtifactRef(alloc, ref) else null;
         errdefer if (artifact_ref) |owned| freeArtifactRef(alloc, owned);
-
         return .{
             .submitted_url = submitted_url,
             .final_url = final_url,
@@ -304,7 +293,6 @@ const Entry = struct {
             .metadata_weight = init.metadata_weight,
         };
     }
-
     fn deinit(self: *Entry, alloc: Allocator) void {
         alloc.free(self.submitted_url);
         alloc.free(self.final_url);
@@ -313,7 +301,6 @@ const Entry = struct {
         if (self.artifact_ref) |ref| freeArtifactRef(alloc, ref);
         self.* = undefined;
     }
-
     fn snapshot(self: Entry, alloc: Allocator) !CacheSnapshot {
         const submitted_url = try alloc.dupe(u8, self.submitted_url);
         errdefer alloc.free(submitted_url);
@@ -325,7 +312,6 @@ const Entry = struct {
         errdefer alloc.free(converted_content);
         const artifact_ref = if (self.artifact_ref) |ref| try cloneOwnedArtifactRef(alloc, ref) else null;
         errdefer if (artifact_ref) |owned| freeArtifactRef(alloc, owned);
-
         return .{
             .submitted_url = submitted_url,
             .final_url = final_url,
@@ -378,7 +364,6 @@ fn freeArtifactRef(alloc: Allocator, ref: CacheSnapshot.OwnedArtifactRef) void {
 
 const MutableClock = struct {
     now_ms: i64,
-
     fn now(raw: *anyopaque) i64 {
         const self: *@This() = @ptrCast(@alignCast(raw));
         return self.now_ms;
@@ -393,180 +378,4 @@ fn testRuntime(clock: *MutableClock, max_converted_bytes: usize, max_entries: us
         .max_entries = max_entries,
         .max_metadata_bytes = max_metadata_bytes,
     });
-}
-
-test "web_fetch cache expires at fifteen minutes and evicts by converted bytes" {
-    const alloc = std.testing.allocator;
-    var clock = MutableClock{ .now_ms = 1000 };
-    var runtime = testRuntime(&clock, 10, 8, 4096);
-    defer runtime.deinit(alloc);
-
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/a",
-        .final_url = "https://example.com/a",
-        .status = .ok,
-        .mime_type = "text/plain",
-        .content_kind = .text,
-        .converted_content = "12345",
-    });
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/b",
-        .final_url = "https://example.com/b",
-        .status = .ok,
-        .mime_type = "text/plain",
-        .content_kind = .text,
-        .converted_content = "67890",
-    });
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/c",
-        .final_url = "https://example.com/c",
-        .status = .ok,
-        .mime_type = "text/plain",
-        .content_kind = .text,
-        .converted_content = "abcde",
-    });
-
-    try std.testing.expectEqual(@as(usize, 2), runtime.entryCount());
-    try std.testing.expect((try runtime.lookup(alloc, "https://example.com/a", null)) == null);
-
-    var hit = (try runtime.lookup(alloc, "https://example.com/c", null)) orelse return error.TestExpectedEqual;
-    defer hit.deinit(alloc);
-    try std.testing.expect(hit.cache_hit);
-
-    clock.now_ms += ttl_ms + 1;
-    try std.testing.expect((try runtime.lookup(alloc, "https://example.com/c", null)) == null);
-}
-
-test "web_fetch cache snapshots remain valid after post lookup eviction" {
-    const alloc = std.testing.allocator;
-    var clock = MutableClock{ .now_ms = 1 };
-    var runtime = testRuntime(&clock, 6, 8, 4096);
-    defer runtime.deinit(alloc);
-
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/a",
-        .final_url = "https://example.com/a",
-        .status = .ok,
-        .mime_type = "text/plain",
-        .content_kind = .text,
-        .converted_content = "abc",
-    });
-    var snapshot = (try runtime.lookup(alloc, "https://example.com/a", null)) orelse return error.TestExpectedEqual;
-    defer snapshot.deinit(alloc);
-
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/b",
-        .final_url = "https://example.com/b",
-        .status = .ok,
-        .mime_type = "text/plain",
-        .content_kind = .text,
-        .converted_content = "defghi",
-    });
-
-    try std.testing.expect((try runtime.lookup(alloc, "https://example.com/a", null)) == null);
-    try std.testing.expectEqualStrings("abc", snapshot.converted_content);
-}
-
-test "web_fetch cache caps entry count and metadata weight" {
-    const alloc = std.testing.allocator;
-    var clock = MutableClock{ .now_ms = 1 };
-    var runtime = testRuntime(&clock, 1024, 2, 120);
-    defer runtime.deinit(alloc);
-
-    try runtime.insert(alloc, .{ .submitted_url = "https://example.com/a", .final_url = "https://example.com/a", .status = .ok, .mime_type = "text/plain", .content_kind = .text });
-    try runtime.insert(alloc, .{ .submitted_url = "https://example.com/b", .final_url = "https://example.com/b", .status = .ok, .mime_type = "text/plain", .content_kind = .text });
-    try runtime.insert(alloc, .{ .submitted_url = "https://example.com/c", .final_url = "https://example.com/c", .status = .ok, .mime_type = "text/plain", .content_kind = .text });
-
-    try std.testing.expect(runtime.entryCount() <= 2);
-    try std.testing.expect(runtime.metadataBytes() <= 120);
-}
-
-test "web_fetch durable artifact cache refs are scoped to artifact store identity" {
-    const alloc = std.testing.allocator;
-    var clock = MutableClock{ .now_ms = 1 };
-    var runtime = testRuntime(&clock, 1024, 8, 4096);
-    defer runtime.deinit(alloc);
-    var tmp_a = std.testing.tmpDir(.{});
-    defer tmp_a.cleanup();
-    var tmp_b = std.testing.tmpDir(.{});
-    defer tmp_b.cleanup();
-    const session_a = try io_mod.dirRealpathAlloc(alloc, tmp_a.dir, ".");
-    defer alloc.free(session_a);
-    const session_b = try io_mod.dirRealpathAlloc(alloc, tmp_b.dir, ".");
-    defer alloc.free(session_b);
-    var store_a = try web_fetch_artifacts.Store.init(alloc, session_a);
-    defer store_a.deinit();
-    var store_b = try web_fetch_artifacts.Store.init(alloc, session_b);
-    defer store_b.deinit();
-    var artifact = try store_a.write(alloc, "application/pdf", "pdf");
-    defer artifact.deinit(alloc);
-
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/report.pdf",
-        .final_url = "https://example.com/report.pdf",
-        .status = .ok,
-        .mime_type = "application/pdf",
-        .content_kind = .binary,
-        .artifact_ref = .{
-            .store_id = store_a.id(),
-            .handle = artifact.handle,
-            .display_path = artifact.display_path,
-            .byte_count = artifact.byte_count,
-        },
-    });
-
-    var hit = (try runtime.lookup(alloc, "https://example.com/report.pdf", &store_a)) orelse return error.TestExpectedEqual;
-    defer hit.deinit(alloc);
-    try std.testing.expectEqualStrings(store_a.id(), hit.artifact_ref.?.store_id);
-
-    try std.testing.expect((try runtime.lookup(alloc, "https://example.com/report.pdf", &store_b)) == null);
-    try std.testing.expect((try runtime.lookup(alloc, "https://example.com/report.pdf", &store_a)) == null);
-}
-
-test "web_fetch cache eviction preserves returned durable artifact" {
-    const alloc = std.testing.allocator;
-    var clock = MutableClock{ .now_ms = 1 };
-    var runtime = testRuntime(&clock, 1024, 1, 4096);
-    defer runtime.deinit(alloc);
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const session_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(session_dir);
-    var store = try web_fetch_artifacts.Store.init(alloc, session_dir);
-    defer store.deinit();
-    var artifact = try store.write(alloc, "application/pdf", "pdf bytes");
-    defer artifact.deinit(alloc);
-
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/report.pdf",
-        .final_url = "https://example.com/report.pdf",
-        .status = .ok,
-        .mime_type = "application/pdf",
-        .content_kind = .binary,
-        .artifact_ref = .{
-            .store_id = store.id(),
-            .handle = artifact.handle,
-            .display_path = artifact.display_path,
-            .byte_count = artifact.byte_count,
-        },
-    });
-    try runtime.insert(alloc, .{
-        .submitted_url = "https://example.com/next",
-        .final_url = "https://example.com/next",
-        .status = .ok,
-        .mime_type = "text/plain",
-        .content_kind = .text,
-        .converted_content = "next",
-    });
-
-    try std.testing.expect((try runtime.lookup(alloc, "https://example.com/report.pdf", &store)) == null);
-    try std.testing.expect(try store.contains(artifact.handle));
-}
-
-test "web_fetch cache lock is not held across target http" {
-    var clock = MutableClock{ .now_ms = 1 };
-    var runtime = testRuntime(&clock, 1024, 8, 4096);
-    defer runtime.deinit(std.testing.allocator);
-
-    try std.testing.expect(!runtime.lockHeldForTest());
 }

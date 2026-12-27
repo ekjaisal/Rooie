@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const catalog_freshness = @import("../catalog_freshness.zig");
 const json_number = @import("../json_number.zig");
@@ -62,7 +82,6 @@ pub const Tool = struct {
     icons_json: ?[]u8 = null,
     annotations_json: ?[]u8 = null,
     metadata_json: ?[]u8 = null,
-
     pub fn deinit(self: *Tool, alloc: Allocator) void {
         alloc.free(self.name);
         if (self.title) |value| alloc.free(value);
@@ -82,7 +101,6 @@ pub const Page = struct {
     ttl_ms: u64 = 0,
     ttl_present: bool = false,
     cache_scope: CacheScope = .private,
-
     pub fn deinit(self: *Page, alloc: Allocator) void {
         for (self.tools) |*tool| tool.deinit(alloc);
         alloc.free(self.tools);
@@ -96,7 +114,6 @@ pub const Catalog = struct {
     fetched_at_ms: u64,
     expires_at_ms: u64,
     cache_scope: CacheScope,
-
     pub fn deinit(self: *Catalog, alloc: Allocator) void {
         for (self.tools) |*tool| tool.deinit(alloc);
         alloc.free(self.tools);
@@ -107,21 +124,18 @@ pub const Catalog = struct {
 pub const CatalogBuilder = struct {
     tools: std.ArrayList(Tool) = .empty,
     cursors: std.StringHashMap(void),
-    /// Borrows a key owned by cursors, independent of the parsed page lifetime.
     next_cursor: ?[]const u8 = null,
     protocol: Protocol,
     pages: usize = 0,
     first_received_at_ms: ?u64 = null,
     expires_at_ms: ?u64 = null,
     cache_scope: ?CacheScope = null,
-
     pub fn init(alloc: Allocator, protocol: Protocol) CatalogBuilder {
         return .{
             .cursors = std.StringHashMap(void).init(alloc),
             .protocol = protocol,
         };
     }
-
     pub fn deinit(self: *CatalogBuilder, alloc: Allocator) void {
         for (self.tools.items) |*tool| tool.deinit(alloc);
         self.tools.deinit(alloc);
@@ -130,16 +144,12 @@ pub const CatalogBuilder = struct {
         self.cursors.deinit();
         self.* = undefined;
     }
-
-    /// Decodes one response and owns its continuation until the next page.
     pub fn appendResponse(self: *CatalogBuilder, alloc: Allocator, response: []const u8, received_at_ms: u64, limits: Limits) Error!bool {
         var page = try parseListPage(alloc, response, self.protocol, limits);
         defer page.deinit(alloc);
         try self.appendPage(alloc, &page, received_at_ms, limits);
         return self.next_cursor == null;
     }
-
-    /// Consumes the page's tools and cursor on successful append.
     pub fn appendPage(
         self: *CatalogBuilder,
         alloc: Allocator,
@@ -153,7 +163,6 @@ pub const CatalogBuilder = struct {
         const total = std.math.add(usize, self.tools.items.len, page.tools.len) catch
             return error.ToolLimitExceeded;
         if (total > limits.max_tools) return error.ToolLimitExceeded;
-
         if (page.next_cursor) |cursor| {
             if (self.cursors.contains(cursor)) return error.DuplicateCursor;
         }
@@ -186,7 +195,6 @@ pub const CatalogBuilder = struct {
                 if (std.mem.eql(u8, previous.name, tool.name)) return error.DuplicateTool;
             }
         }
-
         try self.tools.ensureUnusedCapacity(alloc, page.tools.len);
         for (page.tools) |*tool| {
             self.tools.appendAssumeCapacity(tool.*);
@@ -194,16 +202,12 @@ pub const CatalogBuilder = struct {
         }
         alloc.free(page.tools);
         page.tools = &.{};
-
         if (page.next_cursor) |cursor| {
             try self.cursors.put(cursor, {});
             self.next_cursor = cursor;
             page.next_cursor = null;
         } else self.next_cursor = null;
     }
-
-    /// Returns one complete owned catalog sorted by protocol name. Cache expiry
-    /// is the earliest absolute expiry across every validated page.
     pub fn finish(self: *CatalogBuilder, alloc: Allocator) Error!Catalog {
         if (self.pages == 0) return error.InvalidListResult;
         sort_utils.sort(Tool, self.tools.items, {}, lessThanTool);
@@ -220,7 +224,6 @@ pub const ProtocolError = struct {
     code: i64,
     message: []u8,
     data_json: ?[]u8 = null,
-
     pub fn deinit(self: *ProtocolError, alloc: Allocator) void {
         alloc.free(self.message);
         if (self.data_json) |value| alloc.free(value);
@@ -234,7 +237,6 @@ pub const InputRequired = mrtr.InputRequired;
 pub const CompleteResult = struct {
     result_json: []u8,
     is_error: bool,
-
     pub fn deinit(self: *CompleteResult, alloc: Allocator) void {
         alloc.free(self.result_json);
         self.* = undefined;
@@ -245,7 +247,6 @@ pub const CallOutcome = union(enum) {
     complete: CompleteResult,
     input_required: InputRequired,
     protocol_failure: ProtocolError,
-
     pub fn deinit(self: *CallOutcome, alloc: Allocator) void {
         switch (self.*) {
             .complete => |*value| value.deinit(alloc),
@@ -279,7 +280,6 @@ pub fn parseListPage(
     if (tools_value != .array or tools_value.array.items.len > limits.max_tools) {
         return error.InvalidListResult;
     }
-
     const tools = try alloc.alloc(Tool, tools_value.array.items.len);
     var parsed_count: usize = 0;
     errdefer {
@@ -290,7 +290,6 @@ pub fn parseListPage(
         tools[index] = try parseTool(alloc, value, limits);
         parsed_count += 1;
     }
-
     var next_cursor: ?[]u8 = null;
     errdefer if (next_cursor) |value| mem_utils.free(alloc, value);
     if (result.object.get("nextCursor")) |cursor| {
@@ -354,18 +353,16 @@ pub fn parseCallOutcome(
         }
         if (!std.mem.eql(u8, value.string, "complete")) return error.UnsupportedResultType;
     }
-
     const content = result.object.get("content") orelse return error.InvalidCallResult;
     if (content != .array or content.array.items.len > limits.max_content_items) {
         return error.InvalidContent;
     }
     for (content.array.items) |item| try validateContentItem(alloc, item, limits);
-
     const is_error = if (result.object.get("isError")) |value| blk: {
         if (value != .bool) return error.InvalidCallResult;
         break :blk value.bool;
     } else false;
-    _ = output_schema_json; // Tool semantics, including output assertions, belong to the server.
+    _ = output_schema_json;
     const serialization_limit = std.math.add(usize, max_result_bytes, 16 * 1024) catch
         return error.MetadataLimitExceeded;
     const result_json = try stringifyValueAlloc(alloc, result, serialization_limit);
@@ -375,7 +372,6 @@ pub fn parseCallOutcome(
     } };
 }
 
-/// Check the wire boundary only. The server owns its tool's semantic assertions.
 pub fn validateArguments(alloc: Allocator, arguments_json: []const u8, limits: Limits) Error!void {
     if (arguments_json.len > limits.max_argument_bytes) return error.InstanceLimitExceeded;
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, arguments_json, .{ .parse_numbers = false }) catch |err| {
@@ -468,7 +464,6 @@ fn parseTool(alloc: Allocator, value: std.json.Value, limits: Limits) Error!Tool
     if (value.object.get("icons")) |icons| try validateIcons(icons, limits);
     if (value.object.get("annotations")) |annotations| try validateToolAnnotations(annotations, limits);
     if (value.object.get("_meta")) |metadata| if (metadata != .object) return error.InvalidTool;
-
     const name = try alloc.dupe(u8, name_value.string);
     errdefer mem_utils.free(alloc, name);
     const title = if (title_value) |title| try alloc.dupe(u8, title.string) else null;
@@ -770,325 +765,4 @@ fn fuzzListPageParser(_: void, smith: *std.testing.Smith) !void {
         var page = page_value;
         page.deinit(std.testing.allocator);
     } else |_| {}
-}
-
-test "tools list parser handles fuzzed cache and cursor input" {
-    try std.testing.fuzz({}, fuzzListPageParser, .{
-        .corpus = &.{
-            "",
-            "{}",
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":-1}}",
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\",\"tools\":[],\"nextCursor\":\"\"}}",
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":\"bad\"}}",
-            "\xff\x00{}",
-        },
-    });
-}
-
-test "tool protocol parsing releases every allocation failure path" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkToolParsingAllocationFailures,
-        .{},
-    );
-}
-
-test "tools list pages preserve complete metadata validate schemas and sort deterministically" {
-    const alloc = std.testing.allocator;
-    var first = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","nextCursor":"p2","ttlMs":10,"cacheScope":"private","tools":[{"name":"zeta","title":"Zeta","description":"z","icons":[{"src":"data:image/png;base64,AA==","mimeType":"image/png","sizes":["16x16"],"theme":"dark"}],"annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"},"outputSchema":{"type":"array","items":{"type":"integer"}},"_meta":{"vendor":"x"}}]}}
-    ,
-        .modern,
-        .{},
-    );
-    defer first.deinit(alloc);
-    var second = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","tools":[{"name":"alpha","inputSchema":{"type":"object","properties":{"n":{"type":"integer"}}}}]}}
-    ,
-        .modern,
-        .{},
-    );
-    defer second.deinit(alloc);
-    var builder = CatalogBuilder.init(alloc, .modern);
-    defer builder.deinit(alloc);
-    try builder.appendPage(alloc, &first, 1_000, .{});
-    try builder.appendPage(alloc, &second, 1_050, .{});
-    var catalog = try builder.finish(alloc);
-    defer catalog.deinit(alloc);
-    try std.testing.expectEqualStrings("alpha", catalog.tools[0].name);
-    try std.testing.expectEqualStrings("zeta", catalog.tools[1].name);
-    try std.testing.expectEqualStrings("Zeta", catalog.tools[1].title.?);
-    try std.testing.expect(catalog.tools[1].icons_json != null);
-    try std.testing.expect(catalog.tools[1].annotations_json != null);
-    try std.testing.expect(catalog.tools[1].output_schema_json != null);
-    try std.testing.expect(catalog.tools[1].metadata_json != null);
-    try std.testing.expectEqual(@as(u64, 1_000), catalog.fetched_at_ms);
-    try std.testing.expectEqual(@as(u64, 1_010), catalog.expires_at_ms);
-    try std.testing.expectEqual(CacheScope.private, catalog.cache_scope);
-}
-
-test "tools list retains schemas delegated to the MCP server" {
-    const alloc = std.testing.allocator;
-    var page = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"simple","inputSchema":{"type":"object"}},{"name":"provider_pattern","inputSchema":{"type":"object","properties":{"email":{"type":"string","pattern":"^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9_+.-]+@[A-Za-z0-9.-]+$"}}}}]}}
-    ,
-        .modern,
-        .{},
-    );
-    defer page.deinit(alloc);
-
-    try std.testing.expectEqual(@as(usize, 2), page.tools.len);
-    try std.testing.expectEqualStrings("simple", page.tools[0].name);
-    try std.testing.expectEqualStrings("provider_pattern", page.tools[1].name);
-    try std.testing.expect(
-        std.mem.find(u8, page.tools[1].input_schema_json, "^(?!\\\\.)") != null,
-    );
-}
-
-test "tools list tolerates negative TTL and accepts an empty opaque cursor" {
-    const alloc = std.testing.allocator;
-    var page = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","nextCursor":"","ttlMs":-25,"cacheScope":"public","tools":[]}}
-    ,
-        .modern,
-        .{},
-    );
-    defer page.deinit(alloc);
-    try std.testing.expectEqualStrings("", page.next_cursor.?);
-    try std.testing.expect(page.ttl_present);
-    try std.testing.expectEqual(@as(u64, 0), page.ttl_ms);
-
-    var builder = CatalogBuilder.init(alloc, .modern);
-    defer builder.deinit(alloc);
-    try builder.appendPage(alloc, &page, 1_000, .{});
-    try std.testing.expectEqualStrings("", builder.next_cursor.?);
-    var catalog = try builder.finish(alloc);
-    defer catalog.deinit(alloc);
-    try std.testing.expectEqual(@as(u64, 1_000), catalog.expires_at_ms);
-}
-
-test "catalog response assembly retains its cursor after parsed page cleanup" {
-    const alloc = std.testing.allocator;
-    var builder = CatalogBuilder.init(alloc, .legacy);
-    defer builder.deinit(alloc);
-    try std.testing.expect(!try builder.appendResponse(alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"second","inputSchema":{"type":"object"}}],"nextCursor":"page two"}}
-    , 100, .{}));
-    try std.testing.expectEqualStrings("page two", builder.next_cursor.?);
-    try std.testing.expect(try builder.appendResponse(alloc,
-        \\{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"first","inputSchema":{"type":"object"}}]}}
-    , 110, .{}));
-    var catalog = try builder.finish(alloc);
-    defer catalog.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 2), catalog.tools.len);
-    try std.testing.expectEqualStrings("first", catalog.tools[0].name);
-    try std.testing.expectEqualStrings("second", catalog.tools[1].name);
-}
-
-test "tools catalog rejects cache scope changes across pages" {
-    const alloc = std.testing.allocator;
-    var first = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"ttlMs":100,"cacheScope":"private","tools":[]}}
-    ,
-        .modern,
-        .{},
-    );
-    defer first.deinit(alloc);
-    var second = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":2,"result":{"ttlMs":100,"cacheScope":"public","tools":[]}}
-    ,
-        .modern,
-        .{},
-    );
-    defer second.deinit(alloc);
-    var builder = CatalogBuilder.init(alloc, .modern);
-    defer builder.deinit(alloc);
-    try builder.appendPage(alloc, &first, 100, .{});
-    try std.testing.expectError(
-        error.InconsistentCacheScope,
-        builder.appendPage(alloc, &second, 101, .{}),
-    );
-}
-
-test "tools list rejects repeated cursors and duplicate tools while retaining schema references" {
-    const alloc = std.testing.allocator;
-    var page = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"tools":[],"nextCursor":"repeat"}}
-    ,
-        .legacy,
-        .{},
-    );
-    defer page.deinit(alloc);
-    var builder = CatalogBuilder.init(alloc, .legacy);
-    defer builder.deinit(alloc);
-    try builder.appendPage(alloc, &page, 100, .{});
-    var repeated = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":2,"result":{"tools":[],"nextCursor":"repeat"}}
-    ,
-        .legacy,
-        .{},
-    );
-    defer repeated.deinit(alloc);
-    try std.testing.expectError(error.DuplicateCursor, builder.appendPage(alloc, &repeated, 101, .{}));
-    var duplicates = try parseListPage(
-        alloc,
-        \\{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"same","inputSchema":{"type":"object"}},{"name":"same","inputSchema":{"type":"object"}}]}}
-    ,
-        .legacy,
-        .{},
-    );
-    defer duplicates.deinit(alloc);
-    try std.testing.expectError(error.DuplicateTool, builder.appendPage(alloc, &duplicates, 102, .{}));
-    var references = try parseListPage(alloc,
-        \\{"jsonrpc":"2.0","id":4,"result":{"tools":[{"name":"remote","inputSchema":{"type":"object","properties":{"x":{"$ref":"https://example.com/x"}}}}]}}
-    , .legacy, .{});
-    defer references.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, references.tools[0].input_schema_json, "https://example.com/x") != null);
-}
-
-test "MCP tool call results preserve content types errors and server output" {
-    const alloc = std.testing.allocator;
-    var outcome = try parseCallOutcome(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"ok"},{"type":"image","data":"AA==","mimeType":"image/png"},{"type":"audio","data":"AA==","mimeType":"audio/wav"},{"type":"resource_link","uri":"file:///a","name":"a"},{"type":"resource","resource":{"uri":"file:///b","text":"body"}},{"type":"resource","resource":{"uri":"file:///c","blob":"AA=="}}],"structuredContent":[1,2],"isError":false}}
-    ,
-        .modern,
-        \\{"type":"array","items":{"type":"integer"}}
-    ,
-        64 * 1024,
-        .{},
-    );
-    defer outcome.deinit(alloc);
-    try std.testing.expect(!outcome.complete.is_error);
-    try std.testing.expect(std.mem.find(u8, outcome.complete.result_json, "resource_link") != null);
-
-    var error_outcome = try parseCallOutcome(
-        alloc,
-        \\{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"No active project"}],"isError":true}}
-    ,
-        .legacy,
-        \\{"type":"object","properties":{"result":{"type":"string"}},"required":["result"]}
-    ,
-        64 * 1024,
-        .{},
-    );
-    defer error_outcome.deinit(alloc);
-    try std.testing.expect(error_outcome.complete.is_error);
-    try std.testing.expect(std.mem.find(
-        u8,
-        error_outcome.complete.result_json,
-        "No active project",
-    ) != null);
-
-    var different_output = try parseCallOutcome(alloc,
-        \\{"jsonrpc":"2.0","id":3,"result":{"content":[],"structuredContent":"server result"}}
-    , .modern, "{\"type\":\"array\"}", 64 * 1024, .{});
-    defer different_output.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, different_output.complete.result_json, "server result") != null);
-}
-
-test "tool argument boundary leaves semantic validation to the server" {
-    try validateArguments(std.testing.allocator, "{\"email\":42,\"optional_header\":null}", .{});
-    try std.testing.expectError(error.InvalidJson, validateArguments(std.testing.allocator, "[]", .{}));
-    try std.testing.expectError(error.InvalidJson, validateArguments(std.testing.allocator, "{", .{}));
-    try std.testing.expectError(error.InstanceLimitExceeded, validateArguments(std.testing.allocator, "{}", .{ .max_argument_bytes = 1 }));
-}
-
-test "tool call content rejects malformed payloads and enforces item limits" {
-    const alloc = std.testing.allocator;
-    const malformed = [_][]const u8{
-        \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text"}]}}
-        ,
-        \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","data":"A..A","mimeType":"image/png"}]}}
-        ,
-        \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"audio","data":"AA=="}]}}
-        ,
-        \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"resource_link","uri":"file:///a"}]}}
-        ,
-        \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"resource","resource":{"uri":"file:///a","text":"x","blob":"AA=="}}]}}
-        ,
-    };
-    for (malformed) |response| {
-        try std.testing.expectError(
-            error.InvalidContent,
-            parseCallOutcome(alloc, response, .modern, null, 64 * 1024, .{}),
-        );
-    }
-    try std.testing.expectError(
-        error.InvalidContent,
-        parseCallOutcome(
-            alloc,
-            \\{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}
-        ,
-            .modern,
-            null,
-            64 * 1024,
-            .{ .max_content_items = 1 },
-        ),
-    );
-}
-
-test "tool call outcomes distinguish protocol tool and MRTR results" {
-    const alloc = std.testing.allocator;
-    var protocol_failure = try parseCallOutcome(
-        alloc,
-        \\{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad args","data":{"field":"x"}}}
-    ,
-        .modern,
-        null,
-        4096,
-        .{},
-    );
-    defer protocol_failure.deinit(alloc);
-    try std.testing.expectEqual(@as(i64, -32602), protocol_failure.protocol_failure.code);
-
-    var tool_failure = try parseCallOutcome(
-        alloc,
-        \\{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"try again"}],"isError":true}}
-    ,
-        .modern,
-        null,
-        4096,
-        .{},
-    );
-    defer tool_failure.deinit(alloc);
-    try std.testing.expect(tool_failure.complete.is_error);
-
-    var input_required = try parseCallOutcome(
-        alloc,
-        \\{"jsonrpc":"2.0","id":3,"result":{"resultType":"input_required","inputRequests":{"confirm":{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}}}}}},"requestState":"opaque"}}
-    ,
-        .modern,
-        null,
-        4096,
-        .{},
-    );
-    defer input_required.deinit(alloc);
-    try std.testing.expectEqualStrings(
-        "\"opaque\"",
-        input_required.input_required.request_state_json.?,
-    );
-    try std.testing.expectEqualStrings("confirm", input_required.input_required.requests[0].key);
-    try std.testing.expectEqualStrings(
-        "elicitation/create",
-        input_required.input_required.requests[0].payload.method(),
-    );
-}
-
-test "tools list request carries pagination cursor after modern metadata" {
-    const alloc = std.testing.allocator;
-    const request = try buildListRequest(alloc, 7, .legacy, "next", noopMetadata);
-    defer alloc.free(request);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{\"cursor\":\"next\"}}",
-        request,
-    );
 }

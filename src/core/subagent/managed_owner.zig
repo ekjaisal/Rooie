@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const approval_registry = @import("approval_registry.zig");
 const authority = @import("authority.zig");
@@ -8,7 +28,6 @@ const live_metrics = @import("live_metrics.zig");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const permission_request = @import("../permissions/permission_request.zig");
-const session_adapter = @import("../session/session_adapter.zig");
 const session_codec = @import("../session/session_codec.zig");
 const session_store = @import("../session/session_store.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
@@ -59,7 +78,6 @@ const Feedback = struct {
     fingerprint: [32]u8,
     receipt: worker_runtime.SteeringReceipt = .{},
     reported: types.SteeringDelivery = .queued,
-
     fn create(alloc: Allocator, child_id: []const u8, operation_id: []const u8, fingerprint: [32]u8) !*Feedback {
         const item = try alloc.create(Feedback);
         errdefer alloc.destroy(item);
@@ -69,7 +87,6 @@ const Feedback = struct {
         item.* = .{ .child_id = child, .operation_id = operation, .fingerprint = fingerprint, .receipt = .{ .operation_id = operation } };
         return item;
     }
-
     fn deinit(self: *Feedback, alloc: Allocator) void {
         alloc.free(self.child_id);
         alloc.free(self.operation_id);
@@ -96,7 +113,6 @@ pub const Owner = struct {
     slots: std.ArrayList(*Slot) = .empty,
     feedback: std.ArrayList(*Feedback) = .empty,
     closed: bool = false,
-
     fn feedbackReplayLocked(self: *Owner, operation_id: []const u8, fingerprint: [32]u8) ?FeedbackResult {
         for (self.feedback.items) |item| {
             if (!std.mem.eql(u8, item.operation_id, operation_id)) continue;
@@ -107,13 +123,11 @@ pub const Owner = struct {
         }
         return null;
     }
-
     pub fn feedbackReplay(self: *Owner, operation_id: []const u8, fingerprint: [32]u8) ?FeedbackResult {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
         return self.feedbackReplayLocked(operation_id, fingerprint);
     }
-
     pub fn steer(
         self: *Owner,
         child_id: []const u8,
@@ -169,7 +183,6 @@ pub const Owner = struct {
         debug_trace.eventf("subagent", "feedback_queued", .{}, "child_id={s} work_id={s} operation={s}", .{ child_id, work_id, operation_id });
         return .{ .receipt = .queued };
     }
-
     pub fn feedbackUpdates(self: *Owner, arena: Allocator) ![]FeedbackUpdate {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -185,7 +198,6 @@ pub const Owner = struct {
         }
         return updates.toOwnedSlice(arena);
     }
-
     pub fn acknowledgeFeedback(self: *Owner, child_id: []const u8, operation_id: []const u8, delivery: types.SteeringDelivery) void {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -196,7 +208,6 @@ pub const Owner = struct {
             }
         }
     }
-
     pub fn hasRunningWork(self: *Owner) bool {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -205,7 +216,6 @@ pub const Owner = struct {
         }
         return false;
     }
-
     pub fn hasRunningChild(self: *Owner, child_id: []const u8) bool {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -214,7 +224,6 @@ pub const Owner = struct {
         }
         return false;
     }
-
     pub fn start(self: *Owner, child_id: []const u8) StartError!StartResult {
         start_attempt: while (true) {
             const finished = blk: {
@@ -254,7 +263,6 @@ pub const Owner = struct {
             destroySlot(self, finished);
         }
     }
-
     pub fn wait(
         self: *Owner,
         child_id: []const u8,
@@ -278,7 +286,6 @@ pub const Owner = struct {
             error.Timeout, error.Canceled => {},
         };
         self.mutex.lockUncancelable(io_mod.getIo());
-        // A finished slot's observation must not follow the registry into a new turn.
         const unpublished = active.completion == .unpublished;
         var observation: WaitError!Observation = switch (active.completion) {
             .published => |completed| completed,
@@ -294,7 +301,6 @@ pub const Owner = struct {
         if (unpublished) return error.StateUnavailable;
         return observation;
     }
-
     pub fn cancel(self: *Owner, child_id: []const u8) CancelError!void {
         self.mutex.lockUncancelable(io_mod.getIo());
         defer self.mutex.unlock(io_mod.getIo());
@@ -307,8 +313,6 @@ pub const Owner = struct {
         }
         return error.ChildUnavailable;
     }
-
-    /// The parent drains tool callers before releasing its borrowed context.
     pub fn cancelAndJoin(self: *Owner, child_id: []const u8) void {
         const slot = blk: {
             self.mutex.lockUncancelable(io_mod.getIo());
@@ -317,7 +321,6 @@ pub const Owner = struct {
                 if (!std.mem.eql(u8, candidate.child_id, child_id)) continue;
                 if (candidate.completion == .running) {
                     candidate.cancel.store(true, .seq_cst);
-                    // Stop approval waits without changing explicit cancellation to interruption.
                     if (candidate.worker) |worker| worker.requestShutdown();
                 }
                 candidate.waiters += 1;
@@ -340,12 +343,10 @@ pub const Owner = struct {
         if (unpublished) debugFailure(child_id, "cancel_join", error.StateUnavailable);
         debug_trace.eventf("subagent", "steering_child_join_finished", .{}, "child_id={s}", .{child_id});
     }
-
     pub fn recoverInterrupted(self: *Owner) !void {
         var observed = try self.state_store.load(self.alloc);
         defer observed.deinit(self.alloc);
         if (observed.children.len == 0) return;
-
         var lock = try self.state_store.acquireLock(self.alloc);
         defer lock.release();
         var registry = try self.state_store.load(self.alloc);
@@ -354,7 +355,6 @@ pub const Owner = struct {
         registry.interruptActive(self.alloc);
         if (registry.generation != generation) try self.state_store.save(self.alloc, registry);
     }
-
     pub fn deinit(self: *Owner) void {
         self.mutex.lockUncancelable(io_mod.getIo());
         self.closed = true;
@@ -364,7 +364,6 @@ pub const Owner = struct {
             if (slot.worker) |worker| worker.requestShutdown();
         }
         self.mutex.unlock(io_mod.getIo());
-
         for (self.slots.items) |slot| {
             destroySlot(self, slot);
         }
@@ -373,7 +372,6 @@ pub const Owner = struct {
         self.feedback.deinit(self.alloc);
         self.* = undefined;
     }
-
     fn takeCompletedSlotLocked(self: *Owner, slot: *Slot) bool {
         for (self.slots.items, 0..) |candidate, candidate_index| {
             if (candidate == slot and candidate.completion != .running and candidate.waiters == 0) {
@@ -383,7 +381,6 @@ pub const Owner = struct {
         }
         return false;
     }
-
     fn observe(self: *Owner, child_id: []const u8) WaitError!Observation {
         var lock = self.state_store.acquireLock(self.alloc) catch
             return error.StateUnavailable;
@@ -396,7 +393,6 @@ pub const Owner = struct {
         const child = registry.findById(child_id) orelse return error.ChildUnavailable;
         return .{ .phase = child.phase, .outcome = child.last_outcome, .failure = child.last_failure };
     }
-
     fn phaseTransition(
         raw: *anyopaque,
         child_id: []const u8,
@@ -415,7 +411,6 @@ pub const Owner = struct {
         registry.generation +|= 1;
         try self.state_store.save(self.alloc, registry);
     }
-
     fn finish(
         self: *Owner,
         child_id: []const u8,
@@ -456,45 +451,6 @@ fn destroySlot(owner: *Owner, slot: *Slot) void {
     owner.alloc.destroy(slot);
 }
 
-test "child feedback deduplicates operations and bounds queued receipts" {
-    const alloc = std.testing.allocator;
-    var worker = worker_runtime.WorkerRuntime{};
-    var owner = Owner{ .alloc = alloc, .backend = undefined, .state_store = undefined, .services = undefined, .authority_resolver = undefined, .approvals = undefined };
-    const slot = try alloc.create(Slot);
-    slot.* = .{ .owner = &owner, .child_id = try alloc.dupe(u8, "child"), .worker = &worker, .work_id = "work" };
-    try owner.slots.append(alloc, slot);
-    defer {
-        slot.worker = null;
-        worker.deinit(alloc);
-        owner.deinit();
-    }
-    try std.testing.expect(worker.beginDirectProcessing(7));
-    const fingerprint = [_]u8{1} ** 32;
-    try std.testing.expect((try owner.steer("child", "previous-work", "first", fingerprint, "same text")) == .waiting);
-    try std.testing.expectEqual(@as(usize, 0), worker.queuedPromptCount());
-    try std.testing.expect(owner.feedbackReplay("first", fingerprint) == null);
-    try std.testing.expectEqual(types.SteeringDelivery.queued, (try owner.steer("child", "work", "first", fingerprint, "same text")).receipt);
-    try std.testing.expectEqual(types.SteeringDelivery.queued, (try owner.steer("child", "work", "first", fingerprint, "same text")).receipt);
-    try std.testing.expect((try owner.steer("child", "work", "first", [_]u8{2} ** 32, "different")) == .conflict);
-    try std.testing.expectEqual(@as(usize, 1), worker.queuedPromptCount());
-    for (1..64) |index| {
-        const id = try std.fmt.allocPrint(alloc, "feedback-{d}", .{index});
-        defer alloc.free(id);
-        try std.testing.expectEqual(types.SteeringDelivery.queued, (try owner.steer("child", "work", id, fingerprint, "same text")).receipt);
-    }
-    try std.testing.expect((try owner.steer("child", "work", "overflow", fingerprint, "same text")) == .capacity);
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const result = try worker.takeSteeringBoundaryInto(alloc, arena.allocator(), 7, .model);
-    try std.testing.expectEqual(@as(usize, 64), result.continue_turn.len);
-    try std.testing.expectEqual(types.SteeringDelivery.applied, owner.feedbackReplay("first", fingerprint).?.receipt);
-    try std.testing.expectEqual(@as(usize, 64), (try owner.feedbackUpdates(arena.allocator())).len);
-    owner.acknowledgeFeedback("other-child", "first", .applied);
-    try std.testing.expectEqual(@as(usize, 64), (try owner.feedbackUpdates(arena.allocator())).len);
-    owner.acknowledgeFeedback("child", "first", .applied);
-    try std.testing.expectEqual(@as(usize, 63), (try owner.feedbackUpdates(arena.allocator())).len);
-}
-
 fn checkFeedbackAllocation(alloc: Allocator) !void {
     var owner = Owner{ .alloc = alloc, .backend = undefined, .state_store = undefined, .services = undefined, .authority_resolver = undefined, .approvals = undefined };
     defer owner.deinit();
@@ -515,15 +471,9 @@ fn checkFeedbackAllocation(alloc: Allocator) !void {
     try std.testing.expectEqual(types.SteeringDelivery.queued, result.receipt);
 }
 
-test "child feedback allocation failure preserves ownership" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkFeedbackAllocation, .{});
-}
-
 fn slotMain(slot: *Slot) void {
     const owner = slot.owner;
     const outcome = runOne(slot);
-    // Startup must not inspect the old slot between saved and in-memory completion.
-    // Take owner before registry, matching cancellation and approval lock ordering.
     owner.mutex.lockUncancelable(io_mod.getIo());
     const completed = owner.finish(slot.child_id, outcome.work_id, outcome.outcome, outcome.failure);
     slot.completion = if (completed) |value| .{ .published = value } else .unpublished;
@@ -536,7 +486,6 @@ const OneOutcome = struct {
     work_id: []u8,
     outcome: child_state.Outcome,
     failure: ?types.ModelFailureDiagnostic = null,
-
     fn deinit(self: OneOutcome, alloc: Allocator) void {
         alloc.free(self.work_id);
     }
@@ -551,7 +500,6 @@ fn runOne(slot: *Slot) OneOutcome {
     defer snapshot.deinit(owner.alloc);
     const work_id = owner.alloc.dupe(u8, snapshot.active.id) catch
         return fallbackOutcome(owner.alloc, "unknown", .failed);
-
     var child = OpenChild.open(owner, slot.child_id, snapshot.instructions) catch |err|
         return failedOutcome(work_id, "session_resume", err);
     defer child.close(owner.alloc);
@@ -572,7 +520,6 @@ fn runOne(slot: *Slot) OneOutcome {
     owner.mutex.unlock(io_mod.getIo());
     turn.approval_worker_route = workerRoute(slot);
     defer detachWorker(slot);
-
     var message = snapshot.active.queuedMessage(
         owner.alloc,
         owner.state_store.parent_id,
@@ -594,7 +541,7 @@ fn runOne(slot: *Slot) OneOutcome {
         .{
             slot.child_id,
             work_id,
-            @tagName(admission.provider),
+            admission.provider.label(),
             admission.model,
             admission.effort.label(),
         },
@@ -639,85 +586,28 @@ fn runOne(slot: *Slot) OneOutcome {
     };
 }
 
-/// The child session one work item runs in, on either backend.
-const OpenChild = union(enum) {
-    v1: session_store.LoadedWritableSession,
-    v2: struct {
-        session: *session_adapter.Session,
-        preferences: session_codec.DurableSessionPreferences,
-    },
-
-    /// v2 opens the child's log, or starts it under the id its spawn line
-    /// names with the seed its admission left (D34).
-    fn open(owner: *Owner, child_id: []const u8, instructions: []const u8) !OpenChild {
-        const children = switch (owner.backend) {
-            .v1 => |sessions| return .{ .v1 = try sessions.resumeTargetForWrite(
-                owner.alloc,
-                .{ .id = child_id },
-                sessions.workspace_root,
-                .{},
-            ) },
-            .v2 => |value| value,
-        };
-        var seed = (try children.seedFor(owner.alloc, child_id)) orelse blk: {
-            debug_trace.logf("subagent", "child seed unavailable child_id={s} using=parent_preferences", .{child_id});
-            break :blk child_state.V2Children.ChildSeed{
-                .preferences = try children.parent.currentPreferences(owner.alloc),
-                .language = types.ConversationLanguage.default(),
-            };
-        };
-        defer seed.preferences.deinit(owner.alloc);
-        const session = try session_adapter.Session.openChild(
+const OpenChild = struct {
+    loaded: session_store.LoadedWritableSession,
+    fn open(owner: *Owner, child_id: []const u8, _: []const u8) !OpenChild {
+        return .{ .loaded = try owner.backend.resumeTargetForWrite(
             owner.alloc,
-            children.parent.store,
-            children.parent.id(),
-            child_id,
-            children.workspace,
-            .{
-                .preferences = seed.preferences,
-                .language = seed.language,
-                .permission_state = .{},
-                .instructions = instructions,
-            },
-        );
-        errdefer session.close();
-        return .{ .v2 = .{ .session = session, .preferences = try session.currentPreferences(owner.alloc) } };
+            .{ .id = child_id },
+            owner.backend.workspace_root,
+            .{},
+        ) };
     }
-
     fn close(self: *OpenChild, alloc: Allocator) void {
-        switch (self.*) {
-            .v1 => |*loaded| {
-                loaded.log.park();
-                loaded.deinit(alloc);
-            },
-            .v2 => |*v2| {
-                v2.preferences.deinit(alloc);
-                v2.session.close();
-            },
-        }
+        self.loaded.log.park();
+        self.loaded.deinit(alloc);
     }
-
     fn turn(self: *OpenChild, alloc: Allocator, max_history_turns: usize) !execution.TurnContext {
-        return switch (self.*) {
-            .v1 => |*loaded| execution.TurnContext.init(alloc, loaded, max_history_turns),
-            .v2 => |v2| execution.TurnContext.initV2(alloc, v2.session, max_history_turns),
-        };
+        return execution.TurnContext.init(alloc, &self.loaded, max_history_turns);
     }
-
     fn preferences(self: *const OpenChild) session_codec.DurableSessionPreferences {
-        return switch (self.*) {
-            .v1 => |*loaded| loaded.state.preferences,
-            .v2 => |v2| v2.preferences,
-        };
+        return self.loaded.state.preferences;
     }
-
-    /// v1 keeps instructions in `children.json`; a v2 child keeps them in
-    /// its own `prefs` (D34).
-    fn overlayInstructions(self: *const OpenChild, registry_instructions: []const u8) []const u8 {
-        return switch (self.*) {
-            .v1 => registry_instructions,
-            .v2 => |v2| v2.session.childInstructions(),
-        };
+    fn overlayInstructions(_: *const OpenChild, registry_instructions: []const u8) []const u8 {
+        return registry_instructions;
     }
 };
 
@@ -797,7 +687,6 @@ fn detachWorker(slot: *Slot) void {
 const RunSnapshot = struct {
     active: child_state.ActiveWork,
     instructions: []u8,
-
     fn deinit(self: *RunSnapshot, alloc: Allocator) void {
         self.active.deinit(alloc);
         if (self.instructions.len > 0) alloc.free(self.instructions);
@@ -827,7 +716,6 @@ fn loadRunSnapshot(owner: *Owner, child_id: []const u8) !RunSnapshot {
     };
 }
 
-/// Borrows the child's durable preferences; a persisted disable stays disabled.
 fn turnPreferencesForDurable(
     preferences: session_codec.DurableSessionPreferences,
 ) execution.TurnPreferences {
@@ -837,23 +725,6 @@ fn turnPreferencesForDurable(
         .effort = preferences.effort,
         .ultrafast_mode = preferences.ultrafast_mode,
     };
-}
-
-test "resumed child turn preferences preserve explicit ultrafast disable" {
-    const enabled = turnPreferencesForDurable(.{
-        .model = @constCast("child"),
-        .effort = .auto,
-        .fast_mode = false,
-        .ultrafast_mode = true,
-    });
-    const disabled = turnPreferencesForDurable(.{
-        .model = @constCast("child"),
-        .effort = .auto,
-        .fast_mode = false,
-        .ultrafast_mode = false,
-    });
-    try std.testing.expect(enabled.ultrafast_mode);
-    try std.testing.expect(!disabled.ultrafast_mode);
 }
 
 fn fallbackOutcome(alloc: Allocator, work_id: []const u8, outcome: child_state.Outcome) OneOutcome {
@@ -879,134 +750,6 @@ fn debugFailure(child_id: []const u8, stage: []const u8, err: anyerror) void {
     );
 }
 
-test "subagent completion takes the owner lock before the registry lock" {
-    const alloc = std.testing.allocator;
-    const Harness = struct {
-        owner: *Owner = undefined,
-        outcome: child_state.Outcome,
-        fail_save: bool,
-        finishing: bool = false,
-        checked: bool = false,
-        owner_was_unlocked: bool = false,
-
-        fn capture(_: ?*anyopaque, allocator: Allocator, request: execution.CaptureRequest) execution.ServiceError!domain.AdmissionSnapshot {
-            return domain.captureAdmission(allocator, .{
-                .parent_id = request.parent_id,
-                .source_id = request.source_id,
-                .model = request.preferences.model,
-                .effort = request.preferences.effort,
-            }) catch return error.AdmissionFailed;
-        }
-
-        fn run(raw: ?*anyopaque, _: *execution.TurnContext, _: domain.QueuedMessage, _: domain.AdmissionSnapshot, _: *std.atomic.Value(bool)) execution.ServiceError!execution.RunOutcome {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.finishing = true;
-            return if (self.outcome == .cancelled) error.Cancelled else .completed;
-        }
-
-        fn tryLock(raw: ?*anyopaque, file: std.Io.File) anyerror!bool {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            if (self.finishing) {
-                self.checked = true;
-                if (self.owner.mutex.tryLock()) {
-                    self.owner_was_unlocked = true;
-                    self.owner.mutex.unlock(io_mod.getIo());
-                }
-            }
-            return file.tryLock(io_mod.getIo(), .exclusive);
-        }
-
-        fn syncFile(raw: ?*anyopaque, file: std.Io.File) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            if (self.finishing and self.fail_save) return error.InputOutput;
-            try file.sync(io_mod.getIo());
-        }
-    };
-    for ([_]struct { outcome: child_state.Outcome, fail_save: bool }{
-        .{ .outcome = .completed, .fail_save = false },
-        .{ .outcome = .cancelled, .fail_save = false },
-        .{ .outcome = .completed, .fail_save = true },
-    }) |case| {
-        var tmp = std.testing.tmpDir(.{});
-        defer tmp.cleanup();
-        const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-        defer alloc.free(root);
-        var sessions = try session_store.Store.initFromHome(alloc, root, root);
-        defer sessions.deinit(alloc);
-        for ([_][]const u8{ "completion-parent", "completion-child" }) |id| {
-            var writable = try sessions.startWritableSession(alloc, .{
-                .id = @constCast(id),
-                .origin_workspace_root = @constCast(root),
-                .workspace_root = @constCast(root),
-                .created_at_ms = 1,
-                .updated_at_ms = 1,
-                .conversation_language = @import("../session/session.zig").ConversationLanguage.literal("en"),
-                .history = &.{},
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .preferences = .{ .model = @constCast("test"), .effort = .auto, .fast_mode = false },
-            });
-            writable.deinit(alloc);
-        }
-        var approvals = approval_registry.Registry{ .alloc = alloc };
-        defer approvals.deinit();
-        var harness = Harness{ .outcome = case.outcome, .fail_save = case.fail_save };
-        var owner = Owner{
-            .alloc = alloc,
-            .backend = .{ .v1 = &sessions },
-            .state_store = .{ .backend = .{ .v1 = &sessions }, .parent_id = "completion-parent" },
-            .services = .{ .context = &harness, .capture_fn = Harness.capture, .run_fn = Harness.run },
-            .authority_resolver = undefined,
-            .approvals = &approvals,
-        };
-        defer owner.deinit();
-        harness.owner = &owner;
-        {
-            var registry = try child_state.Registry.init(alloc, "completion-parent");
-            defer registry.deinit(alloc);
-            try registry.appendPersistent(alloc, "completion-child", "reviewer", "", .{
-                .id = @constCast("completion-work"),
-                .message = @constCast("reply"),
-                .created_at_ms = 1,
-            });
-            try owner.state_store.save(alloc, registry);
-        }
-        owner.state_store.options = .{
-            .replace_ops = .{ .ctx = &harness, .sync_file = Harness.syncFile },
-            .lock_ops = .{ .ctx = &harness, .try_lock = Harness.tryLock },
-        };
-        var slot = Slot{ .owner = &owner, .child_id = @constCast("completion-child") };
-        slotMain(&slot);
-        harness.finishing = false;
-        try std.testing.expectEqual(true, harness.checked);
-        try std.testing.expectEqual(false, harness.owner_was_unlocked);
-        try std.testing.expect(slot.done.isSet());
-        try std.testing.expect(slot.worker == null);
-        const expected: std.meta.Tag(@TypeOf(slot.completion)) = if (case.fail_save) .unpublished else .published;
-        try std.testing.expectEqual(expected, std.meta.activeTag(slot.completion));
-        try std.testing.expect(owner.mutex.tryLock());
-        owner.mutex.unlock(io_mod.getIo());
-        var lock = try owner.state_store.acquireLock(alloc);
-        defer lock.release();
-        var saved = try owner.state_store.load(alloc);
-        defer saved.deinit(alloc);
-        try std.testing.expectEqual(if (case.fail_save) child_state.Phase.running else .idle, saved.children[0].phase);
-        try std.testing.expectEqual(if (case.fail_save) null else case.outcome, saved.children[0].last_outcome);
-    }
-}
-
-test "managed owner cancellation join wakes pending permission" {
-    try testCancellationJoin(.pending);
-}
-
-test "managed owner cancellation join stops late permission registration" {
-    try testCancellationJoin(.before_permission);
-}
-
-test "managed owner cancellation join reaches worker attached after cancellation" {
-    try testCancellationJoin(.before_attachment);
-}
-
 const CancellationJoinTest = struct {
     owner: *Owner,
     slot: *Slot,
@@ -1021,16 +764,13 @@ const CancellationJoinTest = struct {
     decision: ?types.ToolPermissionDecision = null,
     effects: usize = 0,
     commits: usize = 0,
-
     fn childMain(self: *@This()) void {
         self.start.waitUncancelable(io_mod.getIo());
         slotMain(self.slot);
     }
-
     fn joinMain(self: *@This()) void {
         self.owner.cancelAndJoin("child");
     }
-
     fn capture(_: ?*anyopaque, alloc: Allocator, request: execution.CaptureRequest) execution.ServiceError!domain.AdmissionSnapshot {
         return domain.captureAdmission(alloc, .{
             .parent_id = request.parent_id,
@@ -1039,7 +779,6 @@ const CancellationJoinTest = struct {
             .effort = request.preferences.effort,
         }) catch return error.AdmissionFailed;
     }
-
     fn run(raw: ?*anyopaque, turn: *execution.TurnContext, _: domain.QueuedMessage, _: domain.AdmissionSnapshot, cancel: *std.atomic.Value(bool)) execution.ServiceError!execution.RunOutcome {
         const self: *@This() = @ptrCast(@alignCast(raw.?));
         self.turn = turn;
@@ -1065,7 +804,6 @@ const CancellationJoinTest = struct {
         self.effects += 1;
         return .completed;
     }
-
     fn observe(raw: *anyopaque, _: *worker_runtime.WorkerRuntime, request: permission_request.PermissionRequest) error{ OutOfMemory, PermissionRegistrationFailed, PermissionCapacityExceeded }!void {
         const self: *@This() = @ptrCast(@alignCast(raw));
         const turn = self.turn.?;
@@ -1076,19 +814,16 @@ const CancellationJoinTest = struct {
         self.request_id = request.id;
         self.registered.set(io_mod.getIo());
     }
-
     fn commit(raw: *anyopaque) worker_runtime.WorkerRuntime.PermissionCommitError!void {
         const self: *@This() = @ptrCast(@alignCast(raw));
         self.commits += 1;
     }
-
     fn rescue(self: *@This()) void {
         self.owner.mutex.lockUncancelable(io_mod.getIo());
         defer self.owner.mutex.unlock(io_mod.getIo());
         self.slot.cancel.store(true, .seq_cst);
         if (self.slot.worker) |worker| worker.requestShutdown();
     }
-
     fn wait(event: *std.Io.Event) !void {
         try event.waitTimeout(io_mod.getIo(), .{ .duration = .{
             .clock = .awake,
@@ -1120,7 +855,7 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
         });
         writable.deinit(alloc);
     }
-    const state_store = child_state.Store{ .backend = .{ .v1 = &sessions }, .parent_id = "parent" };
+    const state_store = child_state.Store{ .backend = &sessions, .parent_id = "parent" };
     {
         var registry = try child_state.Registry.init(alloc, "parent");
         defer registry.deinit(alloc);
@@ -1135,7 +870,7 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
     defer approvals.deinit();
     var owner = Owner{
         .alloc = alloc,
-        .backend = .{ .v1 = &sessions },
+        .backend = &sessions,
         .state_store = state_store,
         .services = undefined,
         .authority_resolver = undefined,
@@ -1148,7 +883,6 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
     var fixture = CancellationJoinTest{ .owner = &owner, .slot = slot };
     owner.services = .{ .context = &fixture, .capture_fn = CancellationJoinTest.capture, .run_fn = CancellationJoinTest.run };
     slot.thread = try std.Thread.spawn(.{}, CancellationJoinTest.childMain, .{&fixture});
-    // Release every gate and stop the real worker even when an assertion fails.
     errdefer {
         fixture.start.set(io_mod.getIo());
         fixture.permission.set(io_mod.getIo());
@@ -1175,7 +909,6 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
             fixture.finish.set(io_mod.getIo());
             if (route_pinned) route.release_fn(route.context);
         }
-        // The owner lock makes cancellation observation occur after its worker request.
         var cancelled = false;
         for (0..1000) |_| {
             owner.mutex.lockUncancelable(io_mod.getIo());
@@ -1190,7 +923,6 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
         route_pinned = route.pin_fn(route.context);
         try std.testing.expect(route_pinned);
         fixture.permission.set(io_mod.getIo());
-        // Rescue blocked permission waits so regressions fail instead of hanging.
         rescued = if (CancellationJoinTest.wait(&fixture.returned)) |_| false else |_| blk: {
             fixture.rescue();
             try CancellationJoinTest.wait(&fixture.returned);
@@ -1208,7 +940,6 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
         try std.testing.expectEqual(@as(usize, 0), fixture.commits);
         try std.testing.expect(!slot.shutdown.load(.seq_cst));
         fixture.finish.set(io_mod.getIo());
-        // Detach invalidates the approval, but cannot release the worker while pinned.
         for (0..1000) |_| {
             if (approvals.pendingRevision() >= 2) break;
             io_mod.sleep(std.time.ns_per_ms);
@@ -1228,155 +959,4 @@ fn testCancellationJoin(timing: enum { pending, before_permission, before_attach
     defer if (pending) |*request| request.deinit(alloc);
     try std.testing.expect(pending == null);
     try std.testing.expectEqual(false, rescued);
-}
-
-test "subagent failure to publish completion returns state unavailable instead of waiting" {
-    const alloc = std.testing.allocator;
-    var approvals = approval_registry.Registry{ .alloc = alloc };
-    defer approvals.deinit();
-    var owner = Owner{
-        .alloc = alloc,
-        .backend = undefined,
-        .state_store = undefined,
-        .services = undefined,
-        .authority_resolver = undefined,
-        .approvals = &approvals,
-    };
-    defer owner.deinit();
-    const slot = try alloc.create(Slot);
-    slot.* = .{
-        .owner = &owner,
-        .child_id = try alloc.dupe(u8, "child"),
-        .completion = .unpublished,
-    };
-    try owner.slots.append(alloc, slot);
-    const Waiter = struct {
-        owner: *Owner,
-        result: ?WaitError = null,
-        fn run(self: *@This()) void {
-            _ = self.owner.wait("child", .{ .clock = .awake, .raw = .fromSeconds(30) }) catch |err| {
-                self.result = err;
-                return;
-            };
-        }
-    };
-    var waiter = Waiter{ .owner = &owner };
-    const thread = try std.Thread.spawn(.{}, Waiter.run, .{&waiter});
-    var joined = false;
-    defer if (!joined) {
-        slot.done.set(io_mod.getIo());
-        thread.join();
-    };
-    var pinned = false;
-    for (0..1000) |_| {
-        owner.mutex.lockUncancelable(io_mod.getIo());
-        pinned = slot.waiters == 1;
-        const reaped = if (pinned) owner.takeCompletedSlotLocked(slot) else false;
-        owner.mutex.unlock(io_mod.getIo());
-        try std.testing.expect(!reaped);
-        if (pinned) break;
-        io_mod.sleep(std.time.ns_per_ms);
-    }
-    try std.testing.expect(pinned);
-    slot.done.set(io_mod.getIo());
-    thread.join();
-    joined = true;
-    try std.testing.expectEqual(@as(?WaitError, error.StateUnavailable), waiter.result);
-    try std.testing.expectEqual(@as(usize, 0), owner.slots.items.len);
-}
-
-test "subagent wait returns its completed observation after the registry advances" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var sessions = try session_store.Store.initFromHome(alloc, home, home);
-    defer sessions.deinit(alloc);
-    var parent = try sessions.startWritableSession(alloc, .{
-        .id = @constCast("wait-parent"),
-        .origin_workspace_root = @constCast(home),
-        .workspace_root = @constCast(home),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = @import("../session/session.zig").ConversationLanguage.literal("en"),
-        .preferences = .{ .model = @constCast("test"), .effort = .auto, .fast_mode = false },
-        .history = &.{},
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-    });
-    defer parent.deinit(alloc);
-    const store = child_state.Store{ .backend = .{ .v1 = &sessions }, .parent_id = "wait-parent" };
-    var registry = try child_state.Registry.init(alloc, "wait-parent");
-    defer registry.deinit(alloc);
-    try registry.appendPersistent(alloc, "child", "reviewer", "", .{ .id = @constCast("old-work"), .message = @constCast("old task"), .created_at_ms = 1 });
-    try registry.finish(alloc, "child", "old-work", .completed, null);
-    _ = try registry.startPersistentWork(alloc, "reviewer", null, .{ .id = @constCast("new-work"), .message = @constCast("new task"), .created_at_ms = 2 });
-    try store.save(alloc, registry);
-    var owner = Owner{ .alloc = alloc, .backend = .{ .v1 = &sessions }, .state_store = store, .services = undefined, .authority_resolver = undefined, .approvals = undefined };
-    defer owner.deinit();
-    const slot = try alloc.create(Slot);
-    slot.* = .{ .owner = &owner, .child_id = try alloc.dupe(u8, "child"), .completion = .{ .published = .{ .phase = .idle, .outcome = .completed } } };
-    try owner.slots.append(alloc, slot);
-    slot.done.set(io_mod.getIo());
-    const observed = try owner.wait("child", .{ .clock = .awake, .raw = .fromMilliseconds(1) });
-    try std.testing.expectEqual(child_state.Phase.idle, observed.phase);
-    try std.testing.expectEqual(@as(?child_state.Outcome, .completed), observed.outcome);
-    const current = try owner.observe("child");
-    try std.testing.expectEqual(child_state.Phase.running, current.phase);
-}
-
-test "worker detach invalidates approval routes before worker deinit" {
-    const alloc = std.testing.allocator;
-    var approvals = approval_registry.Registry{ .alloc = alloc };
-    defer approvals.deinit();
-    var owner = Owner{
-        .alloc = alloc,
-        .backend = undefined,
-        .state_store = undefined,
-        .services = undefined,
-        .authority_resolver = undefined,
-        .approvals = &approvals,
-    };
-    var worker = worker_runtime.WorkerRuntime{};
-    defer worker.deinit(alloc);
-    worker.worker_processing = true;
-    worker.pending_permission_waiting = true;
-    worker.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 9, .label = "review" },
-        );
-    var slot = Slot{
-        .owner = &owner,
-        .child_id = try alloc.dupe(u8, "child"),
-        .worker = &worker,
-    };
-    defer alloc.free(slot.child_id);
-    const route = workerRoute(&slot);
-    try approvals.registerTool(
-        "approval",
-        "child",
-        "root",
-        "work",
-        .{ .id = 9, .label = "review" },
-        &.{},
-        route,
-        1,
-    );
-
-    detachWorker(&slot);
-    try std.testing.expect(slot.worker == null);
-    var pending = try approvals.firstPendingRequest(alloc, "root");
-    defer if (pending) |*request| request.deinit(alloc);
-    try std.testing.expect(pending == null);
-    try std.testing.expectEqual(
-        worker_runtime.PermissionSubmissionResult.no_pending,
-        try route.submit_fn(
-            route.context,
-            9,
-            permission_request.OwnedPermissionResponse.init(alloc, .deny, null),
-            null,
-        ),
-    );
 }

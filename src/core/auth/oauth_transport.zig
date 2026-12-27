@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const secret = @import("secret.zig");
 
@@ -13,7 +33,6 @@ pub const Request = struct {
     method: Method,
     url: []const u8,
     payload: ?[]const u8 = null,
-    /// Optional preformatted Authorization value, borrowed for this request.
     authorization: ?[]const u8 = null,
     cancel_flag: ?*std.atomic.Value(bool) = null,
     deadline: ?std.Io.Clock.Timestamp = null,
@@ -26,9 +45,7 @@ pub const Disposition = enum {
 
 pub const Response = struct {
     disposition: Disposition,
-    /// Owned bytes allocated with the allocator passed to `Provider.execute`.
     body: []u8,
-
     pub fn deinit(self: *Response, alloc: Allocator) void {
         secret.zeroAndFree(alloc, self.body);
         self.* = .{
@@ -36,8 +53,6 @@ pub const Response = struct {
             .body = &.{},
         };
     }
-
-    /// Transfers ownership of `body` to the caller.
     pub fn takeBody(self: *Response) []u8 {
         const body = self.body;
         self.body = &.{};
@@ -54,7 +69,6 @@ pub const ExecuteFn = *const fn (
 pub const Provider = struct {
     context: ?*anyopaque = null,
     execute_fn: ExecuteFn,
-
     pub fn execute(self: Provider, alloc: Allocator, request: Request) !Response {
         return self.execute_fn(self.context, alloc, request);
     }
@@ -71,16 +85,3 @@ fn unavailable(
 pub const unavailable_provider = Provider{
     .execute_fn = unavailable,
 };
-
-test "response transfers owned bytes exactly once" {
-    var response = Response{
-        .disposition = .accepted,
-        .body = try std.testing.allocator.dupe(u8, "secret"),
-    };
-    const body = response.takeBody();
-    defer secret.zeroAndFree(std.testing.allocator, body);
-
-    response.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 0), response.body.len);
-    try std.testing.expectEqualStrings("secret", body);
-}

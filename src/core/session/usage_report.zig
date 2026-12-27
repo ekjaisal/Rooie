@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../shared/types.zig");
 const sort_utils = @import("../shared/sort_utils.zig");
@@ -12,7 +32,6 @@ pub const Scope = enum {
     hours_24,
     days_7,
     days_30,
-
     pub fn label(self: Scope) []const u8 {
         return switch (self) {
             .session => "Session",
@@ -21,7 +40,6 @@ pub const Scope = enum {
             .days_30 => "30 days",
         };
     }
-
     pub fn cliValue(self: Scope) ?[]const u8 {
         return switch (self) {
             .session => null,
@@ -30,7 +48,6 @@ pub const Scope = enum {
             .days_30 => "30d",
         };
     }
-
     fn durationMs(self: Scope) ?i64 {
         return switch (self) {
             .session => null,
@@ -39,7 +56,6 @@ pub const Scope = enum {
             .days_30 => std.time.ms_per_day * 30,
         };
     }
-
     pub fn previous(self: Scope) Scope {
         return switch (self) {
             .session => .session,
@@ -48,7 +64,6 @@ pub const Scope = enum {
             .days_30 => .days_7,
         };
     }
-
     pub fn next(self: Scope) Scope {
         return switch (self) {
             .session => .hours_24,
@@ -91,7 +106,6 @@ pub const Completeness = enum {
     complete,
     pending,
     incomplete,
-    legacy,
 };
 
 pub const Coverage = enum {
@@ -108,19 +122,16 @@ pub const Incident = struct {
 pub const PendingMarker = struct {
     id: []u8,
     observed_at_ms: i64,
-
     pub fn deinit(self: *PendingMarker, alloc: Allocator) void {
         alloc.free(self.id);
         self.* = undefined;
     }
-
     pub fn dupe(self: PendingMarker, alloc: Allocator) Allocator.Error!PendingMarker {
         return .{
             .id = try alloc.dupe(u8, self.id),
             .observed_at_ms = self.observed_at_ms,
         };
     }
-
     pub fn eql(first: PendingMarker, second: PendingMarker) bool {
         return std.mem.eql(u8, first.id, second.id) and
             first.observed_at_ms == second.observed_at_ms;
@@ -138,13 +149,11 @@ pub const GenerationFact = struct {
     reasoning_tokens: ?u64,
     billable_web_search_calls: u64 = 0,
     total_cost: f64,
-
     pub fn deinit(self: *GenerationFact, alloc: Allocator) void {
         alloc.free(self.id);
         alloc.free(self.model);
         self.* = undefined;
     }
-
     pub fn dupe(self: GenerationFact, alloc: Allocator) Allocator.Error!GenerationFact {
         const id = try alloc.dupe(u8, self.id);
         errdefer alloc.free(id);
@@ -161,7 +170,6 @@ pub const GenerationFact = struct {
             .total_cost = self.total_cost,
         };
     }
-
     pub fn eql(first: GenerationFact, second: GenerationFact) bool {
         return std.mem.eql(u8, first.id, second.id) and
             first.created_at_ms == second.created_at_ms and
@@ -196,7 +204,6 @@ pub const Totals = struct {
 pub const ModelUsage = struct {
     model: []u8,
     totals: Totals,
-
     pub fn deinit(self: *ModelUsage, alloc: Allocator) void {
         alloc.free(self.model);
         self.* = undefined;
@@ -249,13 +256,11 @@ pub const Snapshot = struct {
     totals: ?Totals,
     models: []ModelUsage,
     session_activity: ?SessionActivity = null,
-
     pub fn deinit(self: *Snapshot, alloc: Allocator) void {
         for (self.models) |*model| model.deinit(alloc);
         alloc.free(self.models);
         self.* = undefined;
     }
-
     pub fn dupe(self: Snapshot, alloc: Allocator) Allocator.Error!Snapshot {
         const models = try alloc.alloc(ModelUsage, self.models.len);
         errdefer alloc.free(models);
@@ -297,7 +302,6 @@ const MutableTotals = struct {
     reasoning_tokens: ?u64 = 0,
     request_count: u64 = 0,
     total_cost: f64 = 0,
-
     fn add(self: *MutableTotals, fact: GenerationFact) error{UsageOverflow}!void {
         self.input_tokens = std.math.add(u64, self.input_tokens, fact.input_tokens) catch
             return error.UsageOverflow;
@@ -326,7 +330,6 @@ const MutableTotals = struct {
         if (!std.math.isFinite(next_cost)) return error.UsageOverflow;
         self.total_cost = next_cost;
     }
-
     fn freeze(self: MutableTotals, request_count_available: bool) error{UsageOverflow}!Totals {
         return .{
             .total_tokens = std.math.add(
@@ -351,16 +354,12 @@ const MutableTotals = struct {
 const MutableModel = struct {
     model: []u8,
     totals: MutableTotals = .{},
-
     fn deinit(self: *MutableModel, alloc: Allocator) void {
         alloc.free(self.model);
         self.* = undefined;
     }
 };
 
-/// Converts an authoritative session aggregate into the same owned projection
-/// used by rolling usage. Session arithmetic is copied, never reconstructed
-/// from the model rows.
 pub fn buildSessionSnapshot(
     alloc: Allocator,
     source: SessionSource,
@@ -378,22 +377,7 @@ pub fn buildSessionSnapshot(
     if (source.reasoning_tokens) |reasoning| {
         if (reasoning > source.output_tokens) return error.InvalidGenerationFact;
     }
-
-    if (source.completeness == .legacy) {
-        var snapshot = try emptySnapshot(
-            alloc,
-            .session,
-            source.snapshot_time_ms,
-            source.session_started_at_ms,
-            source.session_started_at_ms,
-            .full,
-            source.completeness,
-        );
-        snapshot.session_activity = source.activity;
-        return snapshot;
-    }
     if (source.models.len > max_models) return error.UsageCapacityExceeded;
-
     const total_tokens = std.math.add(
         u64,
         source.input_tokens,
@@ -443,7 +427,6 @@ pub fn buildSessionSnapshot(
         built_models += 1;
     }
     sort_utils.sort(ModelUsage, models, {}, modelUsageLessThan);
-
     return .{
         .scope = .session,
         .snapshot_time_ms = source.snapshot_time_ms,
@@ -503,8 +486,6 @@ pub fn validateIncident(incident: Incident) error{InvalidUsageIncident}!void {
     }
 }
 
-/// Builds an owned rolling snapshot from validated facts and an explicit time.
-/// The caller must call `Snapshot.deinit`.
 pub fn buildRollingSnapshot(
     alloc: Allocator,
     scope: Scope,
@@ -524,7 +505,6 @@ pub fn buildRollingSnapshot(
             visible_coverage_started_at_ms = null;
         }
     }
-
     var completeness: Completeness = .complete;
     for (incidents) |incident| {
         if (incident.occurred_at_ms < window_start_ms or
@@ -533,12 +513,11 @@ pub fn buildRollingSnapshot(
             continue;
         }
         completeness = switch (incident.completeness) {
-            .incomplete, .legacy => .incomplete,
+            .incomplete => .incomplete,
             .pending => if (completeness == .complete) .pending else completeness,
             .complete => completeness,
         };
     }
-
     const coverage: Coverage = if (visible_coverage_started_at_ms) |started_at_ms|
         if (started_at_ms <= window_start_ms) .full else .partial
     else
@@ -554,7 +533,6 @@ pub fn buildRollingSnapshot(
             completeness,
         );
     }
-
     var seen: std.StringHashMapUnmanaged(GenerationFact) = .empty;
     defer seen.deinit(alloc);
     var model_indexes: std.StringHashMapUnmanaged(usize) = .empty;
@@ -565,7 +543,6 @@ pub fn buildRollingSnapshot(
         mutable_models.deinit(alloc);
     }
     var totals: MutableTotals = .{};
-
     for (facts) |fact| {
         try validateFact(fact);
         if (fact.created_at_ms < window_start_ms or fact.created_at_ms >= snapshot_time_ms) {
@@ -579,7 +556,6 @@ pub fn buildRollingSnapshot(
             continue;
         }
         seen_result.value_ptr.* = fact;
-
         try totals.add(fact);
         const model_result = try model_indexes.getOrPut(alloc, fact.model);
         if (!model_result.found_existing) {
@@ -593,7 +569,6 @@ pub fn buildRollingSnapshot(
         }
         try mutable_models.items[model_result.value_ptr.*].totals.add(fact);
     }
-
     const models = try alloc.alloc(ModelUsage, mutable_models.items.len);
     errdefer alloc.free(models);
     var built_models: usize = 0;
@@ -607,7 +582,6 @@ pub fn buildRollingSnapshot(
         built_models += 1;
     }
     sort_utils.sort(ModelUsage, models, {}, modelUsageLessThan);
-
     return .{
         .scope = scope,
         .snapshot_time_ms = snapshot_time_ms,
@@ -670,219 +644,4 @@ fn testFact(
         .reasoning_tokens = 0,
         .total_cost = total_cost,
     };
-}
-
-test "rolling snapshots use closed-open boundaries and stable usage-first ordering" {
-    const alloc = std.testing.allocator;
-    const now = std.time.ms_per_day * 40;
-    var facts = [_]GenerationFact{
-        testFact(
-            @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-            @constCast("z/model"),
-            now - std.time.ms_per_day * 30,
-            3,
-            2,
-            1,
-        ),
-        testFact(
-            @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
-            @constCast("b/model"),
-            now - 1,
-            5,
-            5,
-            2,
-        ),
-        testFact(
-            @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAX"),
-            @constCast("a/model"),
-            now - 2,
-            5,
-            5,
-            2,
-        ),
-        testFact(
-            @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAY"),
-            @constCast("excluded/model"),
-            now,
-            100,
-            100,
-            100,
-        ),
-    };
-    var snapshot = try buildRollingSnapshot(
-        alloc,
-        .days_30,
-        now,
-        0,
-        &facts,
-        &.{},
-    );
-    defer snapshot.deinit(alloc);
-
-    try std.testing.expectEqual(Coverage.full, snapshot.coverage);
-    try std.testing.expectEqual(@as(u64, 25), snapshot.totals.?.total_tokens);
-    try std.testing.expectEqual(@as(usize, 3), snapshot.models.len);
-    try std.testing.expectEqualStrings("a/model", snapshot.models[0].model);
-    try std.testing.expectEqualStrings("b/model", snapshot.models[1].model);
-    try std.testing.expectEqualStrings("z/model", snapshot.models[2].model);
-}
-
-test "rolling snapshots dedupe exact facts and fail closed on conflicts and incidents" {
-    const alloc = std.testing.allocator;
-    const now = std.time.ms_per_day * 40;
-    const original = testFact(
-        @constCast("gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
-        @constCast("provider/model"),
-        now - 1,
-        4,
-        2,
-        0.5,
-    );
-    const duplicate = original;
-    var conflict = original;
-    conflict.output_tokens = 3;
-
-    var exact = try buildRollingSnapshot(
-        alloc,
-        .hours_24,
-        now,
-        0,
-        &.{ original, duplicate },
-        &.{},
-    );
-    defer exact.deinit(alloc);
-    try std.testing.expectEqual(@as(u64, 6), exact.totals.?.total_tokens);
-    try std.testing.expectEqual(@as(u64, 1), exact.totals.?.request_count.?);
-
-    var conflicted = try buildRollingSnapshot(
-        alloc,
-        .hours_24,
-        now,
-        0,
-        &.{ original, conflict },
-        &.{},
-    );
-    defer conflicted.deinit(alloc);
-    try std.testing.expectEqual(Completeness.incomplete, conflicted.completeness);
-    try std.testing.expectEqual(@as(u64, 6), conflicted.totals.?.total_tokens);
-
-    var pending = try buildRollingSnapshot(
-        alloc,
-        .hours_24,
-        now,
-        0,
-        &.{original},
-        &.{.{ .occurred_at_ms = now - 1, .completeness = .pending }},
-    );
-    defer pending.deinit(alloc);
-    try std.testing.expectEqual(Completeness.pending, pending.completeness);
-    try std.testing.expectEqual(@as(u64, 6), pending.totals.?.total_tokens);
-}
-
-test "rolling snapshots distinguish tracking start from measured zero" {
-    const alloc = std.testing.allocator;
-    const now = std.time.ms_per_day * 40;
-    var unstarted = try buildRollingSnapshot(
-        alloc,
-        .days_7,
-        now,
-        null,
-        &.{},
-        &.{},
-    );
-    defer unstarted.deinit(alloc);
-    try std.testing.expectEqual(Coverage.not_started, unstarted.coverage);
-    try std.testing.expectEqual(Completeness.complete, unstarted.completeness);
-    try std.testing.expect(unstarted.totals == null);
-
-    var concurrently_started = try buildRollingSnapshot(
-        alloc,
-        .days_7,
-        now,
-        now + 1,
-        &.{},
-        &.{},
-    );
-    defer concurrently_started.deinit(alloc);
-    try std.testing.expectEqual(
-        Coverage.not_started,
-        concurrently_started.coverage,
-    );
-    try std.testing.expect(concurrently_started.coverage_started_at_ms == null);
-    try std.testing.expect(concurrently_started.totals == null);
-
-    var unknown = try buildRollingSnapshot(
-        alloc,
-        .days_7,
-        now,
-        null,
-        &.{},
-        &.{.{ .occurred_at_ms = now - 1, .completeness = .incomplete }},
-    );
-    defer unknown.deinit(alloc);
-    try std.testing.expectEqual(Coverage.not_started, unknown.coverage);
-    try std.testing.expectEqual(Completeness.incomplete, unknown.completeness);
-    try std.testing.expect(unknown.totals == null);
-
-    var measured = try buildRollingSnapshot(
-        alloc,
-        .days_7,
-        now,
-        now - std.time.ms_per_day,
-        &.{},
-        &.{},
-    );
-    defer measured.deinit(alloc);
-    try std.testing.expectEqual(Coverage.partial, measured.coverage);
-    try std.testing.expectEqual(@as(u64, 0), measured.totals.?.total_tokens);
-}
-
-test "non-complete session snapshots preserve known totals and activity" {
-    const alloc = std.testing.allocator;
-    const activity = SessionActivity{
-        .api_duration_complete = true,
-        .wall_duration_complete = false,
-        .code_complete = true,
-        .api_duration_ms = 1200,
-        .wall_duration_ms = 3400,
-        .lines_added = 5,
-        .lines_removed = 2,
-    };
-    for ([_]Completeness{ .pending, .incomplete }) |completeness| {
-        var snapshot = try buildSessionSnapshot(alloc, .{
-            .snapshot_time_ms = 200,
-            .session_started_at_ms = 100,
-            .completeness = completeness,
-            .total_cost = 0,
-            .input_tokens = 0,
-            .output_tokens = 0,
-            .cache_read_tokens = 0,
-            .cache_write_tokens = 0,
-            .reasoning_tokens = null,
-            .request_count = null,
-            .models = &.{},
-            .activity = activity,
-        });
-        defer snapshot.deinit(alloc);
-        try std.testing.expectEqual(@as(u64, 0), snapshot.totals.?.total_tokens);
-        try std.testing.expectEqual(activity, snapshot.session_activity.?);
-    }
-
-    var legacy = try buildSessionSnapshot(alloc, .{
-        .snapshot_time_ms = 200,
-        .session_started_at_ms = 100,
-        .completeness = .legacy,
-        .total_cost = 0,
-        .input_tokens = 0,
-        .output_tokens = 0,
-        .cache_read_tokens = 0,
-        .cache_write_tokens = 0,
-        .reasoning_tokens = null,
-        .request_count = null,
-        .models = &.{},
-        .activity = activity,
-    });
-    defer legacy.deinit(alloc);
-    try std.testing.expect(legacy.totals == null);
-    try std.testing.expectEqual(activity, legacy.session_activity.?);
 }

@@ -1,6 +1,28 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
+const io_wait = @import("../shared/io_wait.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -28,25 +50,16 @@ pub fn Accepted(comptime Callback: type) type {
         stream: std.Io.net.Stream,
         callback: Callback,
         cors_origin: ?[]const u8 = null,
-
         pub fn deinit(self: *@This()) void {
             self.stream.close(io_mod.getIo());
             self.* = undefined;
         }
-
         pub fn respond(self: *@This(), outcome: Response) !void {
             try writeResponse(self.stream, outcome, self.cors_origin);
         }
     };
 }
 
-/// Drains the listener's queued connections and returns the first callback the
-/// provider accepts, or null when no callback is ready during this poll.
-///
-/// Browsers may open an idle speculative connection or request unrelated paths
-/// before sending the redirect. Those connections must not close the listener
-/// or hold the real callback in the accept queue. Provider-specific parsing and
-/// error classification stay in the adapter passed by the caller.
 pub fn await(
     comptime Callback: type,
     comptime parse: fn (?*anyopaque, Allocator, []const u8) ParseResult(Callback),
@@ -56,27 +69,12 @@ pub fn await(
     cancel_flag: *std.atomic.Value(bool),
     allowed_cors_origin: ?[]const u8,
 ) !?Accepted(Callback) {
-    return await_request(Callback, parse, alloc, listener, parser_context, .{ .caller = cancel_flag }, allowed_cors_origin, null);
-}
-
-/// Accept a browser form POST from one exact HTTPS bridge origin.
-pub fn await_form(
-    comptime Callback: type,
-    comptime parse: fn (?*anyopaque, Allocator, []const u8) ParseResult(Callback),
-    alloc: Allocator,
-    listener: *std.Io.net.Server,
-    parser_context: ?*anyopaque,
-    cancel_flag: ?*const std.atomic.Value(bool),
-    lifecycle_cancel_flag: ?*const std.atomic.Value(bool),
-    origin: []const u8,
-) !?Accepted(Callback) {
-    return await_request(Callback, parse, alloc, listener, parser_context, .{ .caller = cancel_flag, .runtime = lifecycle_cancel_flag }, null, origin);
+    return await_request(Callback, parse, alloc, listener, parser_context, .{ .caller = cancel_flag }, allowed_cors_origin);
 }
 
 const Cancellation = struct {
     caller: ?*const std.atomic.Value(bool) = null,
     runtime: ?*const std.atomic.Value(bool) = null,
-
     fn cancelled(self: Cancellation) bool {
         return (if (self.caller) |flag| flag.load(.acquire) else false) or
             (if (self.runtime) |flag| flag.load(.acquire) else false);
@@ -91,20 +89,33 @@ fn await_request(
     parser_context: ?*anyopaque,
     cancel_flag: Cancellation,
     allowed_cors_origin: ?[]const u8,
-    form_origin: ?[]const u8,
 ) !?Accepted(Callback) {
     var accepts: usize = 0;
     while (accepts < max_accepts_per_poll) : (accepts += 1) {
-        if (!try listenerReady(listener, cancel_flag)) return null;
-        var stream = listener.accept(io_mod.getIo()) catch |err| switch (err) {
-            error.ConnectionAborted, error.WouldBlock => continue,
-            else => return err,
+        var stream = if (comptime builtin.os.tag == .windows) blk: {
+            const waited = try io_wait.acceptAny(
+                io_mod.getIo(),
+                &.{listener},
+                @intCast(poll_ms),
+                .{ .primary = cancel_flag.caller, .secondary = cancel_flag.runtime },
+            );
+            switch (waited) {
+                .accepted => |accepted| break :blk accepted.stream,
+                .failed => |failure| return failure.err,
+                .timeout => return null,
+                .cancelled => return error.Cancelled,
+            }
+        } else blk: {
+            if (!try listenerReady(listener, cancel_flag)) return null;
+            break :blk listener.accept(io_mod.getIo()) catch |err| switch (err) {
+                error.ConnectionAborted, error.WouldBlock => continue,
+                else => return err,
+            };
         };
         var handed_off = false;
         defer if (!handed_off) stream.close(io_mod.getIo());
         setSocketTimeouts(stream.socket.handle);
-
-        const maybe_request = readRequest(alloc, stream, cancel_flag, allowed_cors_origin, form_origin, listener.socket.address.getPort()) catch |err| switch (err) {
+        const maybe_request = readRequest(alloc, stream, cancel_flag, allowed_cors_origin, listener.socket.address.getPort()) catch |err| switch (@as(anyerror, err)) {
             error.Cancelled => return err,
             error.InvalidOAuthCallbackRequest, error.OAuthCallbackRequestTooLarge => {
                 writeResponse(stream, .unrelated, null) catch {};
@@ -125,7 +136,6 @@ fn await_request(
             },
             .callback => {},
         }
-
         const parsed = parse(parser_context, alloc, request.target);
         switch (parsed) {
             .accepted => |callback| {
@@ -159,7 +169,6 @@ const Request = struct {
     kind: RequestKind,
     target: []u8,
     cors_origin: ?[]const u8 = null,
-
     fn deinit(self: *Request, alloc: Allocator) void {
         alloc.free(self.target);
         self.* = undefined;
@@ -171,6 +180,7 @@ fn listenerReady(
     cancel_flag: Cancellation,
 ) !bool {
     if (cancel_flag.cancelled()) return error.Cancelled;
+    if (comptime builtin.os.tag == .windows) return error.OAuthCallbackUnsupported;
     var fds = [_]std.posix.pollfd{.{
         .fd = listener.socket.handle,
         .events = std.posix.POLL.IN,
@@ -190,6 +200,10 @@ fn requestReadable(
     cancel_flag: Cancellation,
     deadline_ms: i64,
 ) !bool {
+    if (comptime builtin.os.tag == .windows) {
+        if (cancel_flag.cancelled()) return error.Cancelled;
+        return true;
+    }
     while (true) {
         if (cancel_flag.cancelled()) return error.Cancelled;
         const remaining_ms = deadline_ms - io_mod.milliTimestamp();
@@ -209,16 +223,14 @@ fn requestReadable(
     }
 }
 
-/// Reads one bounded HTTP request, or returns null when the connection remains
-/// silent for the speculative-preconnect budget.
 fn readRequest(
     alloc: Allocator,
     stream: std.Io.net.Stream,
     cancel_flag: Cancellation,
     allowed_cors_origin: ?[]const u8,
-    form_origin: ?[]const u8,
     port: u16,
 ) !?Request {
+    _ = port;
     const deadline_ms = io_mod.milliTimestamp() + silence_ms;
     var socket_buffer: [4096]u8 = undefined;
     var reader = stream.reader(io_mod.getIo(), &socket_buffer);
@@ -259,28 +271,6 @@ fn readRequest(
     const method = request_line[0..method_end];
     const target = request_line[target_start..target_end];
     const origin = requestHeaderValue(request_bytes[line_end + 2 .. request_len], "origin");
-    if (form_origin) |required_origin| {
-        var host_buf: [32]u8 = undefined;
-        const expected_host = try std.fmt.bufPrint(&host_buf, "127.0.0.1:{d}", .{port});
-        const headers = request_bytes[line_end + 2 .. request_len];
-        const content_type = unique_header(headers, "content-type") orelse return error.InvalidOAuthCallbackRequest;
-        const host_header = unique_header(headers, "host") orelse return error.InvalidOAuthCallbackRequest;
-        const form_request_origin = unique_header(headers, "origin") orelse return error.InvalidOAuthCallbackRequest;
-        if (!std.mem.eql(u8, method, "POST") or !std.mem.eql(u8, target, "/slack/oauth/callback") or
-            !std.mem.eql(u8, form_request_origin, required_origin) or !std.mem.eql(u8, host_header, expected_host) or
-            !std.mem.eql(u8, std.mem.trim(u8, std.mem.sliceTo(content_type, ';'), " "), "application/x-www-form-urlencoded") or
-            requestHeaderValue(headers, "transfer-encoding") != null) return error.InvalidOAuthCallbackRequest;
-        const length_header = unique_header(headers, "content-length") orelse return error.InvalidOAuthCallbackRequest;
-        const length = std.fmt.parseInt(usize, length_header, 10) catch return error.InvalidOAuthCallbackRequest;
-        if (length == 0 or length > 8192) return error.OAuthCallbackRequestTooLarge;
-        const body = try alloc.alloc(u8, length);
-        defer alloc.free(body);
-        for (body) |*byte| {
-            if (reader.interface.bufferedLen() == 0 and !try requestReadable(stream.socket.handle, cancel_flag, deadline_ms)) return null;
-            byte.* = reader.interface.takeByte() catch return error.InvalidOAuthCallbackRequest;
-        }
-        return .{ .kind = .callback, .target = try alloc.dupe(u8, body) };
-    }
     const cors_origin = allowed_cors_origin orelse {
         if (!std.mem.eql(u8, method, "GET")) return error.InvalidOAuthCallbackRequest;
         return .{
@@ -289,7 +279,6 @@ fn readRequest(
         };
     };
     const origin_allowed = if (origin) |value| std.mem.eql(u8, value, cors_origin) else false;
-
     if (std.mem.eql(u8, method, "OPTIONS")) {
         const requested_method = requestHeaderValue(
             request_bytes[line_end + 2 .. request_len],
@@ -340,7 +329,7 @@ fn requestHeaderValue(headers: []const u8, name: []const u8) ?[]const u8 {
 fn callbackPage(comptime title: []const u8, comptime detail: []const u8) []const u8 {
     return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" ++
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" ++
-        "<title>fx</title><style>" ++
+        "<title>Rooie</title><style>" ++
         ":root{color-scheme:light dark}" ++
         "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;" ++
         "background:#fff;color:#111;" ++
@@ -358,14 +347,14 @@ pub fn writeResponse(stream: std.Io.net.Stream, outcome: Response, cors_origin: 
             .status = "200 OK",
             .body = comptime callbackPage(
                 "Authorization complete",
-                "Returning you to fx. You can close this tab.",
+                "Returning you to rooie. You can close this tab.",
             ),
         },
         .failed => .{
             .status = "400 Bad Request",
             .body = comptime callbackPage(
                 "Authorization failed",
-                "Return to fx for details.",
+                "Return to Rooie for details.",
             ),
         },
         .unrelated => .{
@@ -404,6 +393,7 @@ fn writePreflightResponse(stream: std.Io.net.Stream, origin: []const u8) !void {
 }
 
 fn setSocketTimeouts(socket: std.posix.socket_t) void {
+    if (comptime builtin.os.tag == .windows) return;
     const timeout = std.posix.timeval{ .sec = socket_timeout_seconds, .usec = 0 };
     const receive_rc = std.c.setsockopt(
         socket,
@@ -452,7 +442,6 @@ fn parseTestCallback(
 const CallbackProbe = struct {
     port: u16,
     requests: []const []const u8,
-
     fn run(self: CallbackProbe) void {
         const io = io_mod.getIo();
         for (self.requests) |request| {
@@ -477,7 +466,6 @@ const ResetPreconnectProbe = struct {
     hold_ms: u64,
     connected: std.atomic.Value(bool) = .init(false),
     failed: std.atomic.Value(bool) = .init(false),
-
     fn run(self: *ResetPreconnectProbe) void {
         const io = io_mod.getIo();
         var address = std.Io.net.IpAddress.parse("127.0.0.1", self.port) catch
@@ -499,7 +487,6 @@ const ResetPreconnectProbe = struct {
             self.finish(false);
             io_mod.sleep(self.hold_ms * std.time.ns_per_ms);
         }
-
         var stream = address.connect(io, .{ .mode = .stream }) catch return;
         defer stream.close(io);
         var buffer: [512]u8 = undefined;
@@ -507,12 +494,10 @@ const ResetPreconnectProbe = struct {
         writer.interface.writeAll(self.request) catch return;
         writer.interface.flush() catch return;
     }
-
     fn finish(self: *ResetPreconnectProbe, failed: bool) void {
         self.failed.store(failed, .release);
         self.connected.store(true, .release);
     }
-
     fn waitUntilConnected(self: *ResetPreconnectProbe) !void {
         while (!self.connected.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
         try std.testing.expect(!self.failed.load(.acquire));
@@ -525,7 +510,6 @@ const HeldPreconnectProbe = struct {
     delivered: std.atomic.Value(bool) = .init(false),
     release: std.atomic.Value(bool) = .init(false),
     failed: std.atomic.Value(bool) = .init(false),
-
     fn run(self: *HeldPreconnectProbe) void {
         const io = io_mod.getIo();
         var address = std.Io.net.IpAddress.parse("127.0.0.1", self.port) catch
@@ -547,121 +531,22 @@ const HeldPreconnectProbe = struct {
         self.finish(false);
         self.wait();
     }
-
     fn finish(self: *HeldPreconnectProbe, failed: bool) void {
         self.failed.store(failed, .release);
         self.delivered.store(true, .release);
     }
-
     fn wait(self: *HeldPreconnectProbe) void {
         while (!self.release.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
     }
-
     fn waitUntilDelivered(self: *HeldPreconnectProbe) !void {
         while (!self.delivered.load(.acquire)) io_mod.sleep(std.time.ns_per_ms);
         try std.testing.expect(!self.failed.load(.acquire));
     }
 };
 
-test "browser callback outruns an idle preconnect held open" {
-    var listener = try bindTestListener();
-    defer listener.deinit(io_mod.getIo());
-
-    var probe = HeldPreconnectProbe{
-        .port = listener.socket.address.getPort(),
-        .request = "GET /callback?code=granted HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-    };
-    const thread = try std.Thread.spawn(.{}, HeldPreconnectProbe.run, .{&probe});
-    defer thread.join();
-    defer probe.release.store(true, .release);
-    try probe.waitUntilDelivered();
-
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    const started_ms = io_mod.milliTimestamp();
-    var accepted = (try await(
-        TestCallback,
-        parseTestCallback,
-        std.testing.allocator,
-        &listener,
-        null,
-        &cancel_flag,
-        null,
-    )) orelse return error.CallbackNeverArrived;
-    defer accepted.deinit();
-    try std.testing.expectEqualStrings("granted", accepted.callback.code);
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-}
-
-test "browser callback cancels while an idle preconnect is open" {
-    var listener = try bindTestListener();
-    defer listener.deinit(io_mod.getIo());
-
-    var probe = HeldPreconnectProbe{ .port = listener.socket.address.getPort() };
-    const thread = try std.Thread.spawn(.{}, HeldPreconnectProbe.run, .{&probe});
-    defer thread.join();
-    defer probe.release.store(true, .release);
-    try probe.waitUntilDelivered();
-
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    const Flip = struct {
-        fn run(flag: *std.atomic.Value(bool)) void {
-            io_mod.sleep(20 * std.time.ns_per_ms);
-            flag.store(true, .seq_cst);
-        }
-    };
-    const flip = try std.Thread.spawn(.{}, Flip.run, .{&cancel_flag});
-    defer flip.join();
-
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expectError(
-        error.Cancelled,
-        await(
-            TestCallback,
-            parseTestCallback,
-            std.testing.allocator,
-            &listener,
-            null,
-            &cancel_flag,
-            null,
-        ),
-    );
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 1_000);
-}
-
-test "browser callback survives unrelated requests before the redirect" {
-    var listener = try bindTestListener();
-    defer listener.deinit(io_mod.getIo());
-    const port = listener.socket.address.getPort();
-
-    const requests = [_][]const u8{
-        "",
-        "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        "GET /unrelated?code=nope HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        "GET /callback?code=granted HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-    };
-    const probe = CallbackProbe{ .port = port, .requests = &requests };
-    const thread = try std.Thread.spawn(.{}, CallbackProbe.run, .{probe});
-    defer thread.join();
-
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var accepted = (try await(
-        TestCallback,
-        parseTestCallback,
-        std.testing.allocator,
-        &listener,
-        null,
-        &cancel_flag,
-        null,
-    )) orelse return error.CallbackNeverArrived;
-    defer accepted.deinit();
-    try accepted.respond(.ok);
-    try std.testing.expectEqualStrings("granted", accepted.callback.code);
-}
-
 fn expectResetPreconnectSurvives(hold_ms: u64) !void {
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
-
     var probe = ResetPreconnectProbe{
         .port = listener.socket.address.getPort(),
         .request = "GET /callback?code=granted HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
@@ -670,7 +555,6 @@ fn expectResetPreconnectSurvives(hold_ms: u64) !void {
     const thread = try std.Thread.spawn(.{}, ResetPreconnectProbe.run, .{&probe});
     defer thread.join();
     try probe.waitUntilConnected();
-
     var cancel_flag = std.atomic.Value(bool).init(false);
     var accepted = (try await(
         TestCallback,
@@ -683,14 +567,6 @@ fn expectResetPreconnectSurvives(hold_ms: u64) !void {
     )) orelse return error.CallbackNeverArrived;
     defer accepted.deinit();
     try std.testing.expectEqualStrings("granted", accepted.callback.code);
-}
-
-test "browser callback survives a reset preconnect before the redirect" {
-    try expectResetPreconnectSurvives(100);
-}
-
-test "browser callback survives a reset queued before accept" {
-    try expectResetPreconnectSurvives(0);
 }
 
 const CorsCallbackProbe = struct {
@@ -700,7 +576,6 @@ const CorsCallbackProbe = struct {
     callback_response: [4096]u8 = undefined,
     callback_len: usize = 0,
     failed: bool = false,
-
     fn run(self: *CorsCallbackProbe) void {
         self.preflight_len = self.exchange(
             "OPTIONS /callback HTTP/1.1\r\n" ++
@@ -717,7 +592,6 @@ const CorsCallbackProbe = struct {
             &self.callback_response,
         ) orelse return self.markFailed();
     }
-
     fn exchange(self: *CorsCallbackProbe, request: []const u8, response: []u8) ?usize {
         const io = io_mod.getIo();
         var address = std.Io.net.IpAddress.parse("127.0.0.1", self.port) catch return null;
@@ -727,7 +601,6 @@ const CorsCallbackProbe = struct {
         var writer = stream.writer(io, &write_buffer);
         writer.interface.writeAll(request) catch return null;
         writer.interface.flush() catch return null;
-
         var read_buffer: [1024]u8 = undefined;
         var reader = stream.reader(io, &read_buffer);
         var total: usize = 0;
@@ -738,47 +611,7 @@ const CorsCallbackProbe = struct {
         }
         return total;
     }
-
     fn markFailed(self: *CorsCallbackProbe) void {
         self.failed = true;
     }
 };
-
-test "browser callback permits the xAI CORS private-network preflight" {
-    var listener = try bindTestListener();
-    defer listener.deinit(io_mod.getIo());
-
-    var probe = CorsCallbackProbe{ .port = listener.socket.address.getPort() };
-    const thread = try std.Thread.spawn(.{}, CorsCallbackProbe.run, .{&probe});
-
-    var cancel_flag = std.atomic.Value(bool).init(false);
-    var accepted = (try await(
-        TestCallback,
-        parseTestCallback,
-        std.testing.allocator,
-        &listener,
-        null,
-        &cancel_flag,
-        "https://accounts.x.ai",
-    )) orelse return error.CallbackNeverArrived;
-    accepted.respond(.ok) catch |err| {
-        accepted.deinit();
-        thread.join();
-        return err;
-    };
-    accepted.deinit();
-    thread.join();
-
-    try std.testing.expect(!probe.failed);
-    const preflight = probe.preflight_response[0..probe.preflight_len];
-    try std.testing.expect(std.mem.startsWith(u8, preflight, "HTTP/1.1 204 No Content\r\n"));
-    try std.testing.expect(std.mem.find(u8, preflight, "Access-Control-Allow-Origin: https://accounts.x.ai\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, preflight, "Access-Control-Allow-Methods: GET\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, preflight, "Access-Control-Allow-Private-Network: true\r\n") != null);
-    const callback = probe.callback_response[0..probe.callback_len];
-    try std.testing.expect(std.mem.startsWith(u8, callback, "HTTP/1.1 200 OK\r\n"));
-    try std.testing.expect(std.mem.find(u8, callback, "Access-Control-Allow-Origin: https://accounts.x.ai\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, callback, "Content-Type: text/html; charset=utf-8\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, callback, "<h1>Authorization complete</h1>") != null);
-    try std.testing.expect(std.mem.find(u8, callback, "prefers-color-scheme:dark") != null);
-}

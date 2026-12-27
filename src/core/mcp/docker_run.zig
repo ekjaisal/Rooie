@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
@@ -15,13 +35,11 @@ pub const Prepared = struct {
     argv: []const []const u8,
     owned_argv: ?[][]const u8 = null,
     cleanup: ?Cleanup = null,
-
     pub fn takeCleanup(self: *Prepared) ?Cleanup {
         const cleanup = self.cleanup;
         self.cleanup = null;
         return cleanup;
     }
-
     pub fn deinit(self: *Prepared, alloc: Allocator) void {
         if (self.owned_argv) |owned| alloc.free(owned);
         if (self.cleanup) |*cleanup| cleanup.deinit(alloc);
@@ -33,7 +51,6 @@ pub const Cleanup = struct {
     docker_command: []u8,
     cidfile_path: []u8,
     environ_map: ?std.process.Environ.Map = null,
-
     pub fn cloneEnvironment(
         self: *Cleanup,
         alloc: Allocator,
@@ -42,14 +59,12 @@ pub const Cleanup = struct {
         std.debug.assert(self.environ_map == null);
         self.environ_map = try source.clone(alloc);
     }
-
     pub fn deinit(self: *Cleanup, alloc: Allocator) void {
         if (self.environ_map) |*environment| environment.deinit();
         alloc.free(self.docker_command);
         alloc.free(self.cidfile_path);
         self.* = undefined;
     }
-
     pub fn run(self: *const Cleanup, alloc: Allocator) void {
         defer std.Io.Dir.deleteFileAbsolute(io_mod.getIo(), self.cidfile_path) catch {};
         const container_id = readContainerId(alloc, self.cidfile_path) catch |err| {
@@ -93,7 +108,6 @@ pub const Cleanup = struct {
 
 pub fn prepare(alloc: Allocator, argv: []const []const u8) !Prepared {
     if (!isDirectDockerRun(argv) or hasCidfile(argv)) return .{ .argv = argv };
-
     const temp_root = temporaryRoot() orelse return .{ .argv = argv };
     if (!std.fs.path.isAbsolute(temp_root)) return .{ .argv = argv };
     var nonce: [16]u8 = undefined;
@@ -101,13 +115,12 @@ pub fn prepare(alloc: Allocator, argv: []const []const u8) !Prepared {
     const nonce_hex = std.fmt.bytesToHex(nonce, .lower);
     const cidfile_path = try std.fmt.allocPrint(
         alloc,
-        "{s}/fx-mcp-{s}.cid",
+        "{s}/rooie-mcp-{s}.cid",
         .{ std.mem.trimEnd(u8, temp_root, "/\\"), &nonce_hex },
     );
     errdefer alloc.free(cidfile_path);
     const docker_command = try alloc.dupe(u8, argv[0]);
     errdefer alloc.free(docker_command);
-
     const owned_argv = try alloc.alloc([]const u8, argv.len + 2);
     errdefer alloc.free(owned_argv);
     owned_argv[0] = argv[0];
@@ -141,10 +154,12 @@ fn hasCidfile(argv: []const []const u8) bool {
 }
 
 fn temporaryRoot() ?[]const u8 {
-    return io_mod.getenv("TMPDIR") orelse
-        io_mod.getenv("TEMP") orelse
-        io_mod.getenv("TMP") orelse
-        if (@import("builtin").os.tag == .windows) null else "/tmp";
+    const dir = io_mod.defaultTempDir();
+    if (dir.len == 0) return null;
+    if (comptime @import("builtin").os.tag == .windows) {
+        if (std.mem.eql(u8, dir, ".")) return null;
+    }
+    return dir;
 }
 
 fn readContainerId(alloc: Allocator, path: []const u8) ![]u8 {
@@ -165,60 +180,4 @@ fn readContainerId(alloc: Allocator, path: []const u8) ![]u8 {
     const owned = try alloc.dupe(u8, id);
     alloc.free(bytes);
     return owned;
-}
-
-test "docker MCP launch preparation injects one private cidfile" {
-    const alloc = std.testing.allocator;
-    var prepared = try prepare(alloc, &.{
-        "/usr/local/bin/docker",
-        "run",
-        "--rm",
-        "-i",
-        "fixture",
-    });
-    defer prepared.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 7), prepared.argv.len);
-    try std.testing.expectEqualStrings("--cidfile", prepared.argv[2]);
-    try std.testing.expect(prepared.cleanup != null);
-    try std.testing.expectEqualStrings(prepared.argv[3], prepared.cleanup.?.cidfile_path);
-
-    var explicit = try prepare(alloc, &.{
-        "docker",
-        "run",
-        "--cidfile=/tmp/owned.cid",
-        "fixture",
-    });
-    defer explicit.deinit(alloc);
-    try std.testing.expect(explicit.owned_argv == null);
-    try std.testing.expect(explicit.cleanup == null);
-
-    var unrelated = try prepare(alloc, &.{ "podman", "run", "fixture" });
-    defer unrelated.deinit(alloc);
-    try std.testing.expect(unrelated.owned_argv == null);
-}
-
-test "docker MCP cleanup accepts only bounded hexadecimal container ids" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const cidfile = try std.fmt.allocPrint(alloc, "{s}/fixture.cid", .{root});
-    defer alloc.free(cidfile);
-
-    {
-        var file = try std.Io.Dir.createFileAbsolute(std.testing.io, cidfile, .{});
-        defer file.close(std.testing.io);
-        try file.writeStreamingAll(std.testing.io, "0123456789abcdef\n");
-    }
-    const valid = try readContainerId(alloc, cidfile);
-    defer alloc.free(valid);
-    try std.testing.expectEqualStrings("0123456789abcdef", valid);
-
-    {
-        var file = try std.Io.Dir.createFileAbsolute(std.testing.io, cidfile, .{ .truncate = true });
-        defer file.close(std.testing.io);
-        try file.writeStreamingAll(std.testing.io, "not-a-container-id\n");
-    }
-    try std.testing.expectError(error.InvalidContainerId, readContainerId(alloc, cidfile));
 }

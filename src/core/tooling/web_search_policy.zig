@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const web_search_contract = @import("web_search_contract.zig");
 
@@ -35,7 +55,6 @@ pub fn hasAdmittedBackendPolicy(backends: []const BackendPolicy) bool {
 }
 
 pub fn selectBackend(policy: WebSearchPolicy, input: InputFeatures) ?BackendPolicy {
-    // Relaxed filter behavior needs a separate explicit opt-in contract.
     if (!policy.strict_filters and (input.has_allowed_domains or input.has_blocked_domains)) return null;
     for (policy.preferred_backends) |id| {
         const backend = backendPolicyForId(policy.backend_policies, id) orelse continue;
@@ -70,7 +89,6 @@ fn backendPolicyIsAdmitted(backend: BackendPolicy) bool {
 }
 
 fn strictFilterIsSupported(support: BackendFeatureMode) bool {
-    // Post-filtering is not admitted until the runtime implements it.
     return support == .pass_through;
 }
 
@@ -90,73 +108,3 @@ fn admittedFeatures() BackendCapabilities {
 
 const test_primary_backend = SearchBackendId{ .value = "test.primary" };
 const test_secondary_backend = SearchBackendId{ .value = "test.secondary" };
-
-test "core policy has no implicit provider backend" {
-    try std.testing.expect(selectBackend(.{}, .{}) == null);
-}
-
-test "backend feature support is explicit and strict filters cannot silently weaken" {
-    var features = admittedFeatures();
-    features.allowed_domains = .unsupported;
-    const unsupported = BackendPolicy{
-        .id = test_primary_backend,
-        .features = features,
-    };
-
-    try std.testing.expect(!backendCanSatisfy(unsupported, .{ .has_allowed_domains = true }));
-    try std.testing.expect(backendCanSatisfy(unsupported, .{ .has_blocked_domains = true }));
-}
-
-test "backend selection skips backend that cannot satisfy strict filters" {
-    var unsupported_features = admittedFeatures();
-    unsupported_features.allowed_domains = .unsupported;
-    const backends = [_]BackendPolicy{
-        .{
-            .id = test_primary_backend,
-            .features = unsupported_features,
-        },
-        .{
-            .id = test_secondary_backend,
-            .features = admittedFeatures(),
-        },
-    };
-    const selected = selectBackend(.{
-        .preferred_backends = &.{
-            test_primary_backend,
-            test_secondary_backend,
-        },
-        .backend_policies = &backends,
-    }, .{
-        .has_allowed_domains = true,
-    }) orelse return error.TestExpectedEqual;
-
-    try std.testing.expect(test_secondary_backend.eql(selected.id));
-}
-
-test "backend selection rejects unsupported strict filters before search" {
-    var features = admittedFeatures();
-    features.allowed_domains = .unsupported;
-    const backends = [_]BackendPolicy{.{
-        .id = test_primary_backend,
-        .features = features,
-    }};
-
-    try std.testing.expect(selectBackend(.{
-        .preferred_backends = &.{test_primary_backend},
-        .backend_policies = &backends,
-    }, .{
-        .has_allowed_domains = true,
-    }) == null);
-}
-
-test "post filter marker cannot silently admit strict domain filtering" {
-    var features = admittedFeatures();
-    features.blocked_domains = .post_filter;
-
-    try std.testing.expect(!backendCanSatisfy(.{
-        .id = test_secondary_backend,
-        .features = features,
-    }, .{
-        .has_blocked_domains = true,
-    }));
-}

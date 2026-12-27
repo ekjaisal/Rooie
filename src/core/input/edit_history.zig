@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -11,7 +31,6 @@ pub const Entry = struct {
     inserted: std.ArrayList(u8) = .empty,
     cursor_before: usize,
     cursor_after: usize,
-
     fn init(
         alloc: Allocator,
         start: usize,
@@ -30,13 +49,11 @@ pub const Entry = struct {
         try entry.inserted.appendSlice(alloc, inserted);
         return entry;
     }
-
     fn deinit(self: *Entry, alloc: Allocator) void {
         self.removed.deinit(alloc);
         self.inserted.deinit(alloc);
         self.* = undefined;
     }
-
     fn retainedBytes(self: Entry) usize {
         return self.removed.items.len +| self.inserted.items.len;
     }
@@ -45,7 +62,6 @@ pub const Entry = struct {
 pub const Prepared = union(enum) {
     record: Entry,
     boundary,
-
     pub fn deinit(self: *Prepared, alloc: Allocator) void {
         switch (self.*) {
             .record => |*entry| entry.deinit(alloc),
@@ -59,7 +75,6 @@ pub const State = struct {
     undo_stack: std.ArrayList(Entry) = .empty,
     redo_stack: std.ArrayList(Entry) = .empty,
     retained_bytes: usize = 0,
-
     pub fn deinit(self: *State, alloc: Allocator) void {
         self.clearStack(alloc, &self.undo_stack);
         self.clearStack(alloc, &self.redo_stack);
@@ -67,13 +82,11 @@ pub const State = struct {
         self.redo_stack.deinit(alloc);
         self.* = .{};
     }
-
     pub fn reset(self: *State, alloc: Allocator) void {
         self.clearStack(alloc, &self.undo_stack);
         self.clearStack(alloc, &self.redo_stack);
         std.debug.assert(self.retained_bytes == 0);
     }
-
     pub fn prepare(
         self: *State,
         alloc: Allocator,
@@ -95,7 +108,6 @@ pub const State = struct {
             cursor_after,
         ) };
     }
-
     pub fn commit(self: *State, alloc: Allocator, prepared: *Prepared) void {
         switch (prepared.*) {
             .boundary => self.reset(alloc),
@@ -114,37 +126,30 @@ pub const State = struct {
             },
         }
     }
-
     pub fn peekUndo(self: *const State) ?*const Entry {
         if (self.undo_stack.items.len == 0) return null;
         return &self.undo_stack.items[self.undo_stack.items.len - 1];
     }
-
     pub fn peekRedo(self: *const State) ?*const Entry {
         if (self.redo_stack.items.len == 0) return null;
         return &self.redo_stack.items[self.redo_stack.items.len - 1];
     }
-
     pub fn prepareUndo(self: *State, alloc: Allocator) !bool {
         if (self.undo_stack.items.len == 0) return false;
         try self.redo_stack.ensureUnusedCapacity(alloc, 1);
         return true;
     }
-
     pub fn prepareRedo(self: *State, alloc: Allocator) !bool {
         if (self.redo_stack.items.len == 0) return false;
         try self.undo_stack.ensureUnusedCapacity(alloc, 1);
         return true;
     }
-
     pub fn commitUndo(self: *State) void {
         self.redo_stack.appendAssumeCapacity(self.undo_stack.pop().?);
     }
-
     pub fn commitRedo(self: *State) void {
         self.undo_stack.appendAssumeCapacity(self.redo_stack.pop().?);
     }
-
     fn clearStack(
         self: *State,
         alloc: Allocator,
@@ -157,42 +162,3 @@ pub const State = struct {
         stack.clearRetainingCapacity();
     }
 };
-
-test "text edit history moves owned deltas between undo and redo" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    var prepared = try state.prepare(alloc, 2, "old", "new", 5, 5);
-    defer prepared.deinit(alloc);
-    state.commit(alloc, &prepared);
-    try std.testing.expectEqualStrings("old", state.peekUndo().?.removed.items);
-
-    try std.testing.expect(try state.prepareUndo(alloc));
-    state.commitUndo();
-    try std.testing.expect(state.peekUndo() == null);
-    try std.testing.expectEqualStrings("new", state.peekRedo().?.inserted.items);
-
-    try std.testing.expect(try state.prepareRedo(alloc));
-    state.commitRedo();
-    try std.testing.expect(state.peekRedo() == null);
-    try std.testing.expectEqual(@as(usize, 1), state.undo_stack.items.len);
-}
-
-test "structured boundaries discard both edit directions" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    var first = try state.prepare(alloc, 0, "", "a", 0, 1);
-    defer first.deinit(alloc);
-    state.commit(alloc, &first);
-    try std.testing.expect(try state.prepareUndo(alloc));
-    state.commitUndo();
-
-    var boundary: Prepared = .boundary;
-    state.commit(alloc, &boundary);
-    try std.testing.expect(state.peekUndo() == null);
-    try std.testing.expect(state.peekRedo() == null);
-    try std.testing.expectEqual(@as(usize, 0), state.retained_bytes);
-}

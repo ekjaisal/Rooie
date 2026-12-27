@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const model_context_encoding = @import("../shared/model_context_encoding.zig");
 const tool_dispatch = @import("tool_dispatch.zig");
@@ -7,7 +27,6 @@ const Allocator = std.mem.Allocator;
 
 const SelectInput = struct {
     name: []u8,
-
     fn deinit(self: *SelectInput, alloc: Allocator) void {
         alloc.free(self.name);
         self.* = .{ .name = &.{} };
@@ -22,7 +41,6 @@ pub fn decodeSelect(
         return .{ .failure = try ctx.allocator.dupe(u8, "Invalid mcp_select_tool arguments.") };
     };
     defer parsed.deinit();
-
     if (parsed.value != .object) {
         return .{ .failure = try ctx.allocator.dupe(u8, "Invalid mcp_select_tool arguments.") };
     }
@@ -32,7 +50,6 @@ pub fn decodeSelect(
     if (name_value != .string) {
         return .{ .failure = try ctx.allocator.dupe(u8, "mcp_select_tool requires an exact dynamic tool name.") };
     }
-
     const name = try ctx.allocator.dupe(u8, name_value.string);
     errdefer ctx.allocator.free(name);
     const input = try ctx.allocator.create(SelectInput);

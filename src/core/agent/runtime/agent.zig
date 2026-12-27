@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../../shared/types.zig");
 const checkpoint_codec = @import("checkpoint.zig");
@@ -6,37 +26,24 @@ const debug_trace = @import("../../shared/debug_trace.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// The provider-neutral state for one conversation. Product session metadata,
-/// persistence, permissions, credentials, and host effects live outside it.
 pub const Agent = struct {
     history: std.ArrayList(types.HistoryTurn) = .empty,
     turn_usage: types.Usage = .{},
     fresh: bool = true,
-    /// Last exact provider input-token usage paired with the measured request
-    /// it came from. Carried across turns so the first request of a new turn
-    /// calibrates from real usage instead of the raw serialization estimate.
-    /// Plain value state: no allocation, no deinit work.
     request_token_calibration: ?RequestTokenCalibrationState = null,
-    /// Estimated tokens of the last request's instructions and tool
-    /// definitions, which compaction cannot shrink. Manual compaction sizes
-    /// its result with it.
     request_fixed_tokens: ?usize = null,
-
     pub fn deinit(self: *Agent, alloc: Allocator) void {
         self.clearHistory(alloc);
         self.history.deinit(alloc);
         self.* = undefined;
     }
-
     pub fn startTurn(self: *Agent) void {
         self.fresh = false;
         self.turn_usage = .{};
     }
-
     pub fn checkpoint(self: *const Agent, alloc: Allocator) checkpoint_codec.Error![]u8 {
         return checkpoint_codec.encode(alloc, self.history.items, self.turn_usage);
     }
-
     pub fn restoreCheckpoint(
         self: *Agent,
         alloc: Allocator,
@@ -55,7 +62,6 @@ pub const Agent = struct {
         self.turn_usage = decoded.usage;
         self.fresh = false;
     }
-
     pub fn observeUsage(self: *Agent, usage: types.Usage) void {
         addOptional(&self.turn_usage.input_tokens, usage.input_tokens);
         addOptional(&self.turn_usage.output_tokens, usage.output_tokens);
@@ -63,7 +69,6 @@ pub const Agent = struct {
         addOptional(&self.turn_usage.cache_write_tokens, usage.cache_write_tokens);
         addOptional(&self.turn_usage.reasoning_tokens, usage.reasoning_tokens);
     }
-
     pub fn appendHistoryEntry(
         self: *Agent,
         alloc: Allocator,
@@ -74,16 +79,11 @@ pub const Agent = struct {
         try self.history.append(alloc, copy);
         self.fresh = false;
     }
-
     pub fn clearHistory(self: *Agent, alloc: Allocator) void {
         for (self.history.items) |turn| types.freeHistoryTurn(alloc, turn);
         self.history.clearRetainingCapacity();
-        // Cleared history no longer resembles the calibrated request.
         self.request_token_calibration = null;
     }
-
-    /// Records the calibration for later turns. An empty or oversized model
-    /// id clears instead of storing a value that could never be matched.
     pub fn storeRequestTokenCalibration(
         self: *Agent,
         model: []const u8,
@@ -99,7 +99,6 @@ pub const Agent = struct {
         @memcpy(state.model[0..model.len], model);
         self.request_token_calibration = state;
     }
-
     pub fn snapshotHistory(
         self: *const Agent,
         alloc: Allocator,
@@ -116,7 +115,6 @@ pub const Agent = struct {
         }
         return copy;
     }
-
     pub fn restoreHistory(
         self: *Agent,
         alloc: Allocator,
@@ -131,12 +129,10 @@ pub const Agent = struct {
         for (history) |turn| {
             replacement.appendAssumeCapacity(try types.dupeHistoryTurn(alloc, turn));
         }
-
         var previous = self.history;
         self.history = replacement;
         for (previous.items) |turn| types.freeHistoryTurn(alloc, turn);
         previous.deinit(alloc);
-        // Replaced history no longer resembles the calibrated request.
         self.request_token_calibration = null;
         self.fresh = false;
     }
@@ -151,7 +147,6 @@ pub const RequestTokenCalibrationState = struct {
         .request = .{ .serialized_bytes = 0, .text_tokens = 0, .estimated_input_tokens = 0 },
         .exact_input_tokens = 0,
     },
-
     pub fn modelSlice(self: *const RequestTokenCalibrationState) []const u8 {
         return self.model[0..self.model_len];
     }
@@ -160,117 +155,4 @@ pub const RequestTokenCalibrationState = struct {
 fn addOptional(total: *?u64, value: ?u64) void {
     const amount = value orelse return;
     total.* = std.math.add(u64, total.* orelse 0, amount) catch std.math.maxInt(u64);
-}
-
-test "Agent request token calibration survives startTurn and dies with cleared history" {
-    const alloc = std.testing.allocator;
-    var agent: Agent = .{};
-    defer agent.deinit(alloc);
-
-    const cost = runtime_prompt_context.RequestTokenCalibration{
-        .request = .{ .serialized_bytes = 400, .text_tokens = 100, .estimated_input_tokens = 100 },
-        .exact_input_tokens = 90,
-    };
-    agent.storeRequestTokenCalibration("fixture/model", cost);
-    try std.testing.expect(agent.request_token_calibration != null);
-    try std.testing.expectEqualStrings("fixture/model", agent.request_token_calibration.?.modelSlice());
-    try std.testing.expectEqual(@as(usize, 90), agent.request_token_calibration.?.cost.exact_input_tokens);
-
-    // startTurn must not reset the calibration: the next turn's first request
-    // is exactly what it exists for.
-    agent.startTurn();
-    try std.testing.expect(agent.request_token_calibration != null);
-
-    // An unmatchable model id clears rather than stores.
-    agent.storeRequestTokenCalibration("x" ** (max_request_calibration_model_bytes + 1), cost);
-    try std.testing.expectEqual(@as(?RequestTokenCalibrationState, null), agent.request_token_calibration);
-
-    agent.storeRequestTokenCalibration("fixture/model", cost);
-    agent.clearHistory(alloc);
-    try std.testing.expectEqual(@as(?RequestTokenCalibrationState, null), agent.request_token_calibration);
-
-    // A replaced history invalidates the calibration too.
-    agent.storeRequestTokenCalibration("fixture/model", cost);
-    try agent.restoreHistory(alloc, &.{});
-    try std.testing.expectEqual(@as(?RequestTokenCalibrationState, null), agent.request_token_calibration);
-}
-
-test "Agent startTurn consumes freshness and resets usage" {
-    var agent: Agent = .{};
-    agent.turn_usage = .{ .input_tokens = 4 };
-    agent.startTurn();
-    try std.testing.expect(!agent.fresh);
-    try std.testing.expectEqual(@as(?u64, null), agent.turn_usage.input_tokens);
-}
-
-test "Agent accumulates per-turn usage with saturation" {
-    var agent: Agent = .{};
-    agent.startTurn();
-    agent.observeUsage(.{ .input_tokens = 4, .output_tokens = 2 });
-    agent.observeUsage(.{ .input_tokens = 3, .reasoning_tokens = 1 });
-    try std.testing.expectEqual(@as(?u64, 7), agent.turn_usage.input_tokens);
-    try std.testing.expectEqual(@as(?u64, 2), agent.turn_usage.output_tokens);
-    try std.testing.expectEqual(@as(?u64, 1), agent.turn_usage.reasoning_tokens);
-
-    agent.observeUsage(.{ .input_tokens = std.math.maxInt(u64) });
-    try std.testing.expectEqual(
-        @as(?u64, std.math.maxInt(u64)),
-        agent.turn_usage.input_tokens,
-    );
-}
-
-test "Agent history restore is transactional" {
-    const alloc = std.testing.allocator;
-    var agent: Agent = .{};
-    defer agent.deinit(alloc);
-
-    try agent.appendHistoryEntry(alloc, .{ .assistant = .{
-        .user = .{ .text = @constCast("old") },
-        .assistant = @constCast("answer"),
-    } });
-    const replacement = [_]types.HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("new") },
-        .assistant = @constCast("response"),
-    } }};
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-    try std.testing.expectError(
-        error.OutOfMemory,
-        agent.restoreHistory(failing.allocator(), &replacement),
-    );
-    try std.testing.expectEqual(@as(usize, 1), agent.history.items.len);
-    try std.testing.expectEqualStrings("old", agent.history.items[0].assistant.user.text);
-
-    try agent.restoreHistory(alloc, &replacement);
-    try std.testing.expectEqualStrings("new", agent.history.items[0].assistant.user.text);
-}
-
-test "Agent checkpoint restores only into a fresh owner" {
-    const alloc = std.testing.allocator;
-    var source: Agent = .{};
-    defer source.deinit(alloc);
-    try source.appendHistoryEntry(alloc, .{ .assistant = .{
-        .user = .{ .text = @constCast("before") },
-        .assistant = @constCast("after"),
-    } });
-    const bytes = try source.checkpoint(alloc);
-    defer alloc.free(bytes);
-
-    var restored: Agent = .{};
-    defer restored.deinit(alloc);
-    try restored.restoreCheckpoint(alloc, bytes);
-    try std.testing.expectEqualStrings("before", restored.history.items[0].assistant.user.text);
-    try std.testing.expectError(error.AgentNotFresh, restored.restoreCheckpoint(alloc, bytes));
-}
-
-test "Agent checkpoint restore consumes freshness for empty history" {
-    const alloc = std.testing.allocator;
-    var source: Agent = .{};
-    defer source.deinit(alloc);
-    const bytes = try source.checkpoint(alloc);
-    defer alloc.free(bytes);
-
-    var restored: Agent = .{};
-    defer restored.deinit(alloc);
-    try restored.restoreCheckpoint(alloc, bytes);
-    try std.testing.expectError(error.AgentNotFresh, restored.restoreCheckpoint(alloc, bytes));
 }

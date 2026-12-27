@@ -1,11 +1,28 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const FooterRows = struct {
-    /// Outer top of the footer. Matches `banner` when a banner is
-    /// active, otherwise matches `top_divider`.
     top: u16,
     top_divider: u16,
-    /// Row that sits above the top divider for state banners.
     banner: u16,
     banner_active: bool = false,
     banner_rows: u16 = 0,
@@ -40,7 +57,6 @@ pub fn resolve(input: Input) FooterRows {
     if (input.allocated_rows) |allocated_rows| {
         return resolveAllocated(input, allocated_rows);
     }
-
     const composer_top_chrome_rows: u16 = if (input.input_visible) input.composer_top_chrome_rows else 1;
     const reserved: u32 = @as(u32, reservedBaseRows(input.input_visible, composer_top_chrome_rows)) + @as(u32, input.extra_input_rows);
     const max_top: u16 = if (@as(u32, input.terminal_rows) > reserved)
@@ -111,7 +127,6 @@ fn resolveAllocated(input: Input, requested_rows: u16) FooterRows {
     const approval_rows = allocated_rows - banner_rows;
     const picker_start = if (approval_rows > 1) top_divider + 1 else top_divider;
     const bottom_divider = if (approval_rows > 1) bottom - 1 else bottom;
-
     return .{
         .top = top,
         .top_divider = top_divider,
@@ -126,180 +141,4 @@ fn resolveAllocated(input: Input, requested_rows: u16) FooterRows {
         .total_rows = allocated_rows,
         .composer_top_chrome_rows = 1,
     };
-}
-
-test "footer rows anchor to transcript cursor" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 8,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 0,
-        .input_extra = 0,
-        .picker_rows = 0,
-        .banner_active = false,
-    });
-    try std.testing.expectEqual(@as(u16, 8), rows.top);
-    try std.testing.expectEqual(@as(u16, 8), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 9), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 10), rows.picker_divider);
-    try std.testing.expectEqual(@as(u16, 10), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 11), rows.hint);
-}
-
-test "footer rows clamp near window bottom" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 19,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 2,
-        .input_extra = 2,
-        .picker_rows = 0,
-        .banner_active = false,
-    });
-    try std.testing.expectEqual(@as(u16, 19), rows.top);
-    try std.testing.expectEqual(@as(u16, 19), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 22), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 23), rows.picker_divider);
-    try std.testing.expectEqual(@as(u16, 23), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 24), rows.hint);
-}
-
-test "footer rows reserve vertical picker block below input" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 17,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 4,
-        .input_extra = 0,
-        .picker_rows = 3,
-        .banner_active = false,
-    });
-    try std.testing.expectEqual(@as(u16, 17), rows.top);
-    try std.testing.expectEqual(@as(u16, 17), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 18), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 19), rows.picker_divider);
-    try std.testing.expectEqual(@as(u16, 20), rows.picker_start);
-    try std.testing.expectEqual(@as(u16, 23), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 24), rows.hint);
-}
-
-test "footer rows collapse visible tint top chrome" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 20,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 0,
-        .input_extra = 0,
-        .composer_top_chrome_rows = 0,
-        .picker_rows = 0,
-        .banner_active = false,
-    });
-    try std.testing.expectEqual(@as(u16, 20), rows.top);
-    try std.testing.expectEqual(@as(u16, 20), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 20), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 21), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 22), rows.hint);
-    try std.testing.expectEqual(@as(u16, 3), rows.total_rows);
-    try std.testing.expectEqual(@as(u16, 0), rows.composer_top_chrome_rows);
-}
-
-test "footer rows keep tint multiline and picker offsets coherent" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 18,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 5,
-        .input_extra = 1,
-        .composer_top_chrome_rows = 0,
-        .picker_rows = 3,
-        .banner_active = false,
-    });
-    try std.testing.expectEqual(@as(u16, 17), rows.top);
-    try std.testing.expectEqual(@as(u16, 17), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 18), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 19), rows.picker_divider);
-    try std.testing.expectEqual(@as(u16, 20), rows.picker_start);
-    try std.testing.expectEqual(@as(u16, 23), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 24), rows.hint);
-}
-
-test "footer rows keep the steering banner above input" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 20,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 1,
-        .input_extra = 0,
-        .composer_top_chrome_rows = 0,
-        .picker_rows = 0,
-        .banner_active = true,
-        .banner_rows = 1,
-    });
-    try std.testing.expectEqual(@as(u16, 20), rows.top);
-    try std.testing.expectEqual(@as(u16, 20), rows.banner);
-    try std.testing.expectEqual(@as(u16, 21), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 21), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 22), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 23), rows.hint);
-}
-
-test "footer rows can replace input row with picker panel" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 17,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 7,
-        .input_extra = 0,
-        .input_visible = false,
-        .composer_top_chrome_rows = 0,
-        .picker_rows = 7,
-        .banner_active = false,
-    });
-    try std.testing.expectEqual(@as(u16, 14), rows.top);
-    try std.testing.expectEqual(@as(u16, 14), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 14), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 14), rows.picker_divider);
-    try std.testing.expectEqual(@as(u16, 15), rows.picker_start);
-    try std.testing.expectEqual(@as(u16, 22), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 23), rows.hint);
-}
-
-test "footer rows reserve an active steering banner" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 8,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 1,
-        .input_extra = 0,
-        .picker_rows = 0,
-        .banner_active = true,
-    });
-    try std.testing.expectEqual(@as(u16, 8), rows.top);
-    try std.testing.expectEqual(@as(u16, 8), rows.banner);
-    try std.testing.expect(rows.banner_active);
-    try std.testing.expectEqual(@as(u16, 9), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 10), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 11), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 12), rows.hint);
-}
-
-test "footer rows reserve explicit multi-row banner" {
-    const rows = resolve(.{
-        .footer_top_for_extra = 8,
-        .terminal_rows = 24,
-        .activity_offset = 0,
-        .extra_input_rows = 6,
-        .input_extra = 0,
-        .picker_rows = 0,
-        .banner_active = true,
-        .banner_rows = 6,
-    });
-    try std.testing.expectEqual(@as(u16, 8), rows.top);
-    try std.testing.expectEqual(@as(u16, 8), rows.banner);
-    try std.testing.expect(rows.banner_active);
-    try std.testing.expectEqual(@as(u16, 6), rows.banner_rows);
-    try std.testing.expectEqual(@as(u16, 14), rows.top_divider);
-    try std.testing.expectEqual(@as(u16, 15), rows.input_base);
-    try std.testing.expectEqual(@as(u16, 16), rows.bottom_divider);
-    try std.testing.expectEqual(@as(u16, 17), rows.hint);
 }

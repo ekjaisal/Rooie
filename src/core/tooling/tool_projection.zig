@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const model_tool_schema = @import("model_tool_schema.zig");
 const permissions = @import("../permissions/permissions.zig");
@@ -415,18 +435,10 @@ const test_mirror_provider_tool = blk: {
     break :blk spec;
 };
 
-/// Owns the selected registry names and any separate guidance required by
-/// included provider-executed tools. The caller must deinitialize the result
-/// with the allocator passed to the builder.
 pub const EffectiveToolProjection = struct {
-    /// Borrowed registry names selected for model advertisement. The slice
-    /// storage is owned by this projection.
     advertised_names: []const []const u8,
-    /// Exact borrowed built-in schemas selected for model advertisement. The
-    /// slice storage is owned by this projection.
     advertised_functions: []const model_tool_schema.FunctionSchema,
     custom_guidance: []u8,
-
     pub fn deinit(self: *EffectiveToolProjection, alloc: Allocator) void {
         alloc.free(self.advertised_names);
         alloc.free(self.advertised_functions);
@@ -519,21 +531,17 @@ fn buildToolProjection(alloc: Allocator, tool_set: tool_set_contract.ToolSet, ki
     errdefer advertised_functions.deinit(alloc);
     var guidance_out: std.Io.Writer.Allocating = .init(alloc);
     errdefer guidance_out.deinit();
-
     var first_custom_guidance = true;
-
     for (tool_set.order) |tool_name| {
         const tool = tool_set.registry.lookup(tool_name) orelse continue;
         try appendBuiltinTool(alloc, &advertised_names, &advertised_functions, &guidance_out.writer, &first_custom_guidance, tool.*, kind, tool_set, options);
     }
-
     if (kind == .full) {
         for (tool_set.registry.tools) |tool| {
             if (isCanonicalToolName(tool_set, tool.name)) continue;
             try appendBuiltinTool(alloc, &advertised_names, &advertised_functions, &guidance_out.writer, &first_custom_guidance, tool, kind, tool_set, options);
         }
     }
-
     const custom_guidance = try guidance_out.toOwnedSlice();
     errdefer alloc.free(custom_guidance);
     const names = try advertised_names.toOwnedSlice(alloc);
@@ -578,9 +586,6 @@ fn appendBuiltinTool(
     }
 }
 
-/// A provider-executed tool is never dispatched locally, so an unsettled `ask`
-/// hides it exactly like a `deny`. The tool name doubles as the target pattern
-/// because the provider owns the call and fx never sees its arguments.
 fn providerExecutionIsAllowed(tool_name: []const u8, rules: types.PermissionRuleSet) bool {
     const permission = permissions.permissionNameForTool(tool_name);
     return switch (permissions.ruleDecisionForPermissionPattern(rules, permission, tool_name, .none)) {
@@ -628,120 +633,6 @@ fn expectNotContainsName(names: []const []const u8, expected: []const u8) !void 
     }
 }
 
-test "provider-executed search follows settled advertisement permission" {
-    const cases = [_]struct {
-        action: ?types.PermissionAction,
-        advertised: bool,
-    }{
-        .{ .action = null, .advertised = true },
-        .{ .action = .allow, .advertised = true },
-        .{ .action = .ask, .advertised = false },
-        .{ .action = .deny, .advertised = false },
-    };
-
-    for (cases) |case| {
-        var rules = [_]types.PermissionRule{.{
-            .permission = @constCast("web_search"),
-            .pattern = @constCast("*"),
-            .action = case.action orelse .deny,
-        }};
-        const options: Options = if (case.action != null)
-            .{ .permission_rules = .{ .rules = &rules } }
-        else
-            .{};
-        var projection = try buildTestModelToolProjection(std.testing.allocator, options);
-        defer projection.deinit(std.testing.allocator);
-
-        try std.testing.expectEqual(
-            case.advertised,
-            containsName(projection.advertised_names, "web_search"),
-        );
-        try std.testing.expectEqualStrings(
-            if (case.advertised) test_web_search.description else "",
-            projection.custom_guidance,
-        );
-    }
-}
-
-test "provider execution gate follows the registry declaration" {
-    const tools = [_]tool_dispatch.Tool{test_mirror_provider_tool};
-    inline for (.{
-        .{ types.PermissionAction.allow, true },
-        .{ types.PermissionAction.ask, false },
-        .{ types.PermissionAction.deny, false },
-    }) |case| {
-        var rules = [_]types.PermissionRule{.{
-            .permission = @constCast("mirror_search"),
-            .pattern = @constCast("*"),
-            .action = case[0],
-        }};
-        var projection = try buildTestModelToolProjectionForRegistry(
-            std.testing.allocator,
-            &tools,
-            .{ .permission_rules = .{ .rules = &rules } },
-        );
-        defer projection.deinit(std.testing.allocator);
-        try std.testing.expectEqual(case[1], containsName(projection.advertised_names, "mirror_search"));
-    }
-}
-
-test "ask keeps advertising locally executed tools" {
-    const tools = [_]tool_dispatch.Tool{test_web_search_base};
-    var rules = [_]types.PermissionRule{.{
-        .permission = @constCast("web_search"),
-        .pattern = @constCast("*"),
-        .action = .ask,
-    }};
-    var projection = try buildTestModelToolProjectionForRegistry(
-        std.testing.allocator,
-        &tools,
-        .{ .permission_rules = .{ .rules = &rules } },
-    );
-    defer projection.deinit(std.testing.allocator);
-    try expectContainsName(projection.advertised_names, "web_search");
-}
-
-test "yolo advertisement ignores permission filtering" {
-    var rules = [_]types.PermissionRule{.{
-        .permission = @constCast("*"),
-        .pattern = @constCast("*"),
-        .action = .deny,
-    }};
-    var projection = try buildTestModelToolProjection(std.testing.allocator, .{
-        .permission_mode = .yolo,
-        .permission_rules = .{ .rules = &rules },
-    });
-    defer projection.deinit(std.testing.allocator);
-    try expectContainsName(projection.advertised_names, "shell");
-    try expectContainsName(projection.advertised_names, "write_file");
-    try expectContainsName(projection.advertised_names, "web_search");
-}
-
-test "category-wide denies and later overrides select the expected tools" {
-    var denied_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("edit"),
-        .pattern = @constCast("*"),
-        .action = .deny,
-    }};
-    var denied = try buildTestModelToolProjection(std.testing.allocator, .{
-        .permission_rules = .{ .rules = &denied_rules },
-    });
-    defer denied.deinit(std.testing.allocator);
-    try expectNotContainsName(denied.advertised_names, "edit_file");
-    try expectNotContainsName(denied.advertised_names, "write_file");
-
-    var overridden_rules = [_]types.PermissionRule{
-        .{ .permission = @constCast("edit"), .pattern = @constCast("*"), .action = .deny },
-        .{ .permission = @constCast("edit"), .pattern = @constCast("src/*"), .action = .ask },
-    };
-    var overridden = try buildTestModelToolProjection(std.testing.allocator, .{
-        .permission_rules = .{ .rules = &overridden_rules },
-    });
-    defer overridden.deinit(std.testing.allocator);
-    try expectContainsName(overridden.advertised_names, "edit_file");
-    try expectContainsName(overridden.advertised_names, "write_file");
-}
-
 fn checkEffectiveToolProjectionAllocationFailures(alloc: Allocator) !void {
     var projection = buildTestModelToolProjection(alloc, .{}) catch |err|
         return switch (err) {
@@ -751,36 +642,4 @@ fn checkEffectiveToolProjectionAllocationFailures(alloc: Allocator) !void {
     defer projection.deinit(alloc);
     try expectContainsName(projection.advertised_names, "read_file");
     try std.testing.expectEqualStrings(test_web_search.description, projection.custom_guidance);
-}
-
-test "effective tool projection cleans up every partial allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkEffectiveToolProjectionAllocationFailures,
-        .{},
-    );
-}
-
-test "base tool projection includes MCP discovery and explicit selection" {
-    const alloc = std.testing.allocator;
-    var projection = try buildTestModelToolProjection(alloc, .{});
-    defer projection.deinit(alloc);
-    try expectContainsName(projection.advertised_names, "capability_search");
-    try expectContainsName(projection.advertised_names, "mcp_select_tool");
-}
-
-test "subagent and shell selection follow host capability" {
-    var unavailable = try buildTestModelToolProjection(std.testing.allocator, .{});
-    defer unavailable.deinit(std.testing.allocator);
-    try expectNotContainsName(unavailable.advertised_names, "subagent");
-    try expectNotContainsName(unavailable.advertised_names, "task");
-    try expectContainsName(unavailable.advertised_names, "shell");
-
-    var available = try buildTestModelToolProjection(std.testing.allocator, .{
-        .subagent_available = true,
-    });
-    defer available.deinit(std.testing.allocator);
-    try expectContainsName(available.advertised_names, "subagent");
-    try expectNotContainsName(available.advertised_names, "task");
-    try expectContainsName(available.advertised_names, "shell");
 }

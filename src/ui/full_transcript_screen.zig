@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const display_width = @import("../core/shared/display_width.zig");
@@ -27,253 +47,12 @@ const BuildCheckpoint = build_checkpoint.BuildCheckpoint;
 
 const PendingInputProbe = struct {
     polls: usize = 0,
-
     fn pending(context: *anyopaque) bool {
         const self: *PendingInputProbe = @ptrCast(@alignCast(context));
         self.polls += 1;
         return true;
     }
 };
-
-test "projection source index resolves direct tool and command associations" {
-    const alloc = std.testing.allocator;
-    const block_call_id = try alloc.dupe(u8, "command-7");
-    defer alloc.free(block_call_id);
-    const lookup_call_id = try alloc.dupe(u8, "command-7");
-    defer alloc.free(lookup_call_id);
-    var block = command_output_runtime.CommandOutputBlock{
-        .entry_id = 20,
-        .lifecycle_id = .{ .turn_id = 7, .call_id = block_call_id },
-        .retention_overflow = true,
-    };
-    try block.source_entry_ids.append(alloc, 21);
-    defer block.source_entry_ids.deinit(alloc);
-    const blocks = [_]command_output_runtime.CommandOutputBlock{block};
-    const details = [_]ToolDetailRecord{.{
-        .entry_id = 10,
-        .tool_name = @constCast("run_command"),
-        .lifecycle_id = .{ .turn_id = 7, .call_id = lookup_call_id },
-        .command_output_entry_id = 20,
-    }};
-
-    var index = try ProjectionSourceIndex.build(alloc, &details, &blocks, null);
-    defer index.deinit(alloc);
-
-    try std.testing.expect(index.detailForEntry(10) == &details[0]);
-    try std.testing.expectEqual(@as(?usize, 0), index.commandBlockIndexForEntry(20));
-    try std.testing.expectEqual(
-        @as(?usize, 0),
-        index.commandBlockIndexForLifecycle(.{ .turn_id = 7, .call_id = lookup_call_id }),
-    );
-    try std.testing.expectEqual(@as(?usize, 0), index.commandBlockIndexForDetail(&details[0]));
-    try std.testing.expect(index.commandSourceOwned(21));
-}
-
-test "interruptible full projection checks inside one oversized assistant entry" {
-    const alloc = std.testing.allocator;
-    var entries = [_]transcript_blocks.TranscriptEntry{.{ .assistant_turn = .{
-        .id = 1,
-        .segments = .{},
-    } }};
-    defer entries[0].assistant_turn.segments.deinit(alloc);
-    try entries[0].assistant_turn.segments.text.appendNTimes(alloc, 'x', 16 * 1024);
-
-    var probe = PendingInputProbe{};
-    var checkpoint = BuildCheckpoint.init(&probe, PendingInputProbe.pending);
-    try std.testing.expectError(
-        error.InputPending,
-        buildProjectionWithDiffResolverInterruptible(
-            alloc,
-            &entries,
-            &.{},
-            &.{},
-            .{},
-            80,
-            null,
-            null,
-            &checkpoint,
-        ),
-    );
-    try std.testing.expectEqual(@as(usize, 1), probe.polls);
-
-    var retry = try buildProjectionWithDiffResolverInterruptible(
-        alloc,
-        &entries,
-        &.{},
-        &.{},
-        .{},
-        80,
-        null,
-        null,
-        null,
-    );
-    defer retry.deinit(alloc);
-    var baseline = try buildProjectionWithDiffResolverInterruptible(
-        alloc,
-        &entries,
-        &.{},
-        &.{},
-        .{},
-        80,
-        null,
-        null,
-        null,
-    );
-    defer baseline.deinit(alloc);
-    const retry_bytes = try renderProjectionViewportSource(
-        alloc,
-        &retry,
-        null,
-        80,
-        std.math.maxInt(u16),
-        0,
-    );
-    defer alloc.free(retry_bytes);
-    const baseline_bytes = try renderProjectionViewportSource(
-        alloc,
-        &baseline,
-        null,
-        80,
-        std.math.maxInt(u16),
-        0,
-    );
-    defer alloc.free(baseline_bytes);
-    try std.testing.expectEqualStrings(baseline_bytes, retry_bytes);
-}
-
-test "interruptible full projection measurement checks inside one static segment" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{} };
-    defer projection.deinit(alloc);
-    const bytes = try alloc.alloc(u8, 16 * 1024);
-    @memset(bytes, 'x');
-    try projection.segments.append(alloc, .{ .static = bytes });
-
-    var probe = PendingInputProbe{};
-    var checkpoint = BuildCheckpoint.init(&probe, PendingInputProbe.pending);
-    try std.testing.expectError(
-        error.InputPending,
-        measureProjectionInterruptible(alloc, &projection, null, 80, &checkpoint),
-    );
-    try std.testing.expectEqual(@as(usize, 1), probe.polls);
-
-    const completed = try measureProjectionInterruptible(alloc, &projection, null, 80, null);
-    try std.testing.expect(completed.total_rows > 0);
-}
-
-test "interruptible stored result measurement preserves projection state" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const content = try alloc.alloc(u8, 16 * 1024);
-    defer alloc.free(content);
-    @memset(content, 'x');
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "interruptible-result",
-        "read_file",
-        content,
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{} };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = "preview",
-    } });
-
-    var probe = PendingInputProbe{};
-    var checkpoint = BuildCheckpoint.init(&probe, PendingInputProbe.pending);
-    try std.testing.expectError(
-        error.InputPending,
-        measureProjectionInterruptible(alloc, &projection, &capability, 80, &checkpoint),
-    );
-    const stored = projection.segments.items[0].stored_result;
-    try std.testing.expectEqual(StoredResultKind.tool_result, stored.kind);
-    try std.testing.expectEqualStrings(handle, stored.handle);
-    try std.testing.expect(stored.fallback_handle == null);
-    try std.testing.expect(!stored.unavailable);
-
-    var baseline = Projection{ .styles = .{} };
-    defer baseline.deinit(alloc);
-    try baseline.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = "preview",
-    } });
-    const retry_measurement = try measureProjection(alloc, &projection, &capability, 80);
-    const baseline_measurement = try measureProjection(alloc, &baseline, &capability, 80);
-    try std.testing.expectEqual(baseline_measurement.total_rows, retry_measurement.total_rows);
-    const retry = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        @intCast(retry_measurement.total_rows),
-        0,
-    );
-    defer alloc.free(retry);
-    const uninterrupted = try renderProjectionViewportSource(
-        alloc,
-        &baseline,
-        &capability,
-        80,
-        @intCast(baseline_measurement.total_rows),
-        0,
-    );
-    defer alloc.free(uninterrupted);
-    try std.testing.expectEqualStrings(uninterrupted, retry);
-}
-
-test "interruptible full projection rendering retries after cancellation" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{} };
-    defer projection.deinit(alloc);
-    const bytes = try alloc.alloc(u8, 16 * 1024);
-    @memset(bytes, 'x');
-    try projection.segments.append(alloc, .{ .static = bytes });
-    _ = try measureProjection(alloc, &projection, null, 80);
-
-    var probe = PendingInputProbe{};
-    var checkpoint = BuildCheckpoint.init(&probe, PendingInputProbe.pending);
-    try std.testing.expectError(
-        error.InputPending,
-        renderProjectionViewportSourceWithSelection(
-            alloc,
-            &projection,
-            null,
-            80,
-            std.math.maxInt(u16),
-            .{ .fixed_offset = 0 },
-            &checkpoint,
-            std.math.maxInt(usize),
-        ),
-    );
-
-    const completed = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        null,
-        80,
-        std.math.maxInt(u16),
-        0,
-    );
-    defer alloc.free(completed);
-    try std.testing.expect(completed.len > 0);
-}
 
 pub const FullDiffResolver = struct {
     context: *anyopaque,
@@ -306,7 +85,6 @@ const StoredResult = struct {
     unavailable: bool = false,
     required_replay_unavailable: bool = false,
     line_prefix: []const u8 = "  ",
-
     fn deinit(self: StoredResult, alloc: Allocator) void {
         if (self.retained_command_fallback) |bytes| alloc.free(bytes);
     }
@@ -315,7 +93,6 @@ const StoredResult = struct {
 const CommandArtifactReader = struct {
     file: session_child_store.ManagedFile,
     size: usize,
-
     fn deinit(self: *CommandArtifactReader) void {
         self.file.deinit();
         self.* = undefined;
@@ -327,7 +104,6 @@ const StoredResultReader = union(StoredResultKind) {
     command_result: result_store.ResultReader,
     command_artifact: CommandArtifactReader,
     command_replay: command_replay_store.Reader,
-
     fn deinit(self: *StoredResultReader) void {
         switch (self.*) {
             .tool_result => |*reader| reader.deinit(),
@@ -337,7 +113,6 @@ const StoredResultReader = union(StoredResultKind) {
         }
         self.* = undefined;
     }
-
     fn size(self: *const StoredResultReader) usize {
         return switch (self.*) {
             .tool_result => |reader| reader.size,
@@ -346,7 +121,6 @@ const StoredResultReader = union(StoredResultKind) {
             .command_replay => |reader| reader.size,
         };
     }
-
     fn readPage(
         self: *StoredResultReader,
         alloc: Allocator,
@@ -382,9 +156,6 @@ const ProjectionWindowStart = struct {
     checkpoint: ProjectionCheckpoint,
 };
 
-/// A width-rendered Ctrl-O document. Static transcript bytes and retained
-/// command fallbacks are owned by the projection; stored-result handles remain
-/// borrowed and are read through the session capability only on demand.
 pub const Projection = struct {
     segments: std.ArrayList(Segment) = .empty,
     anchor_segment_index: ?usize = null,
@@ -395,13 +166,11 @@ pub const Projection = struct {
     measured_total_rows: u32 = 0,
     measured_anchor_row: ?u32 = null,
     styles: transcript_blocks.Styles,
-
     fn invalidateMeasurement(self: *Projection) void {
         self.measurement_cols = null;
         self.measured_total_rows = 0;
         self.measured_anchor_row = null;
     }
-
     fn windowStart(self: *const Projection, cols: u16, start_row: u32) ProjectionWindowStart {
         const origin = ProjectionCheckpoint{
             .row = 0,
@@ -413,7 +182,6 @@ pub const Projection = struct {
         {
             return .{ .segment_index = 0, .checkpoint = origin };
         }
-
         var selected = ProjectionWindowStart{ .segment_index = 0, .checkpoint = origin };
         for (self.measured_segment_checkpoints.items, 0..) |checkpoint, index| {
             if (checkpoint.row > start_row) break;
@@ -424,7 +192,6 @@ pub const Projection = struct {
         }
         return selected;
     }
-
     pub fn deinit(self: *Projection, alloc: Allocator) void {
         for (self.segments.items) |segment| switch (segment) {
             .static => |bytes| alloc.free(bytes),
@@ -443,52 +210,17 @@ const ItemBoundary = struct {
     segment_index: usize,
 };
 
-test "projection applies actions by transcript position after lifecycle reposition" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{ .id = 2, .bytes = "second\n" } },
-        .{ .raw_bytes = .{ .id = 3, .bytes = "third\n" } },
-        .{ .raw_bytes = .{ .id = 1, .bytes = "old status\n" } },
-    };
-    const actions = [_]transcript_blocks.EntryRenderAction{
-        .keep,
-        .keep,
-        .{ .override = .{ .kind = .tool_status, .bytes = "new status\n" } },
-    };
-    var projection = try buildProjectionWithEntryActionsInterruptible(
-        alloc,
-        &entries,
-        &.{},
-        &.{},
-        .{},
-        80,
-        null,
-        null,
-        &actions,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const rendered = try renderProjectionViewportSource(alloc, &projection, null, 80, 10, 0);
-    defer alloc.free(rendered);
-
-    try std.testing.expect(std.mem.find(u8, rendered, "new status") != null);
-    try std.testing.expect(std.mem.find(u8, rendered, "old status") == null);
-}
-
 pub const ProjectionMeasurement = struct {
     total_rows: u32,
     anchor_row: ?u32,
     item_rows: []const transcript_presentation.ItemRow = &.{},
 };
 
-/// Owns the in-progress static writer while composing a Projection, so every
-/// build-time segment boundary transfers through one place.
 const ProjectionBuilder = struct {
     alloc: Allocator,
     projection: Projection,
     projection_cols: u16,
     out: std.Io.Writer.Allocating,
-
     fn init(
         alloc: Allocator,
         projection_styles: transcript_blocks.Styles,
@@ -501,26 +233,21 @@ const ProjectionBuilder = struct {
             .out = .init(alloc),
         };
     }
-
     fn deinit(self: *ProjectionBuilder) void {
         self.out.deinit();
         self.projection.deinit(self.alloc);
         self.* = undefined;
     }
-
     fn staticOut(self: *ProjectionBuilder) *std.Io.Writer.Allocating {
         return &self.out;
     }
-
     fn styles(self: *const ProjectionBuilder) transcript_blocks.Styles {
         return self.projection.styles;
     }
-
     fn markAnchor(self: *ProjectionBuilder) !void {
         try self.flushStatic();
         self.projection.anchor_segment_index = self.projection.segments.items.len;
     }
-
     fn markEntry(self: *ProjectionBuilder, entry_id: u32) !void {
         try self.flushStatic();
         try self.projection.item_boundaries.append(self.alloc, .{
@@ -528,13 +255,11 @@ const ProjectionBuilder = struct {
             .segment_index = self.projection.segments.items.len,
         });
     }
-
     fn appendStoredResult(self: *ProjectionBuilder, stored: StoredResult) !void {
         errdefer stored.deinit(self.alloc);
         try self.flushStatic();
         try self.projection.segments.append(self.alloc, .{ .stored_result = stored });
     }
-
     fn finish(self: *ProjectionBuilder) !Projection {
         try self.flushStatic();
         try self.projection.measured_item_rows.ensureTotalCapacity(
@@ -550,7 +275,6 @@ const ProjectionBuilder = struct {
         self.* = undefined;
         return projection;
     }
-
     fn flushStatic(self: *ProjectionBuilder) !void {
         if (self.out.written().len == 0) return;
         const bytes = try self.out.toOwnedSlice();
@@ -559,2878 +283,6 @@ const ProjectionBuilder = struct {
         self.out = .init(self.alloc);
     }
 };
-
-test "full projection replaces a compact command entry with the retained command block" {
-    const alloc = std.testing.allocator;
-
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{ .id = 1, .created_at_ms = 0, .bytes = @constCast("● Ran command\n"), .class = .tool_status } },
-        .{ .raw_bytes = .{ .id = 2, .created_at_ms = 0, .bytes = @constCast("│ first\n│ ... 2 command lines folded\n"), .class = .command_output } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{ .entry_id = 2 }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].lines.append(alloc, .{ .stream = .stdout, .text = try alloc.dupe(u8, "first\n") });
-    try blocks[0].lines.append(alloc, .{ .stream = .stdout, .text = try alloc.dupe(u8, "second\n") });
-    try blocks[0].lines.append(alloc, .{ .stream = .stderr, .text = try alloc.dupe(u8, "third\n") });
-    blocks[0].total_lines = blocks[0].lines.items.len;
-    blocks[0].retained_text_bytes = "first\n".len + "second\n".len + "third\n".len;
-
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_entry_id = 2,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        1,
-    );
-    defer projection.deinit(alloc);
-    const rendered = try renderProjectionViewportSource(alloc, &projection, null, 80, 12, 0);
-    defer alloc.free(rendered);
-
-    try std.testing.expect(std.mem.indexOf(u8, rendered, "│ first") != null);
-    try std.testing.expect(std.mem.indexOf(u8, rendered, "│ second") != null);
-    try std.testing.expect(std.mem.indexOf(u8, rendered, "│ third") != null);
-    try std.testing.expect(std.mem.indexOf(u8, rendered, "folded") == null);
-    try std.testing.expectEqual(@as(?u32, 0), (try measureProjection(alloc, &projection, null, 80)).anchor_row);
-}
-
-test "full projection wraps retained command records with a gutter on every physical row" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("│ compact\n"),
-        .class = .command_output,
-    } }};
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{ .entry_id = 1 }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "paragraph words"),
-    });
-    blocks[0].total_lines = 1;
-    blocks[0].retained_text_bytes = "paragraph words".len;
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &.{},
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        16,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 16, 8, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "│ paragraph\n│ words\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "│ paragraph words") == null);
-}
-
-test "full projection keeps noncontiguous retained command records at source entries" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .subagent_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact first\n"),
-            .class = .command_output,
-        } },
-        .{ .raw_bytes = .{
-            .id = 3,
-            .created_at_ms = 0,
-            .bytes = @constCast("UNRELATED_NOTICE\n"),
-            .class = .subagent_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 4,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact second\n"),
-            .class = .command_output,
-        } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{ .entry_id = 2 }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].source_entry_ids.appendSlice(alloc, &.{ 2, 4 });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "FULL_FIRST"),
-        .record_ordinal = 0,
-        .entry_id = 2,
-        .terminated = true,
-    });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stderr,
-        .text = try alloc.dupe(u8, "FULL_SECOND"),
-        .record_ordinal = 1,
-        .entry_id = 4,
-        .terminated = true,
-    });
-    blocks[0].total_lines = 2;
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(u8, "exit_code=0\n<stdout>\nSTORED_DUPLICATE\n</stdout>\n"),
-        .command_output_entry_id = 2,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 20, 0);
-    defer alloc.free(source);
-    const first = std.mem.indexOf(u8, source, "FULL_FIRST") orelse return error.TestExpectedFirstRecord;
-    const notice = std.mem.indexOf(u8, source, "UNRELATED_NOTICE") orelse return error.TestExpectedNotice;
-    const second = std.mem.indexOf(u8, source, "FULL_SECOND") orelse return error.TestExpectedSecondRecord;
-    try std.testing.expect(first < notice and notice < second);
-    try std.testing.expect(std.mem.indexOf(u8, source, "STORED_DUPLICATE") == null);
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, source, "  result"));
-}
-
-test "full projection matches file details to full diffs by marker and lifecycle" {
-    const alloc = std.testing.allocator;
-    const compact_first = try @import("../core/output/diff.zig").wrapWithMarkers(
-        alloc,
-        101,
-        "\x1b[38;5;252m  │ \x1b[38;5;203m1 -\x1b[38;5;252m ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnCOMPACT_FIRST_TAIL\x1b[0m\n",
-    );
-    defer alloc.free(compact_first);
-    const compact_second = try @import("../core/output/diff.zig").wrapWithMarkers(
-        alloc,
-        102,
-        "\x1b[38;5;252m  │ \x1b[38;5;77m1 +\x1b[38;5;252m ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnCOMPACT_SECOND_TAIL\x1b[0m\n",
-    );
-    defer alloc.free(compact_second);
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{ .id = 1, .created_at_ms = 0, .bytes = @constCast("● Write first.txt\n"), .class = .tool_status } },
-        .{ .raw_bytes = .{ .id = 2, .created_at_ms = 0, .bytes = compact_first, .class = .diff_block } },
-        .{ .raw_bytes = .{ .id = 3, .created_at_ms = 0, .bytes = @constCast("● Write second.txt\n"), .class = .tool_status } },
-        .{ .raw_bytes = .{ .id = 4, .created_at_ms = 0, .bytes = compact_second, .class = .diff_block } },
-    };
-    var details = [_]ToolDetailRecord{
-        .{
-            .entry_id = 1,
-            .tool_name = try alloc.dupe(u8, "write_file"),
-            .arguments_json = try alloc.dupe(u8, "{\"content\":\"RAW_FIRST\\\\n\"}"),
-            .lifecycle_id = .{ .turn_id = 41, .call_id = try alloc.dupe(u8, "first") },
-        },
-        .{
-            .entry_id = 3,
-            .tool_name = try alloc.dupe(u8, "write_file"),
-            .arguments_json = try alloc.dupe(u8, "{\"content\":\"RAW_SECOND\\\\n\"}"),
-            .lifecycle_id = .{ .turn_id = 41, .call_id = try alloc.dupe(u8, "second") },
-        },
-    };
-    defer for (&details) |*detail| detail.deinit(alloc);
-
-    const Resolver = struct {
-        const full_first = "\x1b[38;5;252m  │ \x1b[38;5;203m1 -\x1b[38;5;252m ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnFULL_FIRST_TAIL\x1b[0m\n";
-
-        fn fullForMarker(_: *anyopaque, id: u32) ?[]const u8 {
-            return if (id == 101) full_first else null;
-        }
-
-        fn hasFullForLifecycle(_: *anyopaque, lifecycle_id: types.ToolLifecycleId) bool {
-            return lifecycle_id.turn_id == 41 and std.mem.eql(u8, lifecycle_id.call_id, "first");
-        }
-    };
-    var resolver_context: u8 = 0;
-    const styles: transcript_blocks.Styles = .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" };
-    var projection = try buildProjectionWithResolver(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        styles,
-        48,
-        null,
-        .{
-            .context = &resolver_context,
-            .full_for_marker = Resolver.fullForMarker,
-            .has_full_for_lifecycle = Resolver.hasFullForLifecycle,
-        },
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, null, 48);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 48, @intCast(measurement.total_rows), 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "  │     FULL_FIRST_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "COMPACT_FIRST_TAIL") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "RAW_FIRST") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "  │     COMPACT_SECOND_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "RAW_SECOND") != null);
-
-    var wide_projection = try buildProjectionWithResolver(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        styles,
-        120,
-        null,
-        .{
-            .context = &resolver_context,
-            .full_for_marker = Resolver.fullForMarker,
-            .has_full_for_lifecycle = Resolver.hasFullForLifecycle,
-        },
-    );
-    defer wide_projection.deinit(alloc);
-    const wide_measurement = try measureProjection(alloc, &wide_projection, null, 120);
-    const wide_source = try renderProjectionViewportSource(
-        alloc,
-        &wide_projection,
-        null,
-        120,
-        @intCast(wide_measurement.total_rows),
-        0,
-    );
-    defer alloc.free(wide_source);
-
-    try std.testing.expect(std.mem.indexOf(u8, wide_source, "FULL_FIRST_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, wide_source, "COMPACT_SECOND_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, wide_source, "  │     ") == null);
-    try std.testing.expect(std.mem.indexOf(u8, wide_source, "RAW_SECOND") != null);
-}
-
-test "full projection preserves inline block gaps around expanded tool detail" {
-    const alloc = std.testing.allocator;
-    var entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .user_turn = .{ .id = 1, .turn = .{
-            .text = try alloc.dupe(u8, "Read the config."),
-            .images = try alloc.alloc(types.ImageAttachment, 0),
-        } } },
-        .{ .assistant_turn = .{ .id = 2, .segments = .{} } },
-        .{ .raw_bytes = .{
-            .id = 3,
-            .bytes = try alloc.dupe(u8, "● Read config\n"),
-            .class = .subagent_status,
-        } },
-        .{ .assistant_turn = .{ .id = 4, .segments = .{} } },
-    };
-    defer for (&entries) |*entry| entry.deinit(alloc);
-    try entries[1].assistant_turn.segments.text.appendSlice(alloc, "Summary before tool");
-    try entries[3].assistant_turn.segments.text.appendSlice(alloc, "Summary after tool");
-
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 3,
-        .tool_name = try alloc.dupe(u8, "read_file"),
-        .arguments_json = try alloc.dupe(u8, "{\"path\":\"config\"}"),
-        .result = try alloc.dupe(u8, "value"),
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 20, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "\n\n  Summary before tool") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "  value\n\n  Summary after tool") != null);
-}
-
-test "full tool detail keeps wrapped rails primary while output stays secondary" {
-    const alloc = std.testing.allocator;
-    const styles = transcript_blocks.Styles{
-        .reset_style = "<reset>",
-        .dim_style = "<dim>",
-    };
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-
-    try appendTerminalSafeToolOutput(
-        &out.writer,
-        alloc,
-        styles,
-        "alpha beta gamma delta",
-        16,
-    );
-
-    try std.testing.expectEqualStrings(
-        "<reset>│<dim>  alpha beta<reset>\n" ++
-            "<reset>│<dim>  gamma delta<reset>\n",
-        out.written(),
-    );
-}
-
-test "full projection retains consecutive in-memory tool details" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{ .id = 1, .created_at_ms = 0, .bytes = @constCast("● Listed .\n"), .class = .tool_status } },
-        .{ .raw_bytes = .{ .id = 2, .created_at_ms = 0, .bytes = @constCast("● Read README.md\n"), .class = .tool_status } },
-    };
-    var details = [_]ToolDetailRecord{
-        .{
-            .entry_id = 1,
-            .tool_name = try alloc.dupe(u8, "glob_files"),
-            .arguments_json = try alloc.dupe(u8, "{\"path\":\".\"}"),
-            .result = try alloc.dupe(u8, "LIST_FULL_DETAIL_MARKER"),
-        },
-        .{
-            .entry_id = 2,
-            .tool_name = try alloc.dupe(u8, "read_file"),
-            .arguments_json = try alloc.dupe(u8, "{\"path\":\"README.md\"}"),
-            .result = try alloc.dupe(u8, "READ_FULL_DETAIL_MARKER"),
-        },
-    };
-    defer for (&details) |*detail| detail.deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 24, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "LIST_FULL_DETAIL_MARKER") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "READ_FULL_DETAIL_MARKER") != null);
-}
-
-test "full projection applies modern width clipping to a tool status" {
-    const alloc = std.testing.allocator;
-    var entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .bytes = try alloc.dupe(u8, "● Searched a deliberately long query that reaches FULL_STATUS_TAIL\n"),
-        .class = .tool_status,
-    } }};
-    defer entries[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &.{},
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        24,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 24, 8, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "FULL_STATUS_TAIL") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "…") != null);
-}
-
-test "full projection preserves semantic arguments clipped from a tool heading" {
-    const alloc = std.testing.allocator;
-    const command = "printf a deliberately long command with FULL_ARGUMENT_TAIL";
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .bytes = @constCast("● Ran printf a deliberately long command with FULL_ARGUMENT_TAIL\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "terminal"),
-        .captured_command = true,
-        .arguments_json = try std.fmt.allocPrint(
-            alloc,
-            "{{\"action\":\"exec\",\"command\":\"{s}\",\"profile\":\"clean\"}}",
-            .{command},
-        ),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        24,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, null, 24);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        null,
-        24,
-        @intCast(measurement.total_rows),
-        0,
-    );
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "command: printf") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "FULL_ARGUMENT_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "action: exec") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "profile: clean") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "{\"command\"") == null);
-}
-
-test "stored result projection streams terminal-safe head middle and tail pages" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    var content: std.ArrayList(u8) = .empty;
-    defer content.deinit(alloc);
-    try content.appendSlice(alloc, "HEAD-SENTINEL ");
-    try content.appendNTimes(alloc, 'x', result_store.full_read_chunk_bytes - 16);
-    try content.appendSlice(alloc, "\x1b[31m\xf0\x9f\x98\x80");
-    const half_result_bytes = 4 * 1024 * 1024;
-    try content.appendNTimes(alloc, 'x', half_result_bytes - content.items.len);
-    try content.appendSlice(alloc, "MIDDLE-SENTINEL");
-    try content.appendNTimes(alloc, 'x', half_result_bytes);
-    try content.appendSlice(alloc, "TAIL-SENTINEL");
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "paged-detail",
-        "read_file",
-        content.items,
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "before\n") });
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = "preview",
-    } });
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "after\n") });
-
-    const measurement = try measureProjection(alloc, &projection, &capability, 24);
-    try std.testing.expect(measurement.total_rows > 3);
-
-    var bounded_memory: [512 * 1024]u8 = undefined;
-    var bounded_alloc = std.heap.FixedBufferAllocator.init(&bounded_memory);
-    const bounded_measurement = try measureProjection(
-        bounded_alloc.allocator(),
-        &projection,
-        &capability,
-        24,
-    );
-    try std.testing.expectEqual(measurement.total_rows, bounded_measurement.total_rows);
-
-    const tail = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        24,
-        3,
-        measurement.total_rows - 3,
-    );
-    defer alloc.free(tail);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "TAIL-SENTINEL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "after") != null);
-
-    // Every physical row reserves the two-cell result prefix. Escaping ESC
-    // adds three cells while the four-byte emoji occupies two, so the marker
-    // begins one content cell past its raw byte offset.
-    const middle_marker_row = @as(u32, 1) +
-        @as(u32, @intCast((half_result_bytes + 1) / (24 - 2)));
-    const middle = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        24,
-        3,
-        middle_marker_row,
-    );
-    defer alloc.free(middle);
-    try std.testing.expect(std.mem.indexOf(u8, middle, "MIDDL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, middle, "E-SENTINEL") != null);
-
-    const head = try renderProjectionViewportSource(alloc, &projection, &capability, 24, 3, 0);
-    defer alloc.free(head);
-    try std.testing.expect(std.mem.indexOf(u8, head, "before") != null);
-    try std.testing.expect(std.mem.indexOf(u8, head, "HEAD-SENTINEL") != null);
-}
-
-test "stored Unicode result remains pageable at the minimum projection width" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    var content: std.ArrayList(u8) = .empty;
-    defer content.deinit(alloc);
-    try content.appendSlice(alloc, "MIN_WIDTH_HEAD_");
-    for (0..8_192) |_| try content.appendSlice(alloc, "👩‍💻界é");
-    try content.appendSlice(alloc, "_MIN_WIDTH_TAIL");
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "minimum-width-unicode",
-        "read_file",
-        content.items,
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{} };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = null,
-        .line_prefix = "│  ",
-    } });
-
-    var bounded_memory: [512 * 1024]u8 = undefined;
-    var bounded = std.heap.FixedBufferAllocator.init(&bounded_memory);
-    const measurement = try measureProjection(
-        bounded.allocator(),
-        &projection,
-        &capability,
-        1,
-    );
-    try std.testing.expect(measurement.total_rows > 8_192);
-
-    const head = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        1,
-        32,
-        0,
-    );
-    defer alloc.free(head);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(head));
-    try std.testing.expect(std.mem.indexOf(u8, head, "MIN_WIDTH_HEAD") != null);
-
-    const tail = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        1,
-        32,
-        measurement.total_rows -| 32,
-    );
-    defer alloc.free(tail);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(tail));
-    try std.testing.expect(std.mem.indexOf(u8, tail, "MIN_WIDTH_TAIL") != null);
-}
-
-test "stored result projection preserves line breaks" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "multiline-detail",
-        "read_file",
-        "<path>README.md</path>\n<content>\nFIRST_RESULT_LINE\nSECOND_RESULT_LINE\nTHIRD_RESULT_LINE\n</content>",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = null,
-    } });
-
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    try std.testing.expectEqual(@as(u32, 3), measurement.total_rows);
-
-    const source = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 3, 0);
-    defer alloc.free(source);
-    try std.testing.expect(std.mem.indexOf(u8, source, "FIRST_RESULT_LINE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "SECOND_RESULT_LINE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "THIRD_RESULT_LINE") != null);
-}
-
-test "stored tool result repeats its rail on every physical wrap row" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "wrapped-detail",
-        "grep_files",
-        "alpha beta gamma delta epsilon zeta",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{} };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = null,
-        .line_prefix = "│  ",
-    } });
-
-    const measurement = try measureProjection(alloc, &projection, &capability, 16);
-    try std.testing.expect(measurement.total_rows > 1);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        16,
-        @intCast(measurement.total_rows),
-        0,
-    );
-    defer alloc.free(source);
-
-    try std.testing.expectEqual(
-        @as(usize, measurement.total_rows),
-        std.mem.count(u8, source, "│"),
-    );
-}
-
-test "projection measurement cache is reused at one width and recomputed after resize" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{} };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{
-        .static = try alloc.dupe(u8, "12345678901234567890\nsecond\n"),
-    });
-
-    const narrow = try measureProjection(alloc, &projection, null, 10);
-    try std.testing.expectEqual(@as(?u16, 10), projection.measurement_cols);
-    const cached = try measureProjection(alloc, &projection, null, 10);
-    try std.testing.expectEqual(narrow.total_rows, cached.total_rows);
-    try std.testing.expectEqual(@as(?u16, 10), projection.measurement_cols);
-
-    const wide = try measureProjection(alloc, &projection, null, 20);
-    try std.testing.expect(wide.total_rows < narrow.total_rows);
-    try std.testing.expectEqual(@as(?u16, 20), projection.measurement_cols);
-}
-
-test "measured segment checkpoints preserve viewport bytes from a full walk" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    for ([_][]const u8{
-        "row-0\nrow-1\nrow-2\n",
-        "\x1b[31mmid",
-        "dle\x1b[0m\nrow-4 wide \xe7\x95\x8c\n",
-        "row-5\nrow-6\n",
-    }) |bytes| {
-        try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, bytes) });
-    }
-    try projection.measured_segment_checkpoints.ensureTotalCapacity(
-        alloc,
-        projection.segments.items.len,
-    );
-
-    for (0..7) |offset| {
-        _ = try measureProjection(alloc, &projection, null, 12);
-        const accelerated = try renderProjectionViewportSource(
-            alloc,
-            &projection,
-            null,
-            12,
-            2,
-            @intCast(offset),
-        );
-        defer alloc.free(accelerated);
-
-        projection.invalidateMeasurement();
-        const full_walk = try renderProjectionViewportSource(
-            alloc,
-            &projection,
-            null,
-            12,
-            2,
-            @intCast(offset),
-        );
-        defer alloc.free(full_walk);
-        try std.testing.expectEqualStrings(full_walk, accelerated);
-    }
-
-    _ = try measureProjection(alloc, &projection, null, 12);
-    try std.testing.expect(projection.windowStart(12, 4).segment_index > 0);
-}
-
-test "viewport selector receives the same-walk measurement and its offset picks the window" {
-    const alloc = std.testing.allocator;
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "one\ntwo\n") });
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "three\nfour\n") });
-    projection.anchor_segment_index = 1;
-
-    const Recorder = struct {
-        calls: u32 = 0,
-        measurement: ?ProjectionMeasurement = null,
-        visible_rows: ?u16 = null,
-
-        fn selectOffset(context: *anyopaque, measurement: ProjectionMeasurement, visible_rows: u16) u32 {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            self.calls += 1;
-            self.measurement = measurement;
-            self.visible_rows = visible_rows;
-            return measurement.anchor_row.?;
-        }
-    };
-    var recorder = Recorder{};
-
-    const selected = try renderProjectionViewportSourceWithSelector(alloc, &projection, null, 80, 2, .{
-        .context = &recorder,
-        .select_offset = Recorder.selectOffset,
-    });
-    defer alloc.free(selected);
-
-    try std.testing.expectEqual(@as(u32, 1), recorder.calls);
-    try std.testing.expectEqual(@as(u32, 4), recorder.measurement.?.total_rows);
-    try std.testing.expectEqual(@as(?u32, 2), recorder.measurement.?.anchor_row);
-    try std.testing.expectEqual(@as(?u16, 2), recorder.visible_rows);
-
-    const direct = try renderProjectionViewportSource(alloc, &projection, null, 80, 2, 2);
-    defer alloc.free(direct);
-    try std.testing.expectEqualStrings(direct, selected);
-}
-
-test "viewport selector sees the degraded measurement when a stored segment is unavailable" {
-    const alloc = std.testing.allocator;
-
-    const dim = "\x1b[38;5;245m";
-    const reset = "\x1b[39m";
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = reset,
-        .dim_style = dim,
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "head\n") });
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = "missing-handle",
-        .preview = "preview-line",
-        .line_prefix = "│  ",
-    } });
-
-    const Recorder = struct {
-        calls: u32 = 0,
-        measurement: ?ProjectionMeasurement = null,
-        visible_rows: ?u16 = null,
-
-        fn selectOffset(context: *anyopaque, measurement: ProjectionMeasurement, visible_rows: u16) u32 {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            self.calls += 1;
-            self.measurement = measurement;
-            self.visible_rows = visible_rows;
-            return 0;
-        }
-    };
-    var recorder = Recorder{};
-
-    const selected = try renderProjectionViewportSourceWithSelector(alloc, &projection, null, 80, 8, .{
-        .context = &recorder,
-        .select_offset = Recorder.selectOffset,
-    });
-    defer alloc.free(selected);
-
-    // The unreadable segment degrades during the measure walk, so the selector
-    // must be handed the post-degrade totals, not the pre-degrade document.
-    const post_degrade = try measureProjection(alloc, &projection, null, 80);
-    try std.testing.expectEqual(@as(u32, 1), recorder.calls);
-    try std.testing.expectEqual(post_degrade.total_rows, recorder.measurement.?.total_rows);
-    try std.testing.expectEqual(@as(?u16, 8), recorder.visible_rows);
-    try std.testing.expect(std.mem.indexOf(u8, selected, "preview-line") != null);
-    try std.testing.expect(std.mem.indexOf(u8, selected, "Full saved result unavailable.") != null);
-    try std.testing.expect(std.mem.indexOf(u8, selected, dim ++ "│") == null);
-    try std.testing.expect(std.mem.indexOf(u8, selected, reset ++ "│" ++ dim ++ "  preview-line" ++ reset) != null);
-    try std.testing.expect(std.mem.indexOf(u8, selected, reset ++ "│" ++ dim ++ "  Full saved result unavailable." ++ reset) != null);
-}
-
-test "a window walk degrade re-selects the offset in the same frame" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "degrade-detail",
-        "read_file",
-        "STORED_LINE_ONE\nSTORED_LINE_TWO\nSTORED_LINE_THREE\n",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "head\n") });
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = "stored-preview",
-    } });
-
-    const Saboteur = struct {
-        calls: u32 = 0,
-        last_total_rows: ?u32 = null,
-        visible_rows: ?u16 = null,
-        capability: *session_child_store.SessionChildCapability,
-        handle: []const u8,
-
-        fn selectOffset(context: *anyopaque, measurement: ProjectionMeasurement, visible_rows: u16) u32 {
-            const self: *@This() = @ptrCast(@alignCast(context));
-            self.calls += 1;
-            self.last_total_rows = measurement.total_rows;
-            self.visible_rows = visible_rows;
-            if (self.calls == 1) result_store.deleteManaged(self.capability, self.handle) catch {};
-            return 0;
-        }
-    };
-    var saboteur = Saboteur{ .capability = &capability, .handle = handle };
-
-    const selected = try renderProjectionViewportSourceWithSelector(alloc, &projection, &capability, 80, 8, .{
-        .context = &saboteur,
-        .select_offset = Saboteur.selectOffset,
-    });
-    defer alloc.free(selected);
-
-    // Deleting the stored result between the measure and window walks forces
-    // the window walk to degrade; the pipeline must re-measure and re-select
-    // rather than emit a window at the stale offset.
-    try std.testing.expectEqual(@as(u32, 2), saboteur.calls);
-    try std.testing.expectEqual(@as(?u16, 8), saboteur.visible_rows);
-    const post_degrade = try measureProjection(alloc, &projection, &capability, 80);
-    try std.testing.expectEqual(post_degrade.total_rows, saboteur.last_total_rows.?);
-    try std.testing.expect(std.mem.indexOf(u8, selected, "stored-preview") != null);
-    try std.testing.expect(std.mem.indexOf(u8, selected, "Full saved result unavailable.") != null);
-}
-
-test "full projection prefers a persisted command artifact over the compact tool sidecar" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "commands");
-    const command_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "commands");
-    defer alloc.free(command_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        command_dir,
-        .command_artifacts,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const artifact_name = "fx-command-full-transcript.log";
-    var artifact = try capability.createExclusiveFile(
-        alloc,
-        .command_artifacts,
-        artifact_name,
-    );
-    defer artifact.deinit();
-    try artifact.writeAll(
-        "COMMAND_ARTIFACT_HEAD\n" ++
-            "<stdout>\n" ++
-            "LITERAL_ARTIFACT_ENVELOPE\n" ++
-            "</stdout>\n" ++
-            "COMMAND_ARTIFACT_TAIL\n",
-    );
-    try artifact.sync();
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{ .entry_id = 2 }};
-    defer blocks[0].deinit(alloc);
-    const retained_duplicate = try alloc.dupe(u8, "RETAINED_COMMAND_DUPLICATE\n");
-    try blocks[0].lines.append(alloc, .{ .stream = .stdout, .text = retained_duplicate });
-    blocks[0].total_lines = 1;
-    blocks[0].retained_text_bytes = retained_duplicate.len;
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(u8, "bounded sidecar preview"),
-        .result_handle = try alloc.dupe(u8, "missing-compact-sidecar.txt"),
-        .command_artifact_handle = try alloc.dupe(u8, artifact_name),
-        .command_output_entry_id = 2,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        8,
-        measurement.total_rows -| 8,
-    );
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "COMMAND_ARTIFACT_HEAD") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "COMMAND_ARTIFACT_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "<stdout>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "LITERAL_ARTIFACT_ENVELOPE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "RETAINED_COMMAND_DUPLICATE") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "Full saved result unavailable.") == null);
-
-    const degraded_measurement = try measureProjection(alloc, &projection, null, 80);
-    const degraded = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        null,
-        80,
-        8,
-        degraded_measurement.total_rows -| 8,
-    );
-    defer alloc.free(degraded);
-    try std.testing.expect(std.mem.indexOf(u8, degraded, "RETAINED_COMMAND_DUPLICATE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, degraded, "Full saved result unavailable.") != null);
-}
-
-test "stored command artifact appends records beyond the callback count once" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "commands");
-    const command_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "commands");
-    defer alloc.free(command_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        command_dir,
-        .command_artifacts,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const artifact_name = "fx-command-late-tail.log";
-    var artifact = try capability.createExclusiveFile(
-        alloc,
-        .command_artifacts,
-        artifact_name,
-    );
-    defer artifact.deinit();
-    try artifact.writeAll("CALLBACK_0\nCALLBACK_1\nARTIFACT_LATE_TAIL\n");
-    try artifact.sync();
-
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .subagent_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact callback 0\n"),
-            .class = .command_output,
-        } },
-        .{ .raw_bytes = .{
-            .id = 3,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact callback 1\n"),
-            .class = .command_output,
-        } },
-        .{ .raw_bytes = .{
-            .id = 4,
-            .created_at_ms = 0,
-            .bytes = @constCast("FOLLOWING_STATIC_BLOCK\n"),
-            .class = .tool_status,
-        } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{
-        .entry_id = 2,
-        .total_lines = 2,
-    }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].source_entry_ids.appendSlice(alloc, &.{ 2, 3 });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "CALLBACK_0"),
-        .record_ordinal = 0,
-        .entry_id = 2,
-        .terminated = true,
-    });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "CALLBACK_1"),
-        .record_ordinal = 1,
-        .entry_id = 3,
-        .terminated = true,
-    });
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_artifact_handle = try alloc.dupe(u8, artifact_name),
-        .command_output_entry_id = 2,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        @intCast(measurement.total_rows),
-        0,
-    );
-    defer alloc.free(source);
-
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "CALLBACK_0"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "CALLBACK_1"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "ARTIFACT_LATE_TAIL"));
-    const callback = std.mem.find(u8, source, "CALLBACK_1") orelse
-        return error.TestExpectedCallbackRecord;
-    const tail = std.mem.find(u8, source, "ARTIFACT_LATE_TAIL") orelse
-        return error.TestExpectedArtifactTail;
-    const following = std.mem.find(u8, source, "FOLLOWING_STATIC_BLOCK") orelse
-        return error.TestExpectedFollowingBlock;
-    try std.testing.expect(callback < tail and tail < following);
-}
-
-test "full projection prefers ordered replay and omits command envelopes and input" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var capture_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    const capture = try command_replay_store.Capture.create(capture_alloc, 8, &capability);
-    capture.appendAccepted(capture_alloc, .stdout, "A");
-    capture.appendAccepted(capture_alloc, .stderr, "B\n");
-    capture.appendAccepted(capture_alloc, .stdout, "\n");
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedAvailableReplay,
-    };
-    defer capability.delete(.command_artifacts, descriptor.handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran printf replay\n"),
-        .class = .tool_status,
-    } }};
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{ .entry_id = 2 }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "RETAINED_DUPLICATE"),
-    });
-    blocks[0].total_lines = 1;
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .arguments_json = try alloc.dupe(u8, "{\"command\":\"printf replay\"}"),
-        .result = try alloc.dupe(u8, "exit_code=0\n<stdout>\nWRONG_ENVELOPE\n</stdout>\n"),
-        .command_output_replay = try types.dupeCommandOutputReplay(alloc, replay),
-        .command_process_presentation = .{ .exit_code = 7 },
-        .outcome = .completed,
-        .command_output_entry_id = 2,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        @intCast(@min(measurement.total_rows, 20)),
-        0,
-    );
-    defer alloc.free(source);
-
-    const a_index = std.mem.indexOf(u8, source, "│ A") orelse return error.TestExpectedStdout;
-    const b_index = std.mem.indexOf(u8, source, "│ B") orelse return error.TestExpectedStderr;
-    try std.testing.expect(a_index < b_index);
-    try std.testing.expect(std.mem.indexOf(u8, source, "RETAINED_DUPLICATE") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "WRONG_ENVELOPE") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "<stdout>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "  input") == null);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "│ exit code 7"));
-}
-
-test "cancelled command detail keeps its semantic heading without raw arguments" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("■ Cancelled ./z.sh\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .arguments_json = try alloc.dupe(u8, "{\"command\":\"./z.sh\"}"),
-        .outcome = .cancelled,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 8, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "Cancelled ./z.sh") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "  input") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "{\"command\":\"./z.sh\"}") == null);
-}
-
-test "head-pruned command replay fills absolute prefix and suffix ranges once" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var capture_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    const capture = try command_replay_store.Capture.create(capture_alloc, 8, &capability);
-    capture.appendAccepted(
-        capture_alloc,
-        .stdout,
-        "LOST_HEAD\nSURVIVING_RECORD\nLOST_SUFFIX\n",
-    );
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedAvailableReplay,
-    };
-    defer capability.delete(.command_artifacts, descriptor.handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact survivor\n"),
-            .class = .command_output,
-        } },
-        .{ .raw_bytes = .{
-            .id = 3,
-            .created_at_ms = 0,
-            .bytes = @constCast("PRUNED_RANGE_NOTICE\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 4,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact lost suffix\n"),
-            .class = .command_output,
-        } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{
-        .entry_id = 2,
-        .total_lines = 3,
-        .retention_overflow = true,
-        .overflow_line_index = 1,
-    }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].source_entry_ids.appendSlice(alloc, &.{ 2, 4 });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "SURVIVING_RECORD"),
-        .record_ordinal = 1,
-        .entry_id = 2,
-        .terminated = true,
-    });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "INCOMPLETE_SUFFIX_PREFIX"),
-        .record_ordinal = 2,
-        .entry_id = 4,
-    });
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_replay = try types.dupeCommandOutputReplay(alloc, replay),
-        .command_output_entry_id = 2,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        @intCast(measurement.total_rows),
-        0,
-    );
-    defer alloc.free(source);
-    const head = std.mem.indexOf(u8, source, "LOST_HEAD") orelse return error.TestExpectedLostHead;
-    const survivor = std.mem.indexOf(u8, source, "SURVIVING_RECORD") orelse return error.TestExpectedSurvivor;
-    const notice = std.mem.indexOf(u8, source, "PRUNED_RANGE_NOTICE") orelse return error.TestExpectedNotice;
-    const suffix = std.mem.indexOf(u8, source, "LOST_SUFFIX") orelse return error.TestExpectedLostSuffix;
-    try std.testing.expect(head < survivor and survivor < notice and notice < suffix);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "SURVIVING_RECORD"));
-    try std.testing.expect(std.mem.indexOf(u8, source, "INCOMPLETE_SUFFIX_PREFIX") == null);
-}
-
-test "active overflow marker is replaced by the terminal source" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact stable\n"),
-            .class = .command_output,
-        } },
-        .{ .raw_bytes = .{
-            .id = 3,
-            .created_at_ms = 0,
-            .bytes = @constCast("ACTIVE_UNRELATED_NOTICE\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 4,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact unstable\n"),
-            .class = .command_output,
-        } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{
-        .entry_id = 2,
-        .retention_overflow = true,
-        .overflow_line_index = 1,
-    }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].source_entry_ids.appendSlice(alloc, &.{ 2, 4 });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "stable prefix"),
-        .record_ordinal = 0,
-        .entry_id = 2,
-        .terminated = true,
-    });
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "UNSTABLE_TRUNCATED_RECORD"),
-        .record_ordinal = 1,
-        .entry_id = 4,
-    });
-    blocks[0].total_lines = 2;
-    var active_details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_entry_id = 2,
-    }};
-    defer active_details[0].deinit(alloc);
-
-    var active = try buildProjection(
-        alloc,
-        &entries,
-        &active_details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer active.deinit(alloc);
-    const active_measurement = try measureProjection(alloc, &active, null, 80);
-    const active_source = try renderProjectionViewportSource(
-        alloc,
-        &active,
-        null,
-        80,
-        @intCast(active_measurement.total_rows),
-        0,
-    );
-    defer alloc.free(active_source);
-    try std.testing.expect(std.mem.indexOf(u8, active_source, "│ stable prefix") != null);
-    try std.testing.expect(std.mem.indexOf(u8, active_source, "UNSTABLE_TRUNCATED_RECORD") == null);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        active_source,
-        "│ … full output available when command finishes",
-    ) != null);
-    const active_stable = std.mem.indexOf(u8, active_source, "│ stable prefix") orelse
-        return error.TestExpectedStablePrefix;
-    const active_notice = std.mem.indexOf(u8, active_source, "ACTIVE_UNRELATED_NOTICE") orelse
-        return error.TestExpectedNotice;
-    const active_marker = std.mem.indexOf(
-        u8,
-        active_source,
-        "available when command finishes",
-    ) orelse return error.TestExpectedActiveMarker;
-    try std.testing.expect(active_stable < active_notice and active_notice < active_marker);
-
-    active_details[0].outcome = .completed;
-    active_details[0].result = try alloc.dupe(
-        u8,
-        "exit_code=0\n<stdout>\nstable prefix\nTERMINAL_COMPLETE_TAIL\n</stdout>\n",
-    );
-    var terminal = try buildProjection(
-        alloc,
-        &entries,
-        &active_details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer terminal.deinit(alloc);
-    const terminal_measurement = try measureProjection(alloc, &terminal, null, 80);
-    const terminal_source = try renderProjectionViewportSource(
-        alloc,
-        &terminal,
-        null,
-        80,
-        @intCast(terminal_measurement.total_rows),
-        0,
-    );
-    defer alloc.free(terminal_source);
-    try std.testing.expect(std.mem.indexOf(u8, terminal_source, "TERMINAL_COMPLETE_TAIL") != null);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, terminal_source, "│ stable prefix"));
-    const terminal_stable = std.mem.indexOf(u8, terminal_source, "│ stable prefix") orelse
-        return error.TestExpectedStablePrefix;
-    const terminal_notice = std.mem.indexOf(u8, terminal_source, "ACTIVE_UNRELATED_NOTICE") orelse
-        return error.TestExpectedNotice;
-    const terminal_tail = std.mem.indexOf(u8, terminal_source, "TERMINAL_COMPLETE_TAIL") orelse
-        return error.TestExpectedTerminalTail;
-    try std.testing.expect(terminal_stable < terminal_notice and terminal_notice < terminal_tail);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        terminal_source,
-        "available when command finishes",
-    ) == null);
-}
-
-test "corrupt required replay keeps a safe fallback and permanent marker" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-    const handle = "fx-command-replay-corrupt.bin";
-    var corrupt = try capability.createExclusiveFile(alloc, .command_artifacts, handle);
-    defer corrupt.deinit();
-    try corrupt.writeAll("not replay");
-    try corrupt.sync();
-    defer capability.delete(.command_artifacts, handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{ .entry_id = 2 }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].lines.append(alloc, .{
-        .stream = .stdout,
-        .text = try alloc.dupe(u8, "SAFE_RETAINED_FALLBACK"),
-    });
-    blocks[0].total_lines = 1;
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_replay = .{ .available = .{
-            .handle = try alloc.dupe(u8, handle),
-            .framed_bytes = "not replay".len,
-        } },
-        .outcome = .completed,
-        .command_output_entry_id = 2,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 10, 0);
-    defer alloc.free(source);
-    try std.testing.expect(std.mem.indexOf(u8, source, "SAFE_RETAINED_FALLBACK") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "│ … full output unavailable") != null);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        source,
-        "available when command finishes",
-    ) == null);
-}
-
-test "unavailable replay extracts a grammar-valid inline command fallback" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(
-            u8,
-            "exit_code=0\n<stdout>\nINLINE_COMMAND_FALLBACK\n</stdout>\n",
-        ),
-        .command_output_replay = .unavailable,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 10, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "│ INLINE_COMMAND_FALLBACK") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "exit_code=0") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "<stdout>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "</stdout>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "Full saved result unavailable") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "│ … full output unavailable") != null);
-}
-
-test "unavailable replay terminal-safes an ambiguous inline command fallback" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(
-            u8,
-            "exit_code=0\n<stdout>\n\x1b[2JAMBIGUOUS_INLINE\n</stdout>\ntrailing bytes\n",
-        ),
-        .command_output_replay = .unavailable,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 12, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "AMBIGUOUS_INLINE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "\x1b[2J") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "\\x1b") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "Full saved result unavailable") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "│ … full output unavailable") != null);
-}
-
-test "stored command detail keeps one normal gap before a following assistant" {
-    const alloc = std.testing.allocator;
-    var entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .tool_status,
-        } },
-        .{ .assistant_turn = .{ .id = 2, .segments = .{} } },
-    };
-    try entries[1].assistant_turn.segments.text.appendSlice(alloc, "AFTER_COMMAND");
-    defer entries[1].deinit(alloc);
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(
-            u8,
-            "exit_code=0\n<stdout>\nCOMMAND_RESULT\n</stdout>\n",
-        ),
-        .command_output_replay = .unavailable,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 20, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        source,
-        "│ … full output unavailable\n\n  AFTER_COMMAND",
-    ) != null);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        source,
-        "│ … full output unavailable\n\n\n  AFTER_COMMAND",
-    ) == null);
-}
-
-test "deferred command replay keeps one normal gap before a following assistant" {
-    const alloc = std.testing.allocator;
-    var entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact placeholder\n"),
-            .class = .command_output,
-        } },
-        .{ .assistant_turn = .{ .id = 3, .segments = .{} } },
-    };
-    try entries[2].assistant_turn.segments.text.appendSlice(alloc, "AFTER_DEFERRED_COMMAND");
-    defer entries[2].deinit(alloc);
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{
-        .entry_id = 2,
-        .total_lines = 1,
-        .retention_overflow = true,
-    }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].pruned_ranges.append(alloc, .{
-        .anchor_entry_id = 2,
-        .start_record = 0,
-        .end_record = 1,
-    });
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(u8, "exit_code=0\n<stdout>\nDEFERRED_RESULT\n</stdout>\n"),
-        .command_output_replay = .unavailable,
-        .command_output_entry_id = 2,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 20, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        source,
-        "│ … full output unavailable\n\n  AFTER_DEFERRED_COMMAND",
-    ) != null);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        source,
-        "│ … full output unavailable\n\n\n  AFTER_DEFERRED_COMMAND",
-    ) == null);
-}
-
-test "legacy command result without replay does not claim permanent loss" {
-    const alloc = std.testing.allocator;
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran legacy command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(u8, "preflight result \x1b[2JLEGACY_COMMAND_RESULT"),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 10, 0);
-    defer alloc.free(source);
-
-    try std.testing.expect(std.mem.indexOf(u8, source, "LEGACY_COMMAND_RESULT") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "\x1b[2J") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "\\x1b") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "full output unavailable") == null);
-}
-
-test "bounded command source rejects a truncated absolute record range" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    const handle = "fx-command-artifact-short-range.bin";
-    var artifact = try capability.createExclusiveFile(alloc, .command_artifacts, handle);
-    defer artifact.deinit();
-    try artifact.writeAll("ONLY_RECORD\n");
-    try artifact.sync();
-    defer capability.delete(.command_artifacts, handle) catch {};
-
-    var walker = ProjectionRowWalker.initMeasure(80, null);
-    try std.testing.expectError(
-        error.CommandProjectionRecordMissing,
-        appendCommandStoredResultContent(
-            alloc,
-            &walker,
-            &capability,
-            .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-            .{
-                .kind = .command_artifact,
-                .handle = handle,
-                .preview = null,
-                .start_record = 0,
-                .end_record = 2,
-            },
-        ),
-    );
-}
-
-test "oversized newline-free replay stays paged through measurement and tail rendering" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var capture_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    const capture = try command_replay_store.Capture.create(capture_alloc, 8, &capability);
-    var chunk: [4096]u8 = undefined;
-    @memset(&chunk, 'x');
-    for (0..270) |_| capture.appendAccepted(capture_alloc, .stdout, &chunk);
-    capture.appendAccepted(capture_alloc, .stdout, "OVERSIZED_REPLAY_TAIL");
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedAvailableReplay,
-    };
-    defer capability.delete(.command_artifacts, descriptor.handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_replay = try types.dupeCommandOutputReplay(alloc, replay),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-
-    var bounded_memory: [512 * 1024]u8 = undefined;
-    var bounded_alloc = std.heap.FixedBufferAllocator.init(&bounded_memory);
-    const measurement = try measureProjection(
-        bounded_alloc.allocator(),
-        &projection,
-        &capability,
-        80,
-    );
-    try std.testing.expect(measurement.total_rows > 10_000);
-    const tail = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        3,
-        measurement.total_rows -| 3,
-    );
-    defer alloc.free(tail);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "OVERSIZED_REPLAY_TAIL") != null);
-    var lines = std.mem.splitScalar(u8, tail, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        try std.testing.expect(std.mem.startsWith(u8, line, "│ "));
-    }
-}
-
-test "oversized replay keeps shared orphan wrapping in the paged record" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var capture_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    const capture = try command_replay_store.Capture.create(capture_alloc, 8, &capability);
-    var chunk: [4096]u8 = undefined;
-    @memset(&chunk, 'x');
-    for (0..49) |_| capture.appendAccepted(capture_alloc, .stdout, &chunk);
-    capture.appendAccepted(capture_alloc, .stdout, "xxxxxxxx aaa bbb ccc ddd\n");
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedAvailableReplay,
-    };
-    defer capability.delete(.command_artifacts, descriptor.handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_replay = try types.dupeCommandOutputReplay(alloc, replay),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        14,
-        null,
-    );
-    defer projection.deinit(alloc);
-
-    const measurement = try measureProjection(alloc, &projection, &capability, 14);
-    const tail = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        14,
-        2,
-        measurement.total_rows -| 2,
-    );
-    defer alloc.free(tail);
-    var logical_record: std.ArrayList(u8) = .empty;
-    defer logical_record.deinit(alloc);
-    try logical_record.appendNTimes(alloc, 'x', 49 * chunk.len + 8);
-    try logical_record.appendSlice(alloc, " aaa bbb ccc ddd");
-    const expected = try command_output_runtime.renderCommandOutputRecordWithPrimaryGutter(
-        alloc,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        logical_record.items,
-        14,
-    );
-    defer alloc.free(expected);
-    const final_separator = std.mem.findScalarLast(u8, expected[0 .. expected.len - 1], '\n') orelse
-        return error.TestExpectedWrappedRecord;
-    const prior_separator = std.mem.findScalarLast(u8, expected[0..final_separator], '\n') orelse
-        return error.TestExpectedWrappedRecord;
-    try std.testing.expectEqualStrings(expected[prior_separator + 1 ..], tail);
-}
-
-test "oversized zero width replay has bounded measurement and visible output" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var capture_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    const capture = try command_replay_store.Capture.create(capture_alloc, 8, &capability);
-    capture.appendAccepted(capture_alloc, .stdout, "a");
-    var combining_chunk: [4096]u8 = undefined;
-    for (0..combining_chunk.len / 2) |index| {
-        combining_chunk[index * 2] = 0xcc;
-        combining_chunk[index * 2 + 1] = 0x81;
-    }
-    for (0..80) |_| capture.appendAccepted(capture_alloc, .stdout, &combining_chunk);
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedAvailableReplay,
-    };
-    defer capability.delete(.command_artifacts, descriptor.handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_replay = try types.dupeCommandOutputReplay(alloc, replay),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-
-    var bounded_memory: [128 * 1024]u8 = undefined;
-    var bounded_alloc = std.heap.FixedBufferAllocator.init(&bounded_memory);
-    const measurement = try measureProjection(
-        bounded_alloc.allocator(),
-        &projection,
-        &capability,
-        80,
-    );
-    try std.testing.expect(measurement.total_rows > 1000);
-    const selected_row = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        1,
-        measurement.total_rows -| 1,
-    );
-    defer alloc.free(selected_row);
-    try std.testing.expect(selected_row.len < 512);
-    const full = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        @intCast(measurement.total_rows),
-        0,
-    );
-    defer alloc.free(full);
-    try std.testing.expectEqual(
-        @as(usize, 80 * (combining_chunk.len / 2)),
-        std.mem.count(u8, full, "\xcc\x81"),
-    );
-}
-
-test "oversized interleaved replay preserves more than sixty four record ordinals" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var capture_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    const capture = try command_replay_store.Capture.create(capture_alloc, 8, &capability);
-    capture.appendAccepted(capture_alloc, .stdout, "\xc3");
-    var stderr_record: std.ArrayList(u8) = .empty;
-    defer stderr_record.deinit(alloc);
-    for (0..100) |index| {
-        stderr_record.clearRetainingCapacity();
-        var prefix_buffer: [16]u8 = undefined;
-        const prefix = try std.fmt.bufPrint(&prefix_buffer, "E{d:0>3}-", .{index});
-        try stderr_record.appendSlice(alloc, prefix);
-        try stderr_record.appendNTimes(alloc, 'x', 2048);
-        if (index == 99) try stderr_record.appendSlice(alloc, "-INTERLEAVED_TAIL");
-        try stderr_record.append(alloc, '\n');
-        capture.appendAccepted(capture_alloc, .stderr, stderr_record.items);
-    }
-    capture.appendAccepted(capture_alloc, .stdout, "\xa9 progress\rDONE\n");
-    capture.appendAccepted(capture_alloc, .stdout, "\x1b[31m\x1b[0m");
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedAvailableReplay,
-    };
-    defer capability.delete(.command_artifacts, descriptor.handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .command_output_replay = try types.dupeCommandOutputReplay(alloc, replay),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-
-    var bounded_memory: [512 * 1024]u8 = undefined;
-    var bounded_alloc = std.heap.FixedBufferAllocator.init(&bounded_memory);
-    const measurement = try measureProjection(
-        bounded_alloc.allocator(),
-        &projection,
-        &capability,
-        80,
-    );
-    const head = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 8, 0);
-    defer alloc.free(head);
-    const tail = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        4,
-        measurement.total_rows -| 4,
-    );
-    defer alloc.free(tail);
-    const done_index = std.mem.indexOf(u8, head, "│ DONE") orelse return error.TestExpectedStdout;
-    const first_stderr_index = std.mem.indexOf(u8, head, "│ E000-") orelse return error.TestExpectedStderr;
-    try std.testing.expect(done_index < first_stderr_index);
-    try std.testing.expect(std.mem.indexOf(u8, head, "progress") == null);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "INTERLEAVED_TAIL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "\x1b") == null);
-}
-
-test "opaque command sources back a stored artifact without a duplicate static row" {
-    const alloc = std.testing.allocator;
-    const marker = "│ OPAQUE_RETAINED_COMMAND\n";
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran command\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast(marker),
-            .class = .command_output,
-        } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{
-        .entry_id = 2,
-        .total_lines = 1,
-    }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].source_entry_ids.append(alloc, 2);
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result = try alloc.dupe(u8, "bounded preview"),
-        .command_artifact_handle = try alloc.dupe(u8, "missing-command.log"),
-        .command_output_entry_id = 2,
-    }};
-    defer details[0].deinit(alloc);
-
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-
-    var stored_segments: usize = 0;
-    for (projection.segments.items) |segment| switch (segment) {
-        .static => |bytes| try std.testing.expect(std.mem.indexOf(u8, bytes, marker) == null),
-        .stored_result => |stored| {
-            stored_segments += 1;
-            const retained = stored.retained_command_fallback orelse
-                return error.TestExpectedRetainedCommandFallback;
-            try std.testing.expectEqualStrings(marker, retained);
-        },
-    };
-    try std.testing.expectEqual(@as(usize, 1), stored_segments);
-
-    const degraded = try renderProjectionViewportSource(alloc, &projection, null, 80, 8, 0);
-    defer alloc.free(degraded);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, degraded, marker));
-}
-
-test "stored result projection yields a terminal-safe source window for the shared painter" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "shared-source",
-        "read_file",
-        "<path>README.md</path>\n<content>\nFIRST_SOURCE_LINE\nSECOND_SOURCE_LINE\nTHIRD_SOURCE_LINE\n</content>",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "before\n") });
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = null,
-    } });
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "after\n") });
-
-    const source = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 5, 0);
-    defer alloc.free(source);
-    try std.testing.expect(std.mem.indexOf(u8, source, "before") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "FIRST_SOURCE_LINE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "SECOND_SOURCE_LINE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "THIRD_SOURCE_LINE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "<path>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "\\x0a") == null);
-}
-
-test "stored tool result keeps every physical rail primary and body secondary" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "styled-source",
-        "read_file",
-        "<path>README.md</path>\n<content>\nalpha beta gamma delta epsilon\nsecond row\n</content>",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    const reset = "\x1b[39m";
-    const dim = "\x1b[38;5;245m";
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = reset,
-        .dim_style = dim,
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .kind = .tool_result,
-        .handle = handle,
-        .preview = null,
-        .line_prefix = "│  ",
-    } });
-
-    const measurement = try measureProjection(alloc, &projection, &capability, 16);
-    const source = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        16,
-        @intCast(measurement.total_rows),
-        0,
-    );
-    defer alloc.free(source);
-
-    try std.testing.expect(measurement.total_rows >= 3);
-    const styled_rows = std.mem.count(u8, source, reset ++ "│" ++ dim);
-    try std.testing.expectEqual(
-        @as(usize, measurement.total_rows),
-        styled_rows,
-    );
-    try std.testing.expect(std.mem.indexOf(u8, source, dim ++ "│") == null);
-    try std.testing.expect(std.mem.endsWith(
-        u8,
-        std.mem.trimEnd(u8, source, "\n"),
-        reset,
-    ));
-}
-
-test "missing stored result renders the retained preview and partial notice" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = "missing-result.txt",
-        .preview = "retained preview",
-    } });
-
-    const source = try renderProjectionViewportSource(alloc, &projection, null, 80, 3, 0);
-    defer alloc.free(source);
-    try std.testing.expect(std.mem.indexOf(u8, source, "retained preview") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "Full saved result unavailable.") != null);
-}
-
-test "missing command artifact uses the retained tool result sidecar" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-    const fallback_handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "command-fallback",
-        "run_command",
-        "exit_code=0\n<stdout>\nRETAINED_COMMAND_FALLBACK\n</stdout>\n",
-    );
-    defer alloc.free(fallback_handle);
-    defer result_store.deleteManaged(&capability, fallback_handle) catch {};
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .kind = .command_artifact,
-        .handle = "fx-command-missing.log",
-        .preview = "preview",
-        .fallback_handle = fallback_handle,
-    } });
-
-    const source = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 3, 0);
-    defer alloc.free(source);
-    try std.testing.expect(std.mem.indexOf(u8, source, "RETAINED_COMMAND_FALLBACK") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "<stdout>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "Full saved result unavailable.") == null);
-}
-
-test "paged command result removes an envelope split across source pages" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    const prefix = "exit_code=0\n<stdout>\n";
-    const tail_marker = "PAGED_RESULT_TAIL";
-    const body_len = result_store.full_read_chunk_bytes - 2 - prefix.len;
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(alloc);
-    try result.appendSlice(alloc, prefix);
-    try result.appendNTimes(alloc, 'x', body_len - tail_marker.len);
-    try result.appendSlice(alloc, tail_marker);
-    try result.appendSlice(alloc, "\n</stdout>\n");
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "paged-command-result",
-        "run_command",
-        result.items,
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
-        .id = 1,
-        .created_at_ms = 0,
-        .bytes = @constCast("● Ran command\n"),
-        .class = .tool_status,
-    } }};
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result_handle = try alloc.dupe(u8, handle),
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &.{},
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    const head = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 3, 0);
-    defer alloc.free(head);
-    const tail = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        3,
-        measurement.total_rows -| 3,
-    );
-    defer alloc.free(tail);
-    try std.testing.expect(std.mem.indexOf(u8, head, "exit_code=0") == null);
-    try std.testing.expect(std.mem.indexOf(u8, head, "<stdout>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, tail, tail_marker) != null);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "</stdout>") == null);
-}
-
-test "resumed command detail pages its exact result handle without replay" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "resumed-command-result",
-        "run_command",
-        "exit_code=0\n<stdout>\nRESUMED_EXACT_RESULT\n</stdout>\n",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    const entries = [_]transcript_blocks.TranscriptEntry{
-        .{ .raw_bytes = .{
-            .id = 1,
-            .created_at_ms = 0,
-            .bytes = @constCast("● Ran resumed command\n"),
-            .class = .tool_status,
-        } },
-        .{ .raw_bytes = .{
-            .id = 2,
-            .created_at_ms = 0,
-            .bytes = @constCast("│ compact resumed placeholder\n"),
-            .class = .command_output,
-        } },
-    };
-    var blocks = [_]command_output_runtime.CommandOutputBlock{.{
-        .entry_id = 2,
-        .total_lines = 1,
-    }};
-    defer blocks[0].deinit(alloc);
-    try blocks[0].source_entry_ids.append(alloc, 2);
-    var details = [_]ToolDetailRecord{.{
-        .entry_id = 1,
-        .tool_name = try alloc.dupe(u8, "run_command"),
-        .result_handle = try alloc.dupe(u8, handle),
-        .command_output_entry_id = 2,
-        .outcome = .completed,
-    }};
-    defer details[0].deinit(alloc);
-    var projection = try buildProjection(
-        alloc,
-        &entries,
-        &details,
-        &blocks,
-        .{ .system_notice_label_style = "", .system_notice_text_style = "", .reset_style = "", .dim_style = "", .red_style = "" },
-        80,
-        null,
-    );
-    defer projection.deinit(alloc);
-    const source = try renderProjectionViewportSource(alloc, &projection, &capability, 80, 10, 0);
-    defer alloc.free(source);
-    try std.testing.expect(std.mem.indexOf(u8, source, "RESUMED_EXACT_RESULT") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "compact resumed placeholder") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "exit_code=0") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "<stdout>") == null);
-}
-
-test "projection measurement continues across a stored segment boundary" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "results");
-    const result_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "results");
-    defer alloc.free(result_dir);
-    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
-        alloc,
-        result_dir,
-        .tool_results,
-        .writable,
-    );
-    defer capability.deinit();
-
-    // Envelope trimming leaves the stored segment ending mid-row.
-    const handle = try result_store.storeLargeResultManaged(
-        alloc,
-        &capability,
-        "boundary-detail",
-        "read_file",
-        "<path>x</path>\n<content>\nALPHA\nBRAVO\n</content>",
-    );
-    defer alloc.free(handle);
-    defer result_store.deleteManaged(&capability, handle) catch {};
-
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "before\n") });
-    try projection.segments.append(alloc, .{ .stored_result = .{
-        .handle = handle,
-        .preview = null,
-    } });
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "\nafter\n") });
-
-    // before / ALPHA / BRAVO / after: the newline opening the final static
-    // segment terminates BRAVO's row rather than counting as a row of its own.
-    const measurement = try measureProjection(alloc, &projection, &capability, 80);
-    try std.testing.expectEqual(@as(u32, 4), measurement.total_rows);
-
-    const last_row = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        1,
-        measurement.total_rows - 1,
-    );
-    defer alloc.free(last_row);
-    try std.testing.expect(std.mem.indexOf(u8, last_row, "after") != null);
-
-    const past_end = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        &capability,
-        80,
-        1,
-        measurement.total_rows,
-    );
-    defer alloc.free(past_end);
-    try std.testing.expectEqualStrings("", past_end);
-
-    const saturated = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        null,
-        10,
-        std.math.maxInt(u16),
-        std.math.maxInt(u32),
-    );
-    defer alloc.free(saturated);
-    try std.testing.expectEqualStrings("", saturated);
-}
-
-test "projection window applies the carriage return column reset measurement uses" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "AAAAAAAAA\rBB\n") });
-
-    const measurement = try measureProjection(alloc, &projection, null, 10);
-    try std.testing.expectEqual(@as(u32, 1), measurement.total_rows);
-
-    // The overwritten tail must not wrap onto a row past the measured document.
-    const row = try renderProjectionViewportSource(alloc, &projection, null, 10, 1, 0);
-    defer alloc.free(row);
-    try std.testing.expect(std.mem.indexOf(u8, row, "BB") != null);
-}
-
-test "projection window applies positional tab measurement and preserves bytes" {
-    const alloc = std.testing.allocator;
-    const text = "1234567\tXYZ\n";
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, text) });
-
-    const measurement = try measureProjection(alloc, &projection, null, 10);
-    try std.testing.expectEqual(@as(u32, 2), measurement.total_rows);
-
-    const full = try renderProjectionViewportSource(alloc, &projection, null, 10, 2, 0);
-    defer alloc.free(full);
-    try std.testing.expectEqualStrings(text, full);
-
-    const wrapped_tail = try renderProjectionViewportSource(alloc, &projection, null, 10, 1, 1);
-    defer alloc.free(wrapped_tail);
-    try std.testing.expectEqualStrings("Z\n", wrapped_tail);
-}
-
-test "projection window handles scroll offsets at and past the document tail" {
-    const alloc = std.testing.allocator;
-    var projection = Projection{ .styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    } };
-    defer projection.deinit(alloc);
-    try projection.segments.append(alloc, .{ .static = try alloc.dupe(u8, "one\ntwo\nthree\n") });
-
-    const measurement = try measureProjection(alloc, &projection, null, 10);
-    try std.testing.expectEqual(@as(u32, 3), measurement.total_rows);
-
-    const tail = try renderProjectionViewportSource(alloc, &projection, null, 10, 5, 2);
-    defer alloc.free(tail);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "three") != null);
-    try std.testing.expect(std.mem.indexOf(u8, tail, "two") == null);
-
-    const past_end = try renderProjectionViewportSource(
-        alloc,
-        &projection,
-        null,
-        10,
-        5,
-        measurement.total_rows + 100,
-    );
-    defer alloc.free(past_end);
-    try std.testing.expectEqualStrings("", past_end);
-}
 
 pub fn buildProjection(
     alloc: Allocator,
@@ -3542,7 +394,6 @@ pub fn buildProjectionWithEntryActionsInterruptible(
     const emitted_command_blocks = try alloc.alloc(bool, command_blocks.len);
     defer alloc.free(emitted_command_blocks);
     @memset(emitted_command_blocks, false);
-
     var context = ProjectionComposeContext{
         .alloc = alloc,
         .builder = &builder,
@@ -3575,8 +426,6 @@ pub fn buildProjectionWithEntryActionsInterruptible(
     return builder.finish();
 }
 
-/// Counts the visual document without materializing stored sidecars. A valid
-/// handle is scanned in fixed-size raw pages through the terminal-safe encoder.
 fn measureProjection(
     alloc: Allocator,
     projection: *Projection,
@@ -3622,7 +471,6 @@ pub fn measureProjectionInterruptible(
                 projection.segments.items.len,
             );
         }
-
         var walker = ProjectionRowWalker.initMeasure(cols, checkpoint);
         const anchor_row = walkProjectionSegments(
             alloc,
@@ -3690,7 +538,6 @@ fn walkProjectionSegments(
             else
                 appendStoredResultContent(alloc, walker, capability, projection.styles, stored.*) catch |err| {
                     if (err == error.InputPending) return err;
-                    // Rows walked so far are stale once the segment degrades.
                     _ = degradeStoredResult(stored, err);
                     projection.invalidateMeasurement();
                     return error.StoredSegmentDegraded;
@@ -3711,9 +558,6 @@ fn walkProjectionSegments(
     return anchor_row;
 }
 
-/// Single row-geometry walk (wrap rules of `visualRowsForLine`) behind both
-/// measurement and window extraction, so scroll bounds cannot disagree with
-/// the rows the window yields. A window captures rows [start_row, end_row).
 const ProjectionRowWalker = struct {
     cols: u16,
     row: u32 = 0,
@@ -3722,17 +566,14 @@ const ProjectionRowWalker = struct {
     window: ?Window = null,
     build_checkpoint: ?*BuildCheckpoint = null,
     max_output_bytes: usize = std.math.maxInt(usize),
-
     const Window = struct {
         writer: std.Io.Writer.Allocating,
         start_row: u32,
         end_row: u32,
     };
-
     fn initMeasure(cols: u16, build_checkpoint_ptr: ?*BuildCheckpoint) ProjectionRowWalker {
         return .{ .cols = @max(cols, 1), .build_checkpoint = build_checkpoint_ptr };
     }
-
     fn initWindow(
         alloc: Allocator,
         cols: u16,
@@ -3746,7 +587,6 @@ const ProjectionRowWalker = struct {
             .row_has_bytes = false,
         }, build_checkpoint_ptr);
     }
-
     fn initWindowAt(
         alloc: Allocator,
         cols: u16,
@@ -3768,7 +608,6 @@ const ProjectionRowWalker = struct {
             },
         };
     }
-
     fn checkpoint(self: *const ProjectionRowWalker) ProjectionCheckpoint {
         return .{
             .row = self.row,
@@ -3776,22 +615,17 @@ const ProjectionRowWalker = struct {
             .row_has_bytes = self.row_has_bytes,
         };
     }
-
     fn deinit(self: *ProjectionRowWalker) void {
         if (self.window) |*window| window.writer.deinit();
         self.* = undefined;
     }
-
-    /// Rows the walked content occupies so far; a final partial row counts.
     fn totalRows(self: *const ProjectionRowWalker) u32 {
         return self.row +| @intFromBool(self.row_has_bytes);
     }
-
     fn windowFilled(self: *const ProjectionRowWalker) bool {
         const window = self.window orelse return false;
         return self.row >= window.end_row;
     }
-
     fn emit(self: *ProjectionRowWalker, bytes: []const u8) !void {
         if (self.window) |*window| {
             if (self.row >= window.start_row) {
@@ -3802,12 +636,9 @@ const ProjectionRowWalker = struct {
             }
         }
     }
-
-    /// Returns false once the armed window is fully captured.
     fn append(self: *ProjectionRowWalker, bytes: []const u8) !bool {
         return self.appendWithSoftWrapPrefix(bytes, "");
     }
-
     fn appendWithSoftWrapPrefix(
         self: *ProjectionRowWalker,
         bytes: []const u8,
@@ -3876,7 +707,6 @@ const ProjectionRowWalker = struct {
         }
         return !self.windowFilled();
     }
-
     fn toOwnedSlice(self: *ProjectionRowWalker) ![]u8 {
         return self.window.?.writer.toOwnedSlice();
     }
@@ -3898,18 +728,15 @@ const PagedReaderCursor = struct {
     checkpoint: ?*BuildCheckpoint,
     page: ?[]u8 = null,
     page_start: usize = 0,
-
     fn deinit(self: *PagedReaderCursor, alloc: Allocator) void {
         if (self.page) |page| alloc.free(page);
         self.* = undefined;
     }
-
     fn byteAt(self: *PagedReaderCursor, alloc: Allocator, offset: usize) !u8 {
         if (offset >= self.reader.size()) return error.UnexpectedEndOfResult;
         try self.ensurePage(alloc, offset);
         return self.page.?[offset - self.page_start];
     }
-
     fn startsWithAt(
         self: *PagedReaderCursor,
         alloc: Allocator,
@@ -3923,7 +750,6 @@ const PagedReaderCursor = struct {
         }
         return true;
     }
-
     fn findFrom(
         self: *PagedReaderCursor,
         alloc: Allocator,
@@ -3938,7 +764,6 @@ const PagedReaderCursor = struct {
         }
         return null;
     }
-
     fn ensurePage(self: *PagedReaderCursor, alloc: Allocator, offset: usize) !void {
         if (self.page) |page| {
             if (offset >= self.page_start and offset < self.page_start + page.len) return;
@@ -3962,7 +787,6 @@ const PagedReaderCursor = struct {
 const CommandBodyRanges = struct {
     items: [2]CommandBodyRange = undefined,
     len: usize = 0,
-
     fn append(self: *CommandBodyRanges, range: CommandBodyRange) void {
         std.debug.assert(self.len < self.items.len);
         self.items[self.len] = range;
@@ -3977,7 +801,6 @@ fn commandResultBodyRanges(
 ) !CommandBodyRanges {
     var cursor = PagedReaderCursor{ .reader = reader, .checkpoint = checkpoint };
     defer cursor.deinit(alloc);
-
     const status_end = try cursor.findFrom(alloc, 0, "\n") orelse
         return error.InvalidCommandResultEnvelope;
     if (!try validForegroundStatusRange(alloc, &cursor, status_end)) {
@@ -3990,7 +813,6 @@ fn commandResultBodyRanges(
         }
         return .{};
     }
-
     var ranges = CommandBodyRanges{};
     for ([_]command_output_content.Stream{ .stdout, .stderr }) |stream| {
         const label = @tagName(stream);
@@ -3999,7 +821,6 @@ fn commandResultBodyRanges(
             unreachable;
         if (!try cursor.startsWithAt(alloc, offset, open)) continue;
         const body_start = offset + open.len;
-
         var close_buffer: [20]u8 = undefined;
         const close = std.fmt.bufPrint(&close_buffer, "\n</{s}>\n", .{label}) catch
             unreachable;
@@ -4041,12 +862,10 @@ const RangedCommandFrameReader = struct {
     ranges: CommandBodyRanges,
     range_index: usize = 0,
     offset: usize = 0,
-
     fn deinit(self: *RangedCommandFrameReader) void {
         self.reader.deinit();
         self.* = undefined;
     }
-
     fn next(self: *RangedCommandFrameReader, alloc: Allocator) !?CommandFrame {
         while (self.range_index < self.ranges.len) {
             const range = self.ranges.items[self.range_index];
@@ -4073,7 +892,6 @@ const RangedCommandFrameReader = struct {
 const CommandFrameReader = union(enum) {
     replay: command_replay_store.Reader,
     ranged: RangedCommandFrameReader,
-
     fn init(
         alloc: Allocator,
         capability: ?*session_child_store.SessionChildCapability,
@@ -4084,10 +902,6 @@ const CommandFrameReader = union(enum) {
         try initInto(&source, alloc, capability, stored, checkpoint);
         return source;
     }
-
-    // noinline keeps the comptime-known error returns behind a call
-    // boundary; inlined into a `!CommandFrameReader` result location they
-    // each materialize a union-sized (~8KB) error-union constant.
     noinline fn initInto(
         out: *CommandFrameReader,
         alloc: Allocator,
@@ -4123,7 +937,6 @@ const CommandFrameReader = union(enum) {
             .tool_result => return error.NotCommandStoredResult,
         }
     }
-
     fn deinit(self: *CommandFrameReader) void {
         switch (self.*) {
             .replay => |*reader| reader.deinit(),
@@ -4131,7 +944,6 @@ const CommandFrameReader = union(enum) {
         }
         self.* = undefined;
     }
-
     fn next(self: *CommandFrameReader, alloc: Allocator) !?CommandFrame {
         return switch (self.*) {
             .replay => |*reader| if (try reader.next(alloc)) |frame|
@@ -4159,7 +971,6 @@ fn appendCommandStoredResultContent(
     return appendMergedCommandSource(alloc, walker, capability, styles, stored);
 }
 
-/// Returns null when canonical content exceeds the bounded scratch budget.
 fn appendBoundedCommandSource(
     alloc: Allocator,
     walker: *ProjectionRowWalker,
@@ -4177,12 +988,10 @@ fn appendBoundedCommandSource(
     };
     defer alloc.free(scratch);
     var scratch_alloc = std.heap.FixedBufferAllocator.init(scratch);
-
     var source = try CommandFrameReader.init(alloc, capability, stored, walker.build_checkpoint);
     defer source.deinit();
     var output: command_output_content.CanonicalOutput = .{};
     defer output.deinit(scratch_alloc.allocator());
-
     while (try source.next(alloc)) |frame| {
         defer alloc.free(frame.payload);
         output.append(scratch_alloc.allocator(), frame.stream, frame.payload) catch |err| switch (err) {
@@ -4192,7 +1001,6 @@ fn appendBoundedCommandSource(
     output.finish(scratch_alloc.allocator()) catch |err| switch (err) {
         error.OutOfMemory => return null,
     };
-
     const end_record = stored.end_record orelse output.records.items.len;
     if (stored.start_record > output.records.items.len or
         end_record > output.records.items.len or
@@ -4229,14 +1037,12 @@ const PagedLiteralCommandRecord = struct {
     last_space_byte: ?usize = null,
     zero_width_run_bytes: usize = 0,
     emitted_any: bool = false,
-
     fn deinit(self: *PagedLiteralCommandRecord, alloc: Allocator) void {
         self.exact.deinit(alloc);
         self.pending_row.deinit(alloc);
         self.row.deinit(alloc);
         self.* = undefined;
     }
-
     fn append(self: *PagedLiteralCommandRecord, alloc: Allocator, text: []const u8) !void {
         if (!self.streaming) {
             if (text.len <= command_record_exact_bytes -| self.exact.items.len) {
@@ -4249,7 +1055,6 @@ const PagedLiteralCommandRecord = struct {
         }
         try self.appendStreaming(alloc, text);
     }
-
     fn appendStreaming(self: *PagedLiteralCommandRecord, alloc: Allocator, text: []const u8) !void {
         var offset: usize = 0;
         while (offset < text.len) {
@@ -4287,7 +1092,6 @@ const PagedLiteralCommandRecord = struct {
             offset += unit.byte_len;
         }
     }
-
     fn finish(self: *PagedLiteralCommandRecord, alloc: Allocator) !void {
         if (!self.streaming) {
             const rendered = try command_output_runtime.renderCommandOutputRecordWithPrimaryGutter(
@@ -4317,7 +1121,6 @@ const PagedLiteralCommandRecord = struct {
         defer alloc.free(rendered);
         if (!try self.walker.append(rendered)) return error.WindowFilled;
     }
-
     fn reset(self: *PagedLiteralCommandRecord) void {
         self.exact.clearRetainingCapacity();
         self.streaming = false;
@@ -4330,7 +1133,6 @@ const PagedLiteralCommandRecord = struct {
         self.zero_width_run_bytes = 0;
         self.emitted_any = false;
     }
-
     fn appendVisibleUnit(
         self: *PagedLiteralCommandRecord,
         alloc: Allocator,
@@ -4354,7 +1156,6 @@ const PagedLiteralCommandRecord = struct {
         try self.row.appendSlice(alloc, display_bytes);
         self.row_width += display_width_cells;
     }
-
     fn appendSpace(self: *PagedLiteralCommandRecord, alloc: Allocator) !void {
         self.zero_width_run_bytes = 0;
         if (self.row_width >= self.contentCols()) {
@@ -4368,7 +1169,6 @@ const PagedLiteralCommandRecord = struct {
         }
         self.row_width += 1;
     }
-
     fn wrapAtLastSpace(self: *PagedLiteralCommandRecord, alloc: Allocator) !void {
         const break_index = self.last_space_byte.?;
         var suffix_start = break_index;
@@ -4383,7 +1183,6 @@ const PagedLiteralCommandRecord = struct {
         self.row.items.len = suffix_len;
         self.remeasureRow();
     }
-
     fn emitCurrentRow(
         self: *PagedLiteralCommandRecord,
         alloc: Allocator,
@@ -4394,7 +1193,6 @@ const PagedLiteralCommandRecord = struct {
         self.row_width = 0;
         self.last_space_byte = null;
     }
-
     fn queueRow(
         self: *PagedLiteralCommandRecord,
         alloc: Allocator,
@@ -4408,7 +1206,6 @@ const PagedLiteralCommandRecord = struct {
         self.pending_valid = true;
         self.emitted_any = true;
     }
-
     fn emitPendingRow(self: *PagedLiteralCommandRecord) !void {
         if (self.gutterWidth() > 0) {
             if (!try self.walker.append(self.styles.reset_style)) return error.WindowFilled;
@@ -4425,7 +1222,6 @@ const PagedLiteralCommandRecord = struct {
         self.pending_separator_spaces = 0;
         self.pending_valid = false;
     }
-
     fn remeasureRow(self: *PagedLiteralCommandRecord) void {
         self.row_width = @intCast(@min(
             display_width.visibleWidthIgnoringAnsi(self.row.items),
@@ -4438,59 +1234,13 @@ const PagedLiteralCommandRecord = struct {
             }
         }
     }
-
     fn gutterWidth(self: *const PagedLiteralCommandRecord) u16 {
         return if (self.walker.cols >= 3) 2 else 0;
     }
-
     fn contentCols(self: *const PagedLiteralCommandRecord) u16 {
         return @max(self.walker.cols -| self.gutterWidth(), 1);
     }
 };
-
-test "paged command records match shared wrapping geometry" {
-    const alloc = std.testing.allocator;
-    const text = try alloc.alloc(u8, command_record_exact_bytes + 1);
-    defer alloc.free(text);
-    @memset(text, 'x');
-    @memcpy(text[0..11], "aa\tbbbbbbbb");
-    const styles = transcript_blocks.Styles{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    };
-
-    for ([_]u16{ 1, 2, 5, 10, 16, 80 }) |cols| {
-        const expected = try command_output_runtime.renderCommandOutputRecordWithPrimaryGutter(
-            alloc,
-            styles,
-            text,
-            cols,
-        );
-        defer alloc.free(expected);
-        var walker = ProjectionRowWalker.initWindow(
-            alloc,
-            cols,
-            0,
-            std.math.maxInt(u16),
-            null,
-        );
-        defer walker.deinit();
-        var projector = PagedLiteralCommandRecord{
-            .walker = &walker,
-            .styles = styles,
-        };
-        defer projector.deinit(alloc);
-
-        try projector.append(alloc, text);
-        try projector.finish(alloc);
-        const actual = try walker.toOwnedSlice();
-        defer alloc.free(actual);
-        try std.testing.expectEqualStrings(expected, actual);
-    }
-}
 
 const TaggedCommandByte = struct {
     stream: command_output_content.Stream,
@@ -4502,7 +1252,6 @@ const CommandByteReader = struct {
     checkpoint: ?*BuildCheckpoint,
     frame: ?CommandFrame = null,
     frame_offset: usize = 0,
-
     fn init(
         alloc: Allocator,
         capability: ?*session_child_store.SessionChildCapability,
@@ -4514,13 +1263,11 @@ const CommandByteReader = struct {
             .checkpoint = checkpoint,
         };
     }
-
     fn deinit(self: *CommandByteReader, alloc: Allocator) void {
         if (self.frame) |frame| alloc.free(frame.payload);
         self.source.deinit();
         self.* = undefined;
     }
-
     fn next(self: *CommandByteReader, alloc: Allocator) !?TaggedCommandByte {
         try build_checkpoint.tick(self.checkpoint);
         if (self.source == .replay) {
@@ -4550,7 +1297,6 @@ const RecordOrderReader = struct {
     pending_byte: ?TaggedCommandByte = null,
     created: ?command_output_content.Stream = null,
     finished: bool = false,
-
     fn init(
         alloc: Allocator,
         capability: ?*session_child_store.SessionChildCapability,
@@ -4559,12 +1305,10 @@ const RecordOrderReader = struct {
     ) !RecordOrderReader {
         return .{ .bytes = try CommandByteReader.init(alloc, capability, stored, checkpoint) };
     }
-
     fn deinit(self: *RecordOrderReader, alloc: Allocator) void {
         self.bytes.deinit(alloc);
         self.* = undefined;
     }
-
     fn nextRecord(self: *RecordOrderReader, alloc: Allocator) !?command_output_content.Stream {
         if (self.finished) return null;
         while (true) {
@@ -4602,7 +1346,6 @@ const RecordOrderReader = struct {
             }
         }
     }
-
     fn consume(self: *RecordOrderReader, tagged: TaggedCommandByte) !void {
         const one = [_]u8{tagged.byte};
         var sink = RecordOrderSink{ .reader = self, .stream = tagged.stream };
@@ -4613,23 +1356,19 @@ const RecordOrderReader = struct {
 const RecordOrderSink = struct {
     reader: *RecordOrderReader,
     stream: command_output_content.Stream,
-
     fn ensureOpen(self: *RecordOrderSink) void {
         const index = @intFromEnum(self.stream);
         if (self.reader.open[index]) return;
         self.reader.open[index] = true;
         self.reader.created = self.stream;
     }
-
     pub fn appendText(self: *RecordOrderSink, _: []const u8) !void {
         self.ensureOpen();
     }
-
     pub fn finishLine(self: *RecordOrderSink) !void {
         self.ensureOpen();
         self.reader.open[@intFromEnum(self.stream)] = false;
     }
-
     pub fn replaceLine(self: *RecordOrderSink) !void {
         self.ensureOpen();
     }
@@ -4649,7 +1388,6 @@ const StreamGenerationReader = struct {
     visible: bool = false,
     terminated: bool = false,
     finished: bool = false,
-
     fn init(
         alloc: Allocator,
         capability: ?*session_child_store.SessionChildCapability,
@@ -4662,12 +1400,10 @@ const StreamGenerationReader = struct {
             .bytes = try CommandByteReader.init(alloc, capability, stored, checkpoint),
         };
     }
-
     fn deinit(self: *StreamGenerationReader, alloc: Allocator) void {
         self.bytes.deinit(alloc);
         self.* = undefined;
     }
-
     fn nextRecord(self: *StreamGenerationReader, alloc: Allocator) !?RecordGeneration {
         if (self.finished) return null;
         while (try self.bytes.next(alloc)) |tagged| {
@@ -4685,13 +1421,11 @@ const StreamGenerationReader = struct {
         if (!self.open) return null;
         return self.takeCompleted(false);
     }
-
     fn beginRecord(self: *StreamGenerationReader) void {
         self.open = true;
         self.generation = 0;
         self.visible = false;
     }
-
     fn takeCompleted(self: *StreamGenerationReader, terminated: bool) RecordGeneration {
         const result = RecordGeneration{
             .final_generation = self.generation,
@@ -4707,17 +1441,14 @@ const StreamGenerationReader = struct {
 
 const StreamGenerationSink = struct {
     reader: *StreamGenerationReader,
-
     pub fn appendText(self: *StreamGenerationSink, _: []const u8) !void {
         if (!self.reader.open) self.reader.beginRecord();
         self.reader.visible = true;
     }
-
     pub fn finishLine(self: *StreamGenerationSink) !void {
         if (!self.reader.open) self.reader.beginRecord();
         self.reader.terminated = true;
     }
-
     pub fn replaceLine(self: *StreamGenerationSink) !void {
         if (!self.reader.open) self.reader.beginRecord();
         self.reader.generation += 1;
@@ -4737,7 +1468,6 @@ const StreamProjectionReader = struct {
     target_generation: usize = 0,
     emit: bool = false,
     finished: bool = false,
-
     fn init(
         alloc: Allocator,
         capability: ?*session_child_store.SessionChildCapability,
@@ -4752,13 +1482,11 @@ const StreamProjectionReader = struct {
             .projector = .{ .walker = walker, .styles = styles },
         };
     }
-
     fn deinit(self: *StreamProjectionReader, alloc: Allocator) void {
         self.projector.deinit(alloc);
         self.bytes.deinit(alloc);
         self.* = undefined;
     }
-
     fn projectNext(
         self: *StreamProjectionReader,
         alloc: Allocator,
@@ -4784,13 +1512,11 @@ const StreamProjectionReader = struct {
         if (!self.open) return error.CommandProjectionRecordMissing;
         return self.completeRecord(alloc, expected, false);
     }
-
     fn beginRecord(self: *StreamProjectionReader) void {
         self.open = true;
         self.generation = 0;
         self.visible = false;
     }
-
     fn completeRecord(
         self: *StreamProjectionReader,
         alloc: Allocator,
@@ -4813,7 +1539,6 @@ const StreamProjectionReader = struct {
 const StreamProjectionSink = struct {
     reader: *StreamProjectionReader,
     alloc: Allocator,
-
     pub fn appendText(self: *StreamProjectionSink, bytes: []const u8) !void {
         if (!self.reader.open) self.reader.beginRecord();
         self.reader.visible = true;
@@ -4821,12 +1546,10 @@ const StreamProjectionSink = struct {
             try self.reader.projector.append(self.alloc, bytes);
         }
     }
-
     pub fn finishLine(self: *StreamProjectionSink) !void {
         if (!self.reader.open) self.reader.beginRecord();
         self.reader.terminated = true;
     }
-
     pub fn replaceLine(self: *StreamProjectionSink) !void {
         if (!self.reader.open) self.reader.beginRecord();
         self.reader.generation += 1;
@@ -4854,7 +1577,6 @@ fn appendMergedCommandSource(
         try .init(alloc, capability, stored, .stderr, walker, styles),
     };
     defer for (&projections) |*reader| reader.deinit(alloc);
-
     var record_ordinal: usize = 0;
     while (try order.nextRecord(alloc)) |stream| {
         const index = @intFromEnum(stream);
@@ -4881,7 +1603,6 @@ const StoredResultSourceStream = struct {
     range: StoredResultRange,
     offset: usize,
     terminal_safe: TerminalSafeIndentedWriter = .{},
-
     fn init(
         alloc: Allocator,
         capability: ?*session_child_store.SessionChildCapability,
@@ -4897,16 +1618,13 @@ const StoredResultSourceStream = struct {
             .terminal_safe = .{ .prefix = stored.line_prefix },
         };
     }
-
     fn deinit(self: *StoredResultSourceStream) void {
         self.reader.deinit();
         self.* = undefined;
     }
-
     fn hasMore(self: StoredResultSourceStream) bool {
         return self.offset < self.range.end;
     }
-
     fn readNextPage(
         self: *StoredResultSourceStream,
         alloc: Allocator,
@@ -4922,7 +1640,6 @@ const StoredResultSourceStream = struct {
         self.offset += page.len;
         return page;
     }
-
     fn appendPage(
         self: *StoredResultSourceStream,
         writer: *std.Io.Writer,
@@ -4930,7 +1647,6 @@ const StoredResultSourceStream = struct {
     ) !void {
         try self.terminal_safe.append(writer, page);
     }
-
     fn appendTail(
         self: *StoredResultSourceStream,
         tail: *std.Io.Writer.Allocating,
@@ -4948,18 +1664,15 @@ fn storedResultPresentationRange(
         .command_replay => return error.InvalidReplayPageRead,
         .tool_result, .command_result => {},
     }
-
     const probe_len = @min(reader.size(), result_store.read_default_bytes);
     const prefix = try reader.readPage(alloc, 0, probe_len);
     defer alloc.free(prefix);
     const start = contentEnvelopeStart(prefix) orelse return .{ .start = 0, .end = reader.size() };
-
     const suffix_len = @min(reader.size(), "</content>\n".len);
     const suffix_start = reader.size() - suffix_len;
     const suffix = try reader.readPage(alloc, suffix_start, suffix_len);
     defer alloc.free(suffix);
     if (!std.mem.endsWith(u8, suffix, "</content>")) return .{ .start = 0, .end = reader.size() };
-
     var suffix_end = suffix.len - "</content>".len;
     while (suffix_end > 0 and (suffix[suffix_end - 1] == '\n' or suffix[suffix_end - 1] == '\r')) {
         suffix_end -= 1;
@@ -4981,14 +1694,11 @@ fn contentEnvelopeStart(body: []const u8) ?usize {
     return start;
 }
 
-/// Writes terminal-safe tool detail while retaining LF as the line boundary.
-/// Other controls still go through the shared terminal-safe encoder.
 const TerminalSafeIndentedWriter = struct {
     encoder: text_utils.IncrementalTerminalSafeEncoder = .{},
     line_start: bool = true,
     prefix: []const u8 = "  ",
     line_suffix: []const u8 = "",
-
     fn append(
         self: *TerminalSafeIndentedWriter,
         writer: *std.Io.Writer,
@@ -4999,7 +1709,6 @@ const TerminalSafeIndentedWriter = struct {
             var separator = start;
             while (separator < raw.len and raw[separator] != '\n' and raw[separator] != '\t') : (separator += 1) {}
             if (separator == raw.len) break;
-
             try self.writePrefix(writer);
             try self.encoder.append(writer, raw[start..separator]);
             try self.encoder.finish(writer);
@@ -5017,14 +1726,12 @@ const TerminalSafeIndentedWriter = struct {
             try self.encoder.append(writer, raw[start..]);
         }
     }
-
     fn finish(self: *TerminalSafeIndentedWriter, writer: *std.Io.Writer) !void {
         if (!self.line_start) {
             try self.encoder.finish(writer);
             try writer.writeAll(self.line_suffix);
         }
     }
-
     fn writePrefix(self: *TerminalSafeIndentedWriter, writer: *std.Io.Writer) !void {
         if (!self.line_start) return;
         try writer.writeAll(self.prefix);
@@ -5195,9 +1902,6 @@ fn openStoredResultReader(
     return reader;
 }
 
-// noinline keeps the comptime-known error returns behind a call boundary;
-// inlined into a `!StoredResultReader` result location they each materialize
-// a union-sized (~8KB) error-union constant.
 noinline fn openStoredResultReaderInto(
     out: *StoredResultReader,
     alloc: Allocator,
@@ -5265,8 +1969,6 @@ fn activateStoredResultFallback(stored: *StoredResult, err: anyerror) bool {
 
 const StoredResultDegradation = enum { retry, unavailable };
 
-/// One-way (command artifact, then retained tool result, then unavailable),
-/// which bounds the measurement retry and the render restart.
 fn degradeStoredResult(stored: *StoredResult, err: anyerror) StoredResultDegradation {
     if (activateStoredResultFallback(stored, err)) return .retry;
     stored.unavailable = true;
@@ -5310,11 +2012,6 @@ fn logStoredResultUnavailable(handle: []const u8, err: anyerror) void {
     );
 }
 
-/// Reads the selected Ctrl-O visual window as normal terminal source bytes.
-/// The caller sends these bytes through the same prepared-transcript painter
-/// that renders compact inline output; this helper never constructs a grid.
-/// The window emits only rows the document reaches, so an offset at or past
-/// the document end yields an empty window.
 fn renderProjectionViewportSource(
     alloc: Allocator,
     projection: *Projection,
@@ -5380,10 +2077,6 @@ pub fn renderProjectionViewportSourceBoundedInterruptible(
     );
 }
 
-/// Measures the projection, lets the selector pick the scroll offset against
-/// that same-walk measurement, and reads the selected window. A stored segment
-/// degrading during the window walk restarts the whole pipeline, so the
-/// emitted window always matches the document the offset was selected for.
 fn renderProjectionViewportSourceWithSelector(
     alloc: Allocator,
     projection: *Projection,
@@ -5515,7 +2208,6 @@ const LifecycleContext = struct {
     pub fn hash(_: LifecycleContext, id: types.ToolLifecycleId) u64 {
         return std.hash.Wyhash.hash(id.turn_id, id.call_id);
     }
-
     pub fn eql(_: LifecycleContext, lhs: types.ToolLifecycleId, rhs: types.ToolLifecycleId) bool {
         return lhs.turn_id == rhs.turn_id and std.mem.eql(u8, lhs.call_id, rhs.call_id);
     }
@@ -5540,7 +2232,6 @@ const ProjectionSourceIndex = struct {
     by_entry: std.AutoHashMapUnmanaged(u32, SourceEntryAssociation) = .empty,
     command_by_lifecycle: CommandLifecycleIndex = .empty,
     detail_by_command_block: []?usize,
-
     fn build(
         alloc: Allocator,
         details: []const ToolDetailRecord,
@@ -5555,7 +2246,6 @@ const ProjectionSourceIndex = struct {
             .detail_by_command_block = detail_by_command_block,
         };
         errdefer index.deinit(alloc);
-
         for (command_blocks, 0..) |block, block_index| {
             try build_checkpoint.tick(checkpoint);
             if (block.lifecycle_id) |lifecycle_id| {
@@ -5576,19 +2266,16 @@ const ProjectionSourceIndex = struct {
                 try index.addCommandEntry(alloc, entry_id, block_index);
             }
         }
-
         for (details, 0..) |*detail, detail_index| {
             try build_checkpoint.tick(checkpoint);
             const association = try index.entryAssociation(alloc, detail.entry_id);
             if (association.detail_index == null) association.detail_index = detail_index;
-
             const block_index = index.commandBlockIndexForDetail(detail);
             if (block_index) |value| {
                 if (index.detail_by_command_block[value] == null) {
                     index.detail_by_command_block[value] = detail_index;
                 }
             }
-
             const has_stored_result = storedResultForDetail(detail) != null;
             if (detail.command_output_entry_id) |entry_id| {
                 const output_block_index = index.commandBlockIndexForEntry(entry_id);
@@ -5613,14 +2300,12 @@ const ProjectionSourceIndex = struct {
         }
         return index;
     }
-
     fn deinit(self: *ProjectionSourceIndex, alloc: Allocator) void {
         alloc.free(self.detail_by_command_block);
         self.command_by_lifecycle.deinit(alloc);
         self.by_entry.deinit(alloc);
         self.* = undefined;
     }
-
     fn entryAssociation(
         self: *ProjectionSourceIndex,
         alloc: Allocator,
@@ -5630,7 +2315,6 @@ const ProjectionSourceIndex = struct {
         if (!result.found_existing) result.value_ptr.* = .{};
         return result.value_ptr;
     }
-
     fn addCommandEntry(
         self: *ProjectionSourceIndex,
         alloc: Allocator,
@@ -5640,7 +2324,6 @@ const ProjectionSourceIndex = struct {
         const association = try self.entryAssociation(alloc, entry_id);
         if (association.command_block_index == null) association.command_block_index = block_index;
     }
-
     fn markCommandSourceOwned(
         self: *ProjectionSourceIndex,
         alloc: Allocator,
@@ -5649,29 +2332,24 @@ const ProjectionSourceIndex = struct {
         const association = try self.entryAssociation(alloc, entry_id);
         association.command_source_owned = true;
     }
-
     fn detailForEntry(self: *const ProjectionSourceIndex, entry_id: u32) ?*const ToolDetailRecord {
         const detail_index = (self.by_entry.get(entry_id) orelse return null).detail_index orelse return null;
         return &self.details[detail_index];
     }
-
     fn commandBlockIndexForEntry(self: *const ProjectionSourceIndex, entry_id: u32) ?usize {
         return (self.by_entry.get(entry_id) orelse return null).command_block_index;
     }
-
     fn renderableCommandBlockIndexForEntry(self: *const ProjectionSourceIndex, entry_id: u32) ?usize {
         const block_index = self.commandBlockIndexForEntry(entry_id) orelse return null;
         const block = self.command_blocks[block_index];
         return if (block.canReconstructEntries() or block.retention_overflow) block_index else null;
     }
-
     fn commandBlockIndexForLifecycle(
         self: *const ProjectionSourceIndex,
         lifecycle_id: types.ToolLifecycleId,
     ) ?usize {
         return self.command_by_lifecycle.get(lifecycle_id);
     }
-
     fn commandBlockIndexForDetail(
         self: *const ProjectionSourceIndex,
         detail: *const ToolDetailRecord,
@@ -5682,7 +2360,6 @@ const ProjectionSourceIndex = struct {
         const lifecycle_id = detail.lifecycle_id orelse return null;
         return self.commandBlockIndexForLifecycle(lifecycle_id);
     }
-
     fn detailForCommandBlock(
         self: *const ProjectionSourceIndex,
         block_index: usize,
@@ -5690,7 +2367,6 @@ const ProjectionSourceIndex = struct {
         const detail_index = self.detail_by_command_block[block_index] orelse return null;
         return &self.details[detail_index];
     }
-
     fn commandSourceOwned(self: *const ProjectionSourceIndex, entry_id: u32) bool {
         return (self.by_entry.get(entry_id) orelse return false).command_source_owned;
     }
@@ -5718,11 +2394,9 @@ const ProjectionComposeContext = struct {
     cols: u16,
     entry_index: usize = 0,
     checkpoint: ?*BuildCheckpoint,
-
     fn fromOpaque(context: *anyopaque) *ProjectionComposeContext {
         return @ptrCast(@alignCast(context));
     }
-
     fn skipEntry(
         context: *anyopaque,
         entry: transcript_blocks.TranscriptEntry,
@@ -5735,7 +2409,6 @@ const ProjectionComposeContext = struct {
         if (self.source_index.commandSourceOwned(entry.id())) return true;
         return false;
     }
-
     fn overrideKind(context: *anyopaque, entry: transcript_blocks.TranscriptEntry) ?transcript_blocks.TranscriptBlockKind {
         const self = fromOpaque(context);
         if (self.diffForEntry(entry) != null) return .diff_block;
@@ -5745,7 +2418,6 @@ const ProjectionComposeContext = struct {
             .keep, .hide => null,
         };
     }
-
     fn appendOverride(
         context: *anyopaque,
         entry: transcript_blocks.TranscriptEntry,
@@ -5769,7 +2441,6 @@ const ProjectionComposeContext = struct {
             .keep, .hide => false,
         };
     }
-
     fn beforeEntry(
         context: *anyopaque,
         entry_id: u32,
@@ -5797,7 +2468,6 @@ const ProjectionComposeContext = struct {
             try self.builder.markAnchor();
         }
     }
-
     fn metadataCreatedAtMs(
         self: *const ProjectionComposeContext,
         entry: transcript_blocks.TranscriptEntry,
@@ -5812,7 +2482,6 @@ const ProjectionComposeContext = struct {
         }
         return entry.createdAtMs();
     }
-
     fn appendDetail(
         context: *anyopaque,
         entry_id: u32,
@@ -5830,12 +2499,10 @@ const ProjectionComposeContext = struct {
             self.checkpoint,
         );
     }
-
     fn entryAction(self: *const ProjectionComposeContext, entry: transcript_blocks.TranscriptEntry) transcript_blocks.EntryRenderAction {
         std.debug.assert(self.entries[self.entry_index].id() == entry.id());
         return self.entry_actions[self.entry_index];
     }
-
     fn diffForEntry(
         self: *const ProjectionComposeContext,
         entry: transcript_blocks.TranscriptEntry,
@@ -5848,7 +2515,6 @@ const ProjectionComposeContext = struct {
         if (raw.class != .diff_block) return null;
         return markedDiffContent(raw.bytes) orelse raw.bytes;
     }
-
     fn fullDiffForEntry(
         self: *const ProjectionComposeContext,
         entry: transcript_blocks.TranscriptEntry,
@@ -5939,8 +2605,6 @@ fn commandLineRecordOrdinal(
     line_index: usize,
 ) usize {
     const ordinal = block.lines.items[line_index].record_ordinal;
-    // Hand-built legacy/test blocks predate explicit ordinals and leave every
-    // line at the default zero. Runtime-ingested records are strictly ordered.
     if (line_index > 0 and ordinal == 0) return line_index;
     return ordinal;
 }
@@ -6160,7 +2824,6 @@ fn appendCommandBlockAtEntry(
         try out.writer.writeAll(rendered);
         ends_with_newline = std.mem.endsWith(u8, rendered, "\n");
     }
-
     const anchor_entry_id = commandDeferredAnchorEntryId(block) orelse return ends_with_newline;
     if (anchor_entry_id != entry_id or context.emitted_command_blocks[block_index]) {
         return ends_with_newline;
@@ -6377,7 +3040,6 @@ fn appendTerminalSafeToolOutputInterruptible(
     var encoder = TerminalSafeIndentedWriter{ .prefix = "" };
     try encoder.append(&encoded.writer, raw);
     try encoder.finish(&encoded.writer);
-
     const bytes = encoded.written();
     const ends_with_newline = std.mem.endsWith(u8, bytes, "\n");
     const wrap_source = bytes[0 .. bytes.len - @intFromBool(ends_with_newline)];
@@ -6410,9 +3072,6 @@ fn appendTerminalSafeToolOutputInterruptible(
     if (wrapped.len > 0 or ends_with_newline) try writer.writeByte('\n');
 }
 
-/// Heading rows carry SGR styling; compare the argument against their plain
-/// text. Truncation past the buffer reports not-visible, which keeps the
-/// argument row (the safe direction).
 fn containsIgnoringSgr(haystack: []const u8, needle: []const u8) bool {
     var plain_buf: [4096]u8 = undefined;
     var n: usize = 0;
@@ -6493,7 +3152,6 @@ fn appendFullSemanticArguments(
             return true;
         },
     };
-
     var appended = false;
     var iterator = object.iterator();
     while (iterator.next()) |entry| {
@@ -6508,7 +3166,6 @@ fn appendFullSemanticArguments(
             value.string,
             cols,
         )) continue;
-
         var line: std.Io.Writer.Allocating = .init(alloc);
         defer line.deinit();
         try line.writer.print("{s}: ", .{entry.key_ptr.*});
@@ -6611,7 +3268,6 @@ fn appendDetailContent(
         active_partial or
         deferred_command_source;
     if (!has_detail) return .{};
-
     try out.writer.writeByte('\n');
     var ends_with_newline = has_semantic_arguments;
     if (has_semantic_arguments) try out.writer.writeAll(semantic_arguments.written());
@@ -6733,7 +3389,6 @@ fn degradedInlineCommandFallback(
 ) ![]u8 {
     var fallback: std.Io.Writer.Allocating = .init(alloc);
     errdefer fallback.deinit();
-
     if (detail.result) |result| {
         if (try appendInlineCommandResult(
             &fallback.writer,
@@ -6743,7 +3398,6 @@ fn degradedInlineCommandFallback(
             cols,
         )) return fallback.toOwnedSlice();
     }
-
     if (owned_command_block_index) |block_index| {
         const block = command_blocks[block_index];
         _ = if (block.canReconstructEntries())
@@ -6752,7 +3406,6 @@ fn degradedInlineCommandFallback(
             try appendRetainedCommandEntries(&fallback.writer, entries, block);
         if (fallback.written().len > 0) return fallback.toOwnedSlice();
     }
-
     if (detail.result) |result| {
         try appendTerminalSafeIndented(
             &fallback.writer,
@@ -6851,13 +3504,4 @@ fn appendTerminalSafeIndented(writer: *std.Io.Writer, alloc: Allocator, raw: []c
     try stream.append(writer, raw);
     try stream.finish(writer);
     if (!stream.line_start) try writer.writeByte('\n');
-}
-
-test "containsIgnoringSgr matches arguments inside styled tool headings" {
-    const styled = "● Ran\x1b[0m \x1b[38;5;245mprintf \x1b[38;5;250m'hello world'\x1b[39m\x1b[38;5;245m\x1b[0m";
-    try std.testing.expect(containsIgnoringSgr(styled, "printf 'hello world'"));
-    try std.testing.expect(containsIgnoringSgr(styled, "Ran"));
-    try std.testing.expect(!containsIgnoringSgr(styled, "missing"));
-    try std.testing.expect(containsIgnoringSgr("plain row", "plain"));
-    try std.testing.expect(containsIgnoringSgr("\x1b[38;5;245m", "x") == false);
 }

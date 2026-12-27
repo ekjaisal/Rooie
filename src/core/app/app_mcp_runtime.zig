@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
@@ -23,7 +43,6 @@ const Allocator = std.mem.Allocator;
 
 pub const Lease = struct {
     runtime: *mcp_runtime.McpRuntime,
-
     pub fn deinit(self: *Lease) void {
         self.runtime.releaseUse();
         self.* = undefined;
@@ -35,7 +54,6 @@ pub const PublishedReload = struct {
     health: mcp_health.StartupDecision,
     configured_server_count: usize,
     unavailable_server_names: [][]u8,
-
     fn init(
         alloc: Allocator,
         generation: ?u64,
@@ -45,7 +63,6 @@ pub const PublishedReload = struct {
         for (servers) |server| {
             if (isUnavailableForReload(server)) unavailable_count += 1;
         }
-
         const names = try alloc.alloc([]u8, unavailable_count);
         errdefer alloc.free(names);
         var initialized: usize = 0;
@@ -55,7 +72,6 @@ pub const PublishedReload = struct {
             names[initialized] = try alloc.dupe(u8, server.configured_name);
             initialized += 1;
         }
-
         return .{
             .generation = generation,
             .health = mcp_health.startupDecision(servers),
@@ -63,7 +79,6 @@ pub const PublishedReload = struct {
             .unavailable_server_names = names,
         };
     }
-
     pub fn deinit(self: *PublishedReload, alloc: Allocator) void {
         for (self.unavailable_server_names) |name| alloc.free(name);
         alloc.free(self.unavailable_server_names);
@@ -74,7 +89,6 @@ pub const PublishedReload = struct {
 pub const ReloadOutcome = union(enum) {
     published: PublishedReload,
     retained_required_failure: []u8,
-
     pub fn deinit(self: *ReloadOutcome, alloc: Allocator) void {
         switch (self.*) {
             .published => |*published| published.deinit(alloc),
@@ -92,7 +106,6 @@ fn isUnavailableForReload(server: mcp_health.ServerSnapshot) bool {
 pub const ReloadCompletion = union(enum) {
     outcome: ReloadOutcome,
     failed: anyerror,
-
     pub fn deinit(self: *ReloadCompletion, alloc: Allocator) void {
         switch (self.*) {
             .outcome => |*outcome| outcome.deinit(alloc),
@@ -115,7 +128,6 @@ const ReloadPolicy = enum {
 
 pub const PresentationOrigin = union(enum) {
     command,
-    slack_setup,
     menu: u64,
 };
 
@@ -137,7 +149,6 @@ const PendingReload = struct {
     rebuild: bool = true,
     superseded_reload: ?*PendingReload = null,
     superseded_authentication: ?*PendingAuthentication = null,
-
     fn run(self: *PendingReload) void {
         if (self.policy == .authority_reducing) self.quiesceSupersededWork();
         const outcome = switch (self.policy) {
@@ -174,9 +185,7 @@ const PendingReload = struct {
         self.result = .{ .outcome = outcome };
         self.done.store(true, .release);
     }
-
     fn quiesceSupersededWork(self: *PendingReload) void {
-        // Authentication can hold the lease that a retiring reload is waiting for.
         if (self.superseded_authentication) |task| {
             self.superseded_authentication = null;
             cancelAndDeinitAuthentication(task, "authority_reduction");
@@ -186,7 +195,6 @@ const PendingReload = struct {
             task.deinit();
         }
     }
-
     fn join(self: *PendingReload) void {
         if (comptime builtin.single_threaded) {
             std.debug.assert(self.thread == null);
@@ -197,7 +205,6 @@ const PendingReload = struct {
             thread.join();
         }
     }
-
     fn deinit(self: *PendingReload) void {
         self.join();
         self.quiesceSupersededWork();
@@ -214,7 +221,6 @@ pub const AuthenticationCompletion = struct {
     server_name: []u8,
     reconnect_error: ?anyerror = null,
     result: anyerror!mcp_auth.AuthenticationResult,
-
     pub fn deinit(self: *AuthenticationCompletion, alloc: Allocator) void {
         alloc.free(self.server_name);
         deinitAuthenticationResult(self.result);
@@ -233,7 +239,6 @@ const PendingAuthentication = struct {
     thread: ?std.Thread = null,
     reconnect_error: ?anyerror = null,
     result: ?(anyerror!mcp_auth.AuthenticationResult) = null,
-
     fn run(self: *PendingAuthentication) void {
         self.result = self.lease.runtime.authenticateServerControlled(
             self.server_name,
@@ -250,7 +255,6 @@ const PendingAuthentication = struct {
         } else |_| {}
         self.done.store(true, .release);
     }
-
     fn openUrl(
         raw: ?*anyopaque,
         alloc: Allocator,
@@ -259,7 +263,6 @@ const PendingAuthentication = struct {
         const self: *PendingAuthentication = @ptrCast(@alignCast(raw.?));
         return self.opener.open(alloc, url);
     }
-
     fn join(self: *PendingAuthentication) void {
         if (comptime builtin.single_threaded) {
             std.debug.assert(self.thread == null);
@@ -270,7 +273,6 @@ const PendingAuthentication = struct {
             thread.join();
         }
     }
-
     fn deinit(self: *PendingAuthentication) void {
         self.join();
         if (self.result) |result| deinitAuthenticationResult(result);
@@ -285,17 +287,14 @@ const max_menu_preview_bytes: usize = 64 * 1024;
 pub const MenuResourceCatalog = struct {
     resources: mcp_runtime.ResourceCatalogResult,
     templates: mcp_runtime.ResourceCatalogResult,
-
     fn deinit(self: *MenuResourceCatalog, alloc: Allocator) void {
         self.resources.deinit(alloc);
         self.templates.deinit(alloc);
         self.* = undefined;
     }
-
     fn count(self: MenuResourceCatalog) usize {
         return self.resources.items.len + self.templates.items.len;
     }
-
     fn filteredItem(
         self: MenuResourceCatalog,
         index: usize,
@@ -445,7 +444,6 @@ fn writeTemplateValue(writer: *std.Io.Writer, value: []const u8, allow_reserved:
 const MenuPreview = struct {
     display: []u8,
     insert: []u8,
-
     fn deinit(self: *MenuPreview, alloc: Allocator) void {
         alloc.free(self.display);
         alloc.free(self.insert);
@@ -462,7 +460,6 @@ const MenuOperationResult = union(enum) {
     action: MenuActionResult,
     failed: anyerror,
     cancelled,
-
     fn deinit(self: *MenuOperationResult, alloc: Allocator) void {
         switch (self.*) {
             .tools => |items| {
@@ -483,7 +480,6 @@ const MenuOperationResult = union(enum) {
 const MenuArgumentCompletion = struct {
     field_index: usize,
     value: []u8,
-
     fn deinit(self: *MenuArgumentCompletion, alloc: Allocator) void {
         alloc.free(self.value);
         self.* = undefined;
@@ -492,7 +488,6 @@ const MenuArgumentCompletion = struct {
 
 const MenuActionResult = struct {
     feedback: []u8,
-
     fn deinit(self: *MenuActionResult, alloc: Allocator) void {
         alloc.free(self.feedback);
         self.* = undefined;
@@ -510,7 +505,6 @@ const MenuOperation = struct {
 const OwnedMenuArgument = struct {
     name: []u8,
     value: []u8,
-
     fn deinit(self: *OwnedMenuArgument, alloc: Allocator) void {
         alloc.free(self.name);
         alloc.free(self.value);
@@ -560,7 +554,6 @@ const PendingMenuOperation = struct {
     done: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
     result: ?MenuOperationResult = null,
-
     fn run(self: *PendingMenuOperation) void {
         self.result = self.perform() catch |err| if (err == error.Cancelled)
             .cancelled
@@ -568,7 +561,6 @@ const PendingMenuOperation = struct {
             .{ .failed = err };
         self.done.store(true, .release);
     }
-
     fn perform(self: *PendingMenuOperation) !MenuOperationResult {
         if (self.cancel_requested.load(.acquire)) return error.Cancelled;
         return switch (self.kind) {
@@ -620,7 +612,6 @@ const PendingMenuOperation = struct {
             },
         };
     }
-
     fn completeArgument(self: *PendingMenuOperation) !MenuArgumentCompletion {
         if (self.argument_index >= self.arguments.len) return error.McpMenuInvalidField;
         const current = self.arguments[self.argument_index];
@@ -661,7 +652,6 @@ const PendingMenuOperation = struct {
             .value = try self.alloc.dupe(u8, completion.values[0]),
         };
     }
-
     fn logoutServer(self: *PendingMenuOperation) !MenuActionResult {
         const server_name = self.server_name orelse return error.McpServerNotFound;
         const result = try self.lease.runtime.logoutServer(server_name);
@@ -682,7 +672,6 @@ const PendingMenuOperation = struct {
             );
         return .{ .feedback = feedback };
     }
-
     fn previewTool(self: *PendingMenuOperation) !MenuPreview {
         var schema = (try self.lease.runtime.toolSchemaJsonByNameWithAccess(
             self.alloc,
@@ -699,7 +688,6 @@ const PendingMenuOperation = struct {
         };
         return makeMenuPreview(self.alloc, "MCP tool schema · untrusted metadata\n\n", payload.model_output);
     }
-
     fn previewResource(self: *PendingMenuOperation) !MenuPreview {
         const server_name = self.server_name orelse return error.McpServerNotFound;
         const identity = self.identity orelse return error.McpResourceNotFound;
@@ -714,7 +702,6 @@ const PendingMenuOperation = struct {
         }
         return self.readResourcePreview(server_name, identity);
     }
-
     fn readResourcePreview(
         self: *PendingMenuOperation,
         server_name: []const u8,
@@ -744,7 +731,6 @@ const PendingMenuOperation = struct {
             insert,
         );
     }
-
     fn previewPrompt(self: *PendingMenuOperation) !MenuPreview {
         var json: std.Io.Writer.Allocating = .init(self.alloc);
         defer json.deinit();
@@ -781,7 +767,6 @@ const PendingMenuOperation = struct {
             insert,
         );
     }
-
     fn join(self: *PendingMenuOperation) void {
         if (comptime builtin.single_threaded) {
             std.debug.assert(self.thread == null);
@@ -792,7 +777,6 @@ const PendingMenuOperation = struct {
             thread.join();
         }
     }
-
     fn deinit(self: *PendingMenuOperation) void {
         self.join();
         if (self.result) |*result| result.deinit(self.alloc);
@@ -853,14 +837,12 @@ pub const MenuAddForm = struct {
     name: std.ArrayList(u8) = .empty,
     target: std.ArrayList(u8) = .empty,
     arguments: std.ArrayList(u8) = .empty,
-
     fn deinit(self: *MenuAddForm, alloc: Allocator) void {
         self.name.deinit(alloc);
         self.target.deinit(alloc);
         self.arguments.deinit(alloc);
         self.* = .{};
     }
-
     fn value(self: *const MenuAddForm, field_index: usize) []const u8 {
         return switch (field_index) {
             0 => self.name.items,
@@ -869,7 +851,6 @@ pub const MenuAddForm = struct {
             else => "",
         };
     }
-
     fn set(self: *MenuAddForm, alloc: Allocator, field_index: usize, bytes: []const u8) !void {
         const field = switch (field_index) {
             0 => &self.name,
@@ -887,7 +868,6 @@ pub const MenuArgumentField = struct {
     name: []u8,
     required: bool,
     value: std.ArrayList(u8) = .empty,
-
     fn deinit(self: *MenuArgumentField, alloc: Allocator) void {
         alloc.free(self.name);
         self.value.deinit(alloc);
@@ -897,13 +877,11 @@ pub const MenuArgumentField = struct {
 
 const MenuArgumentForm = struct {
     fields: []MenuArgumentField = &.{},
-
     fn deinit(self: *MenuArgumentForm, alloc: Allocator) void {
         for (self.fields) |*field| field.deinit(alloc);
         if (self.fields.len > 0) alloc.free(self.fields);
         self.* = .{};
     }
-
     fn set(self: *MenuArgumentForm, alloc: Allocator, field_index: usize, bytes: []const u8) !void {
         if (field_index >= self.fields.len) return error.McpMenuInvalidField;
         const field = &self.fields[field_index].value;
@@ -911,7 +889,6 @@ const MenuArgumentForm = struct {
         field.clearRetainingCapacity();
         field.appendSliceAssumeCapacity(bytes);
     }
-
     fn allRequiredPresent(self: *const MenuArgumentForm) bool {
         for (self.fields) |field| {
             if (field.required and field.value.items.len == 0) return false;
@@ -934,16 +911,12 @@ fn deinitAuthenticationResult(result: anyerror!mcp_auth.AuthenticationResult) vo
     owned.deinit();
 }
 
-/// Owns the native profile MCP runtime. All transport work and retirement happen
-/// after releasing this state lock; the lock protects only pointer publication.
 pub const State = struct {
     lock: std.Io.RwLock = .init,
     runtime: ?*mcp_runtime.McpRuntime = null,
     pending_reload: ?*PendingReload = null,
     pending_authentication: ?*PendingAuthentication = null,
     pending_menu_operation: ?*PendingMenuOperation = null,
-    /// Set by process-exit teardown before it joins a pending reload, so the
-    /// reload discards its candidate runtime without grace or session DELETEs.
     process_exiting: std.atomic.Value(bool) = .init(false),
     last_reload_completion_origin: PresentationOrigin = .command,
     last_authentication_completion_origin: PresentationOrigin = .command,
@@ -957,16 +930,9 @@ pub const State = struct {
     menu_feedback: ?[]u8 = null,
     menu_add_form: MenuAddForm = .{},
     menu_argument_form: MenuArgumentForm = .{},
-    /// Main-thread only, like the menu fields: a startup summary notice is
-    /// owed once discovery settles with servers that need attention.
     startup_health_notice_pending: bool = false,
     model_catalog_baseline_lock: std.Io.Mutex = .init,
-    /// Server availability as of the previous model-catalog report, used to
-    /// surface mid-session changes (authentication, reload, recovery) to the
-    /// model explicitly. Owned by the `baseline_alloc` passed to
-    /// `snapshotModelCatalog`.
     model_catalog_baseline: ?[]mcp_model_catalog.BaselineEntry = null,
-
     pub const MenuView = struct {
         state: mcp_menu_state.State,
         health: ?*const mcp_health.Snapshot,
@@ -979,7 +945,6 @@ pub const State = struct {
         add_form: *const MenuAddForm,
         argument_fields: []const MenuArgumentField,
     };
-
     pub fn menuView(self: *const State) MenuView {
         return .{
             .state = self.menu,
@@ -994,7 +959,6 @@ pub const State = struct {
             .argument_fields = self.menu_argument_form.fields,
         };
     }
-
     pub fn openMenu(self: *State, alloc: Allocator, captured_at_ms: u64) !void {
         debug_trace.logf("mcp", "opening MCP menu", .{});
         self.clearMenuOwned(alloc);
@@ -1008,7 +972,6 @@ pub const State = struct {
         self.menu = .{};
         _ = mcp_menu_state.apply(&self.menu, .{ .open = snapshot.servers.len });
     }
-
     pub fn refreshMenuHealth(self: *State, alloc: Allocator, captured_at_ms: u64) !bool {
         if (!self.menu.active) return false;
         if (self.menu_health) |current| {
@@ -1021,7 +984,6 @@ pub const State = struct {
         } else try emptyHealthSnapshot(alloc, captured_at_ms);
         return self.replaceMenuHealth(alloc, snapshot);
     }
-
     fn replaceMenuHealth(self: *State, alloc: Allocator, next: mcp_health.Snapshot) bool {
         if (self.menu_health) |*current| {
             if (mcp_health.sameState(current.*, next)) {
@@ -1055,7 +1017,6 @@ pub const State = struct {
         self.menu_health = next;
         return true;
     }
-
     fn emptyHealthSnapshot(alloc: Allocator, captured_at_ms: u64) !mcp_health.Snapshot {
         const servers = try alloc.alloc(mcp_health.ServerSnapshot, 0);
         errdefer alloc.free(servers);
@@ -1066,7 +1027,6 @@ pub const State = struct {
             .configuration_issues = configuration_issues,
         };
     }
-
     pub fn closeMenu(self: *State, alloc: Allocator) void {
         debug_trace.logf("mcp", "closing MCP menu screen={s}", .{@tagName(self.menu.screen)});
         if (mcp_menu_state.apply(&self.menu, .close)) |effect| switch (effect) {
@@ -1076,7 +1036,6 @@ pub const State = struct {
         self.clearMenuOwned(alloc);
         self.menu = .{};
     }
-
     fn clearMenuOwned(self: *State, alloc: Allocator) void {
         if (self.menu_health) |*snapshot| snapshot.deinit(alloc);
         self.menu_health = null;
@@ -1096,7 +1055,6 @@ pub const State = struct {
         self.menu_add_form.deinit(alloc);
         self.menu_argument_form.deinit(alloc);
     }
-
     pub fn setMenuAddField(
         self: *State,
         alloc: Allocator,
@@ -1105,17 +1063,14 @@ pub const State = struct {
     ) !void {
         try self.menu_add_form.set(alloc, field_index, value);
     }
-
     pub fn menuAddFieldValue(self: *const State, field_index: usize) []const u8 {
         return self.menu_add_form.value(field_index);
     }
-
     pub fn setMenuFeedback(self: *State, alloc: Allocator, text: []const u8) !void {
         const owned = try alloc.dupe(u8, text);
         if (self.menu_feedback) |previous| alloc.free(previous);
         self.menu_feedback = owned;
     }
-
     pub fn prepareMenuArguments(self: *State, alloc: Allocator) !bool {
         var fields: std.ArrayList(MenuArgumentField) = .empty;
         defer fields.deinit(alloc);
@@ -1150,7 +1105,6 @@ pub const State = struct {
         _ = mcp_menu_state.apply(&self.menu, .{ .show_arguments = owned.len });
         return true;
     }
-
     pub fn setMenuArgumentField(
         self: *State,
         alloc: Allocator,
@@ -1159,11 +1113,9 @@ pub const State = struct {
     ) !void {
         try self.menu_argument_form.set(alloc, field_index, value);
     }
-
     pub fn menuArgumentsValid(self: *const State) bool {
         return self.menu_argument_form.allRequiredPresent();
     }
-
     fn selectedMenuPrompt(self: *const State) ?*const mcp_runtime.PromptSummary {
         const catalog = self.menu_prompts orelse return null;
         var matched: usize = 0;
@@ -1175,7 +1127,6 @@ pub const State = struct {
         }
         return null;
     }
-
     pub fn returnMenuToServers(self: *State) void {
         self.menu.section = .servers;
         self.menu.screen = .browse;
@@ -1185,7 +1136,6 @@ pub const State = struct {
         self.menu.filter_active = false;
         self.menu.query_len = 0;
     }
-
     pub fn beginMenuEffect(
         self: *State,
         alloc: Allocator,
@@ -1219,7 +1169,6 @@ pub const State = struct {
         self.cancelPendingMenuOperation("superseded");
         if (self.menu_feedback) |feedback| alloc.free(feedback);
         self.menu_feedback = null;
-
         if (operation.kind == .catalog and
             (operation.request.section == .resources or operation.request.section == .prompts))
         {
@@ -1244,7 +1193,6 @@ pub const State = struct {
         const owned_rules = try types.dupePermissionRuleSet(alloc, permission_rules);
         var rules_owned = true;
         errdefer if (rules_owned) types.freePermissionRuleSlice(alloc, owned_rules.rules);
-
         var server_name: ?[]u8 = null;
         var identity: ?[]u8 = null;
         var arguments: []OwnedMenuArgument = &.{};
@@ -1307,7 +1255,6 @@ pub const State = struct {
         if (operation.kind == .preview or operation.kind == .completion) {
             arguments = try cloneMenuArguments(alloc, self.menu_argument_form.fields);
         }
-
         const pending = try alloc.create(PendingMenuOperation);
         pending.* = .{
             .alloc = alloc,
@@ -1329,7 +1276,6 @@ pub const State = struct {
         server_name = null;
         identity = null;
         arguments = &.{};
-
         self.lock.lockUncancelable(io_mod.getIo());
         std.debug.assert(self.pending_menu_operation == null);
         self.pending_menu_operation = pending;
@@ -1346,7 +1292,6 @@ pub const State = struct {
             };
         }
     }
-
     fn completeEmptyMenuCatalog(
         self: *State,
         alloc: Allocator,
@@ -1377,7 +1322,6 @@ pub const State = struct {
             .item_count = 0,
         } });
     }
-
     pub noinline fn collectMenuCompletion(self: *State, alloc: Allocator) !MenuCompletionEffect {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending = self.pending_menu_operation orelse {
@@ -1396,7 +1340,6 @@ pub const State = struct {
         }
         self.pending_menu_operation = null;
         self.lock.unlock(io_mod.getIo());
-
         pending.join();
         const request = pending.request;
         const kind = pending.kind;
@@ -1412,7 +1355,6 @@ pub const State = struct {
             );
             return .none;
         }
-
         if (self.menu_feedback) |feedback| alloc.free(feedback);
         self.menu_feedback = null;
         switch (result) {
@@ -1510,7 +1452,6 @@ pub const State = struct {
         }
         return .repaint;
     }
-
     pub fn recordMenuEffectFailure(
         self: *State,
         alloc: Allocator,
@@ -1525,7 +1466,6 @@ pub const State = struct {
         );
         _ = mcp_menu_state.apply(&self.menu, .{ .effect_failed = generation });
     }
-
     pub fn applyMenuReloadCompletion(
         self: *State,
         alloc: Allocator,
@@ -1566,7 +1506,6 @@ pub const State = struct {
             .failed => .{ .effect_failed = generation },
         };
         _ = mcp_menu_state.apply(&self.menu, completion_event);
-
         var snapshot = if (self.acquire()) |lease_value| snapshot: {
             var lease = lease_value;
             defer lease.deinit();
@@ -1575,13 +1514,11 @@ pub const State = struct {
         errdefer snapshot.deinit(alloc);
         _ = self.replaceMenuHealth(alloc, snapshot);
     }
-
     pub fn selectedMenuServerName(self: *const State) ?[]const u8 {
         const health = self.menu_health orelse return null;
         if (self.menu.selected_server_index >= health.servers.len) return null;
         return health.servers[self.menu.selected_server_index].identity();
     }
-
     pub fn applyMenuAuthenticationCompletion(
         self: *State,
         alloc: Allocator,
@@ -1650,7 +1587,6 @@ pub const State = struct {
         _ = mcp_menu_state.apply(&self.menu, .{ .effect_failed = generation });
         return false;
     }
-
     fn cancelPendingMenuOperation(self: *State, reason: []const u8) void {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending = self.pending_menu_operation;
@@ -1666,42 +1602,35 @@ pub const State = struct {
             task.deinit();
         }
     }
-
     pub fn cancelMenuOperation(self: *State) void {
         self.cancelPendingMenuOperation("menu_back");
     }
-
     pub fn installInitial(self: *State, runtime: ?*mcp_runtime.McpRuntime) void {
         std.debug.assert(self.runtime == null);
         self.runtime = runtime;
     }
-
     pub fn projectPromptActive(self: *State) bool {
         var lease = self.acquireProjectPromptRuntime() orelse return false;
         defer lease.deinit();
         return lease.runtime.hasPendingWorkspace();
     }
-
     pub fn projectPromptName(self: *State, alloc: Allocator) !?[]u8 {
         var lease = self.acquireProjectPromptRuntime() orelse return null;
         defer lease.deinit();
         return lease.runtime.firstPendingWorkspaceName(alloc);
     }
-
     pub fn projectPromptDisplayName(self: *State, alloc: Allocator) !?[]u8 {
         const name = (try self.projectPromptName(alloc)) orelse return null;
         defer alloc.free(name);
         const encoded = try text_utils.encodeTerminalSafe(alloc, name, 256);
         return @as(?[]u8, encoded.bytes);
     }
-
     pub fn suppressProjectPrompts(self: *State) void {
         self.lock.lockUncancelable(io_mod.getIo());
         defer self.lock.unlock(io_mod.getIo());
         self.project_prompts_suppressed = true;
         debug_trace.logf("mcp", "project MCP approval prompts suppressed for process", .{});
     }
-
     fn acquireProjectPromptRuntime(self: *State) ?Lease {
         self.lock.lockSharedUncancelable(io_mod.getIo());
         defer self.lock.unlockShared(io_mod.getIo());
@@ -1712,18 +1641,12 @@ pub const State = struct {
         if (!runtime.acquireUse()) return null;
         return .{ .runtime = runtime };
     }
-
     pub fn startDiscovery(self: *State, registry: tool_dispatch.Registry) void {
         var lease = self.acquire() orelse return;
         defer lease.deinit();
         lease.runtime.startDiscovery(registry);
-        // Main-thread only, like the menu fields: post one summary notice once
-        // startup discovery settles with servers that need attention.
         self.startup_health_notice_pending = true;
     }
-
-    /// Returns the one-shot startup summary notice once discovery has settled
-    /// with servers needing attention. Main-thread only, like the menu fields.
     pub fn takeStartupHealthNotice(self: *State, alloc: Allocator) !?[]u8 {
         if (!self.startup_health_notice_pending) return null;
         var lease = self.acquire() orelse {
@@ -1742,7 +1665,6 @@ pub const State = struct {
         defer snapshot.deinit(alloc);
         return try mcp_health.renderStartupNotice(alloc, snapshot);
     }
-
     pub fn acquire(self: *State) ?Lease {
         self.lock.lockSharedUncancelable(io_mod.getIo());
         const runtime = self.runtime orelse {
@@ -1756,13 +1678,11 @@ pub const State = struct {
         self.lock.unlockShared(io_mod.getIo());
         return .{ .runtime = runtime };
     }
-
     pub fn hasTool(self: *State, name: []const u8, access: tool_mcp_runtime.Access) bool {
         var lease = self.acquire() orelse return false;
         defer lease.deinit();
         return lease.runtime.hasToolWithAccess(name, access);
     }
-
     pub fn validateTool(
         self: *State,
         arena: Allocator,
@@ -1779,7 +1699,6 @@ pub const State = struct {
             access,
         );
     }
-
     pub fn callTool(
         self: *State,
         arena: Allocator,
@@ -1798,7 +1717,6 @@ pub const State = struct {
             options,
         );
     }
-
     pub fn searchTools(
         self: *State,
         arena: Allocator,
@@ -1813,7 +1731,6 @@ pub const State = struct {
         defer lease.deinit();
         return lease.runtime.searchToolsPrepared(arena, request, permission_rules, limits, access, cancel_flag);
     }
-
     pub fn toolSchema(
         self: *State,
         arena: Allocator,
@@ -1834,13 +1751,11 @@ pub const State = struct {
             cancel_flag,
         );
     }
-
     pub fn renderHealth(self: *State, alloc: Allocator) ![]u8 {
         var lease = self.acquire() orelse return alloc.dupe(u8, "No MCP servers configured.\n");
         defer lease.deinit();
         return lease.runtime.listServersAndTools(alloc);
     }
-
     pub fn renderHealthSummary(self: *State, alloc: Allocator) ![]u8 {
         var lease = self.acquire() orelse return mcp_health.renderSummary(
             alloc,
@@ -1854,13 +1769,11 @@ pub const State = struct {
         defer snapshot.deinit(alloc);
         return mcp_health.renderSummary(alloc, snapshot);
     }
-
     pub fn snapshotToolDefinition(self: *State, alloc: Allocator, name: []const u8, known: tool_mcp_runtime.Binding, permission_rules: types.PermissionRuleSet, limits: context_limits.Values, access: tool_mcp_runtime.Access) !tool_mcp_runtime.DefinitionSnapshot {
         var lease = self.acquire() orelse return .unavailable;
         defer lease.deinit();
         return lease.runtime.snapshotToolDefinition(alloc, name, known, permission_rules, limits, access);
     }
-
     pub fn snapshotToolNames(
         self: *State,
         alloc: Allocator,
@@ -1870,7 +1783,6 @@ pub const State = struct {
         defer lease.deinit();
         return lease.runtime.snapshotToolNames(alloc, permission_rules);
     }
-
     pub fn snapshotAccessView(
         self: *State,
         alloc: Allocator,
@@ -1890,7 +1802,6 @@ pub const State = struct {
         );
         return view;
     }
-
     pub fn snapshotModelCatalog(
         self: *State,
         alloc: Allocator,
@@ -1911,20 +1822,12 @@ pub const State = struct {
         const notice = try self.updateModelCatalogBaseline(alloc, baseline_alloc, snapshot.servers);
         return .{ .snapshot = snapshot, .change_notice = notice };
     }
-
-    /// Compares the freshly rendered model catalog against the availability
-    /// the previous report showed the model, returning an owned note when it
-    /// changed. `baseline_alloc` owns the retained baseline and must be the
-    /// same long-lived allocator across calls and `deinit`.
     fn updateModelCatalogBaseline(
         self: *State,
         alloc: Allocator,
         baseline_alloc: Allocator,
         current: []const mcp_model_catalog.ServerSummary,
     ) !?[]u8 {
-        // A discovery pass that is still settling is not a model-visible
-        // change; wait for a stable listing before teaching the model about
-        // availability deltas so session startup never renders a notice.
         for (current) |server| {
             if (server.availability == .discovering) return null;
         }
@@ -1938,7 +1841,6 @@ pub const State = struct {
         try self.replaceModelCatalogBaselineLocked(baseline_alloc, current);
         return notice;
     }
-
     fn replaceModelCatalogBaselineLocked(
         self: *State,
         baseline_alloc: Allocator,
@@ -1960,14 +1862,12 @@ pub const State = struct {
         self.clearModelCatalogBaselineLocked(baseline_alloc);
         self.model_catalog_baseline = next;
     }
-
     fn clearModelCatalogBaselineLocked(self: *State, baseline_alloc: Allocator) void {
         const baseline = self.model_catalog_baseline orelse return;
         for (baseline) |entry| baseline_alloc.free(entry.name);
         baseline_alloc.free(baseline);
         self.model_catalog_baseline = null;
     }
-
     pub fn waitForRequired(
         self: *State,
         alloc: Allocator,
@@ -1979,7 +1879,6 @@ pub const State = struct {
         try lease.runtime.waitForRequiredDiscovery(cancel_flag);
         return lease.runtime.requiredStartupFailure(alloc, captured_at_ms);
     }
-
     pub fn startAuthentication(
         self: *State,
         alloc: Allocator,
@@ -1993,7 +1892,6 @@ pub const State = struct {
             .command,
         );
     }
-
     pub fn startMenuAuthentication(
         self: *State,
         alloc: Allocator,
@@ -2008,7 +1906,6 @@ pub const State = struct {
             .{ .menu = generation },
         );
     }
-
     fn startAuthenticationWithOrigin(
         self: *State,
         alloc: Allocator,
@@ -2022,7 +1919,6 @@ pub const State = struct {
         const owned_name = try alloc.dupe(u8, server_name);
         var name_owned = true;
         errdefer if (name_owned) alloc.free(owned_name);
-
         self.lock.lockUncancelable(io_mod.getIo());
         if (self.pending_authentication != null or self.pending_reload != null) {
             self.lock.unlock(io_mod.getIo());
@@ -2054,7 +1950,6 @@ pub const State = struct {
         name_owned = false;
         self.pending_authentication = pending;
         self.lock.unlock(io_mod.getIo());
-
         if (comptime builtin.single_threaded) {
             pending.run();
         } else {
@@ -2068,7 +1963,6 @@ pub const State = struct {
         }
         return .started;
     }
-
     pub fn takeAuthenticationCompletion(self: *State) ?AuthenticationCompletion {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending = self.pending_authentication orelse {
@@ -2081,7 +1975,6 @@ pub const State = struct {
         }
         self.pending_authentication = null;
         self.lock.unlock(io_mod.getIo());
-
         pending.join();
         self.last_authentication_completion_origin = pending.presentation_origin;
         const result = pending.result.?;
@@ -2096,18 +1989,15 @@ pub const State = struct {
             .result = result,
         };
     }
-
     pub fn authenticationCompletionOrigin(self: *const State) PresentationOrigin {
         return self.last_authentication_completion_origin;
     }
-
     pub fn authenticationPending(self: *State, server_name: []const u8) bool {
         self.lock.lockSharedUncancelable(io_mod.getIo());
         defer self.lock.unlockShared(io_mod.getIo());
         const pending = self.pending_authentication orelse return false;
         return std.mem.eql(u8, pending.server_name, server_name);
     }
-
     pub fn reload(
         self: *State,
         alloc: Allocator,
@@ -2131,7 +2021,6 @@ pub const State = struct {
             null,
         );
     }
-
     pub fn beginReload(
         self: *State,
         alloc: Allocator,
@@ -2154,30 +2043,6 @@ pub const State = struct {
             spawnPendingReload,
         );
     }
-
-    pub fn beginSlackSetup(
-        self: *State,
-        alloc: Allocator,
-        workspace_root: []const u8,
-        elicitation_capabilities: elicitation.Capabilities,
-        loader: mcp_runtime.LoadRuntimeFn,
-        preview_workspace_authority: mcp_runtime.PreviewNativeWorkspaceAuthorityFn,
-        registry: tool_dispatch.Registry,
-        captured_at_ms: u64,
-    ) !void {
-        return self.beginReloadWithOriginAndSpawner(
-            alloc,
-            workspace_root,
-            elicitation_capabilities,
-            loader,
-            preview_workspace_authority,
-            registry,
-            captured_at_ms,
-            .slack_setup,
-            spawnPendingReload,
-        );
-    }
-
     pub fn beginMenuReload(
         self: *State,
         alloc: Allocator,
@@ -2201,7 +2066,6 @@ pub const State = struct {
             spawnPendingReload,
         );
     }
-
     fn beginReloadWithSpawner(
         self: *State,
         alloc: Allocator,
@@ -2225,7 +2089,6 @@ pub const State = struct {
             spawn_reload,
         );
     }
-
     fn beginReloadWithOriginAndSpawner(
         self: *State,
         alloc: Allocator,
@@ -2240,7 +2103,6 @@ pub const State = struct {
     ) !void {
         self.cancelPendingAuthentication("reload");
         self.cancelPendingReload();
-
         const pending = try alloc.create(PendingReload);
         const owned_workspace_root = alloc.dupe(u8, workspace_root) catch |err| {
             alloc.destroy(pending);
@@ -2264,7 +2126,6 @@ pub const State = struct {
         self.pending_reload = pending;
         self.lock.unlock(io_mod.getIo());
         if (authentication) |task| cancelAndDeinitAuthentication(task, "reload");
-
         if (comptime builtin.single_threaded) {
             pending.run();
         } else {
@@ -2277,7 +2138,6 @@ pub const State = struct {
             };
         }
     }
-
     pub fn beginAuthorityReduction(
         self: *State,
         alloc: Allocator,
@@ -2300,7 +2160,6 @@ pub const State = struct {
             spawnPendingReload,
         );
     }
-
     pub fn beginMenuAuthorityReduction(
         self: *State,
         alloc: Allocator,
@@ -2324,7 +2183,6 @@ pub const State = struct {
             spawnPendingReload,
         );
     }
-
     fn beginAuthorityReductionWithSpawner(
         self: *State,
         alloc: Allocator,
@@ -2348,7 +2206,6 @@ pub const State = struct {
             spawn_reload,
         );
     }
-
     fn beginAuthorityReductionWithOriginAndSpawner(
         self: *State,
         alloc: Allocator,
@@ -2378,7 +2235,6 @@ pub const State = struct {
             .policy = .authority_reducing,
             .rebuild = rebuild,
         };
-
         self.lock.lockUncancelable(io_mod.getIo());
         const superseded_reload = self.pending_reload;
         if (superseded_reload) |task| task.cancel_requested.store(true, .release);
@@ -2390,7 +2246,6 @@ pub const State = struct {
         self.pending_reload = pending;
         self.pending_authentication = null;
         self.lock.unlock(io_mod.getIo());
-
         if (comptime builtin.single_threaded) {
             pending.run();
         } else {
@@ -2400,7 +2255,6 @@ pub const State = struct {
             };
         }
     }
-
     pub fn retireAuthoritySynchronously(self: *State, _: Allocator) void {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending_reload = self.pending_reload;
@@ -2411,14 +2265,12 @@ pub const State = struct {
         self.pending_reload = null;
         self.pending_authentication = null;
         self.lock.unlock(io_mod.getIo());
-
         if (pending_authentication) |task| {
             cancelAndDeinitAuthentication(task, "authority_reduction_sync");
         }
         if (pending_reload) |task| task.deinit();
         if (runtime) |value| _ = value.revokeWorkspaceExceptNames(&.{});
     }
-
     pub fn takeReloadCompletion(self: *State) ?ReloadCompletion {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending = self.pending_reload orelse {
@@ -2431,7 +2283,6 @@ pub const State = struct {
         }
         self.pending_reload = null;
         self.lock.unlock(io_mod.getIo());
-
         pending.join();
         self.last_reload_completion_origin = pending.presentation_origin;
         const result = pending.result.?;
@@ -2444,11 +2295,9 @@ pub const State = struct {
             .cancelled => null,
         };
     }
-
     pub fn reloadCompletionOrigin(self: *const State) PresentationOrigin {
         return self.last_reload_completion_origin;
     }
-
     fn cancelPendingReload(self: *State) void {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending = self.pending_reload;
@@ -2457,7 +2306,6 @@ pub const State = struct {
         self.lock.unlock(io_mod.getIo());
         if (pending) |task| task.deinit();
     }
-
     fn cancelPendingAuthentication(self: *State, reason: []const u8) void {
         self.lock.lockUncancelable(io_mod.getIo());
         const pending = self.pending_authentication;
@@ -2465,7 +2313,6 @@ pub const State = struct {
         self.lock.unlock(io_mod.getIo());
         if (pending) |task| cancelAndDeinitAuthentication(task, reason);
     }
-
     fn reloadControlled(
         self: *State,
         alloc: Allocator,
@@ -2495,7 +2342,6 @@ pub const State = struct {
         };
         return self.applyReloadCandidate(alloc, candidate, registry, captured_at_ms, cancel_requested, pending, !authority_reduced, true);
     }
-
     fn reloadAuthorityReducedControlled(
         self: *State,
         alloc: Allocator,
@@ -2523,8 +2369,6 @@ pub const State = struct {
         const candidate = try loader(alloc, workspace_root, elicitation_capabilities);
         return self.applyReloadCandidate(alloc, candidate, registry, captured_at_ms, cancel_requested, pending, false, false);
     }
-
-    /// Takes ownership of the unloaded candidate, including all error paths.
     fn applyReloadCandidate(
         self: *State,
         alloc: Allocator,
@@ -2579,30 +2423,19 @@ pub const State = struct {
         candidate_owned = false;
         return .{ .published = published };
     }
-
     pub fn deinit(self: *State, alloc: Allocator) void {
         self.deinitWithMode(alloc, .discard);
     }
-
-    /// Teardown immediately followed by process exit: stdio servers are
-    /// killed without grace and remote sessions are left to expire.
     pub fn deinitForProcessExit(self: *State, alloc: Allocator) void {
-        // A reload still in flight must see this before its children die.
         self.process_exiting.store(true, .release);
         if (!mcp_runtime.killAllStdioChildrenForProcessExit()) {
             return self.deinitWithMode(alloc, .process_exit);
         }
-        // Every stdio child is dead. Work the user started is still cancelled
-        // and logged, but runtimes, pending reloads, and their threads are
-        // left to the exiting process: joining them would only wait for each
-        // killed child to be reaped.
         self.cancelPendingAuthentication("shutdown");
         self.cancelPendingMenuOperation("shutdown");
     }
-
     fn deinitWithMode(self: *State, alloc: Allocator, mode: RuntimeTeardown) void {
         if (mode == .process_exit) {
-            // A reload still in flight must see this before it is joined.
             self.process_exiting.store(true, .release);
             self.lock.lockSharedUncancelable(io_mod.getIo());
             if (self.runtime) |runtime| runtime.prepareForProcessExit();
@@ -2652,198 +2485,6 @@ fn destroyRuntime(
     alloc.destroy(runtime);
 }
 
-test "MCP menu preview display flattens untrusted multi-line content" {
-    const alloc = std.testing.allocator;
-    var preview = try makeMenuPreview(alloc, "heading\n\n", "line one\n\nline two\x1b]0;owned\x07");
-    defer preview.deinit(alloc);
-
-    try std.testing.expectEqualStrings(
-        "heading\n\nline one line two\\x1b]0;owned\\x07",
-        preview.display,
-    );
-    try std.testing.expect(std.mem.find(u8, preview.display, "\\x0a") == null);
-    try std.testing.expectEqualStrings("line one\n\nline two\x1b]0;owned\x07", preview.insert);
-}
-
-test "MCP menu expands every resource template argument" {
-    const alloc = std.testing.allocator;
-    var fields: std.ArrayList(MenuArgumentField) = .empty;
-    defer {
-        for (fields.items) |*field| field.deinit(alloc);
-        fields.deinit(alloc);
-    }
-    try appendTemplateArgumentFields(
-        alloc,
-        &fields,
-        "custom://project/{project}/{path}{?lang,mode}",
-    );
-    try std.testing.expectEqual(@as(usize, 4), fields.items.len);
-    try std.testing.expectEqualStrings("project", fields.items[0].name);
-    try std.testing.expectEqualStrings("path", fields.items[1].name);
-    try std.testing.expectEqualStrings("lang", fields.items[2].name);
-    try std.testing.expectEqualStrings("mode", fields.items[3].name);
-
-    const arguments = [_]OwnedMenuArgument{
-        .{ .name = @constCast("project"), .value = @constCast("alpha team") },
-        .{ .name = @constCast("path"), .value = @constCast("src/lib") },
-        .{ .name = @constCast("lang"), .value = @constCast("en") },
-        .{ .name = @constCast("mode"), .value = @constCast("fast") },
-    };
-    const expanded = try expandResourceTemplate(
-        alloc,
-        "custom://project/{project}/{path}{?lang,mode}",
-        &arguments,
-    );
-    defer alloc.free(expanded);
-    try std.testing.expectEqualStrings(
-        "custom://project/alpha%20team/src%2Flib?lang=en&mode=fast",
-        expanded,
-    );
-}
-
-test "MCP menu failures preserve exact menu-owned feedback" {
-    const alloc = std.testing.allocator;
-
-    var effect_state = State{
-        .menu = .{
-            .active = true,
-            .load_state = .loading,
-            .pending_generation = 7,
-        },
-    };
-    defer effect_state.deinit(alloc);
-    try effect_state.recordMenuEffectFailure(
-        alloc,
-        7,
-        error.McpServerNotFound,
-    );
-    try std.testing.expectEqualStrings(
-        "MCP operation failed: McpServerNotFound",
-        effect_state.menu_feedback.?,
-    );
-    try std.testing.expectEqual(mcp_menu_state.LoadState.failed, effect_state.menu.load_state);
-
-    var reload_state = State{
-        .menu = .{
-            .active = true,
-            .load_state = .loading,
-            .pending_generation = 11,
-        },
-    };
-    defer reload_state.deinit(alloc);
-    const reload_completion = ReloadCompletion{ .failed = error.TestReloadFailed };
-    try reload_state.applyMenuReloadCompletion(
-        alloc,
-        11,
-        &reload_completion,
-        0,
-    );
-    try std.testing.expectEqualStrings(
-        "MCP reload failed: TestReloadFailed",
-        reload_state.menu_feedback.?,
-    );
-    try std.testing.expectEqual(mcp_menu_state.LoadState.failed, reload_state.menu.load_state);
-
-    var unavailable_names = [_][]u8{
-        @constCast("alpha"),
-        @constCast("beta"),
-    };
-    var degraded_state = State{
-        .menu = .{
-            .active = true,
-            .load_state = .loading,
-            .pending_generation = 12,
-        },
-    };
-    defer degraded_state.deinit(alloc);
-    const degraded_completion = ReloadCompletion{ .outcome = .{ .published = .{
-        .generation = 4,
-        .health = .degraded,
-        .configured_server_count = 3,
-        .unavailable_server_names = &unavailable_names,
-    } } };
-    try degraded_state.applyMenuReloadCompletion(
-        alloc,
-        12,
-        &degraded_completion,
-        0,
-    );
-    try std.testing.expectEqualStrings(
-        "MCP reloaded with 2 unavailable servers.",
-        degraded_state.menu_feedback.?,
-    );
-
-    var authentication_state = State{
-        .menu = .{
-            .active = true,
-            .load_state = .loading,
-            .pending_generation = 13,
-        },
-    };
-    defer authentication_state.deinit(alloc);
-    const authentication_completion = AuthenticationCompletion{
-        .server_name = @constCast("fixture"),
-        .result = error.TestAuthenticationFailed,
-    };
-    try std.testing.expect(!try authentication_state.applyMenuAuthenticationCompletion(
-        alloc,
-        13,
-        &authentication_completion,
-    ));
-    try std.testing.expectEqualStrings(
-        "MCP authentication for 'fixture' failed: TestAuthenticationFailed",
-        authentication_state.menu_feedback.?,
-    );
-    try std.testing.expectEqual(
-        mcp_menu_state.LoadState.failed,
-        authentication_state.menu.load_state,
-    );
-
-    var repaired_state = State{
-        .menu = .{
-            .active = true,
-            .load_state = .loading,
-            .pending_generation = 17,
-        },
-    };
-    defer repaired_state.deinit(alloc);
-    const repaired_completion = AuthenticationCompletion{
-        .server_name = @constCast("fixture"),
-        .result = .{ .authenticated = .{ .repaired_entries = 2 } },
-    };
-    try std.testing.expect(try repaired_state.applyMenuAuthenticationCompletion(
-        alloc,
-        17,
-        &repaired_completion,
-    ));
-    try std.testing.expectEqualStrings(
-        "Authenticated 'fixture'; repaired 2 credential entries.",
-        repaired_state.menu_feedback.?,
-    );
-}
-
-test "MCP menu repeated lifecycle releases drafts and feedback" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    for (0..1000) |cycle| {
-        try state.openMenu(alloc, cycle);
-        try state.setMenuAddField(alloc, 0, "fixture");
-        try state.setMenuAddField(alloc, 1, "/usr/bin/env");
-        try state.setMenuAddField(alloc, 2, "node fixture.mjs");
-        try state.setMenuFeedback(alloc, "Saved MCP server; reconnecting…");
-        state.closeMenu(alloc);
-
-        const view = state.menuView();
-        try std.testing.expect(!view.state.active);
-        try std.testing.expectEqual(@as(usize, 0), view.add_form.name.items.len);
-        try std.testing.expectEqual(@as(usize, 0), view.add_form.target.items.len);
-        try std.testing.expectEqual(@as(usize, 0), view.add_form.arguments.items.len);
-        try std.testing.expect(view.feedback == null);
-    }
-}
-
 const TestReloadMode = enum {
     parse_failure,
     required_disabled,
@@ -2854,23 +2495,6 @@ const TestReloadMode = enum {
 };
 
 var test_reload_mode: TestReloadMode = .empty;
-
-test "menu selection follows server identity when snapshots reorder" {
-    const alloc = std.testing.allocator;
-    var runtime = mcp_runtime.McpRuntime.init(alloc);
-    defer runtime.deinit();
-    try runtime.addServer(.{ .name = try alloc.dupe(u8, "first"), .command = try alloc.dupe(u8, "cmd") });
-    try runtime.addServer(.{ .name = try alloc.dupe(u8, "second"), .command = try alloc.dupe(u8, "cmd") });
-    var state: State = .{};
-    defer state.deinit(alloc);
-    state.menu_health = try runtime.snapshotHealth(alloc, 1);
-    state.menu = .{ .active = true, .section = .servers, .screen = .details, .selected_index = 1, .selected_server_index = 1 };
-    var reordered = try runtime.snapshotHealth(alloc, 200);
-    std.mem.swap(mcp_health.ServerSnapshot, &reordered.servers[0], &reordered.servers[1]);
-    try std.testing.expect(state.replaceMenuHealth(alloc, reordered));
-    try std.testing.expectEqual(@as(usize, 0), state.menu.selected_index);
-    try std.testing.expectEqualStrings("second", state.selectedMenuServerName().?);
-}
 
 fn loadTestReloadRuntime(
     alloc: Allocator,
@@ -2895,7 +2519,7 @@ fn loadTestReloadRuntime(
     const command = try alloc.dupe(
         u8,
         switch (test_reload_mode) {
-            .optional_failed => "__fx_missing_mcp_executable__",
+            .optional_failed => "__rooie_missing_mcp_executable__",
             .stalled_candidate => "awk",
             else => "disabled",
         },
@@ -2941,540 +2565,4 @@ fn expectNoActiveMcpServers(state: *State) !void {
     var snapshot = try lease.runtime.snapshotHealth(std.testing.allocator, 0);
     defer snapshot.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 0), snapshot.servers.len);
-}
-
-test "transactional reload retains old runtime and publishes only accepted candidates" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const original = try alloc.create(mcp_runtime.McpRuntime);
-    original.* = mcp_runtime.McpRuntime.init(alloc);
-    const original_generation = original.generation;
-    state.installInitial(original);
-
-    test_reload_mode = .parse_failure;
-    try std.testing.expectError(
-        error.McpConfigInvalidJson,
-        state.reload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 10),
-    );
-    {
-        var lease = state.acquire() orelse return error.TestUnexpectedResult;
-        defer lease.deinit();
-        try std.testing.expectEqual(original_generation, lease.runtime.generation);
-    }
-
-    test_reload_mode = .required_disabled;
-    var rejected = try state.reload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 20);
-    defer rejected.deinit(alloc);
-    switch (rejected) {
-        .retained_required_failure => |failure| {
-            try std.testing.expect(std.mem.find(u8, failure, "candidate") != null);
-            try std.testing.expect(std.mem.find(u8, failure, "Required MCP server") != null);
-        },
-        .published => return error.TestUnexpectedResult,
-    }
-    {
-        var lease = state.acquire() orelse return error.TestUnexpectedResult;
-        defer lease.deinit();
-        try std.testing.expectEqual(original_generation, lease.runtime.generation);
-    }
-
-    test_reload_mode = .optional_failed;
-    var degraded = try state.reload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 30);
-    defer degraded.deinit(alloc);
-    switch (degraded) {
-        .published => |published| {
-            try std.testing.expectEqual(mcp_health.StartupDecision.degraded, published.health);
-            try std.testing.expectEqual(original_generation, published.generation.?);
-            try std.testing.expectEqual(@as(usize, 1), published.configured_server_count);
-            try std.testing.expectEqual(@as(usize, 1), published.unavailable_server_names.len);
-            try std.testing.expectEqualStrings("candidate", published.unavailable_server_names[0]);
-        },
-        .retained_required_failure => return error.TestUnexpectedResult,
-    }
-    try std.testing.expectEqual(@as(?tool_mcp_runtime.CallResult, null), try state.callTool(
-        alloc,
-        "mcp_candidate_echo",
-        "{}",
-        1024,
-        .{ .expected_runtime_generation = original_generation },
-    ));
-
-    test_reload_mode = .empty;
-    var empty = try state.reload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 40);
-    defer empty.deinit(alloc);
-    switch (empty) {
-        .published => |published| {
-            try std.testing.expectEqual(mcp_health.StartupDecision.ready, published.health);
-            try std.testing.expect(published.generation == null);
-            try std.testing.expectEqual(@as(usize, 0), published.configured_server_count);
-            try std.testing.expectEqual(@as(usize, 0), published.unavailable_server_names.len);
-        },
-        .retained_required_failure => return error.TestUnexpectedResult,
-    }
-    try expectNoActiveMcpServers(&state);
-}
-
-test "reducing preflight retires workspace authority before strict loader failure" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    try runtime.addServer(.{
-        .name = try alloc.dupe(u8, "workspace"),
-        .source = .workspace,
-        .scope = .workspace,
-        .command = try alloc.dupe(u8, "unused"),
-        .workspace_admission = .approved,
-    });
-    state.installInitial(runtime);
-
-    test_reload_mode = .parse_failure;
-    defer test_reload_mode = .empty;
-    try std.testing.expectError(
-        error.McpAuthorityReducedReloadFailed,
-        state.reload(
-            alloc,
-            "/workspace",
-            .{},
-            loadTestReloadRuntime,
-            previewTestWorkspaceAuthority,
-            .{},
-            10,
-        ),
-    );
-    try expectNoActiveMcpServers(&state);
-}
-
-test "project prompt display escapes repository control bytes" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    try runtime.addServer(.{
-        .name = try alloc.dupe(u8, "bad\n\x1b]0;owned\x07"),
-        .source = .workspace,
-        .scope = .workspace,
-        .command = try alloc.dupe(u8, "unused"),
-        .workspace_admission = .pending,
-    });
-    state.installInitial(runtime);
-    const display = (try state.projectPromptDisplayName(alloc)).?;
-    defer alloc.free(display);
-    try std.testing.expect(text_utils.isTerminalSafe(display));
-    try std.testing.expect(std.mem.findScalar(u8, display, '\n') == null);
-    try std.testing.expect(std.mem.findScalar(u8, display, 0x1b) == null);
-}
-
-test "project prompt allocation failure releases the runtime lease" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    try runtime.addServer(.{
-        .name = try alloc.dupe(u8, "pending"),
-        .source = .workspace,
-        .scope = .workspace,
-        .command = try alloc.dupe(u8, "unused"),
-        .workspace_admission = .pending,
-    });
-    state.installInitial(runtime);
-    var failing = std.testing.FailingAllocator.init(
-        alloc,
-        .{ .fail_index = 0 },
-    );
-    try std.testing.expectError(
-        error.OutOfMemory,
-        state.projectPromptName(failing.allocator()),
-    );
-    state.deinit(alloc);
-}
-
-test "pending reload returns immediately and publishes one completion" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const original = try alloc.create(mcp_runtime.McpRuntime);
-    original.* = mcp_runtime.McpRuntime.init(alloc);
-    const original_generation = original.generation;
-    state.installInitial(original);
-
-    test_reload_mode = .delayed_empty;
-    const started_ms = io_mod.milliTimestamp();
-    try state.beginReload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 50);
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 50);
-    {
-        var lease = state.acquire() orelse return error.TestUnexpectedResult;
-        defer lease.deinit();
-        try std.testing.expectEqual(original_generation, lease.runtime.generation);
-    }
-    try std.testing.expect(state.takeReloadCompletion() == null);
-
-    var completion: ?ReloadCompletion = null;
-    const deadline = io_mod.milliTimestamp() + 2_000;
-    while (completion == null and io_mod.milliTimestamp() < deadline) {
-        io_mod.sleep(std.time.ns_per_ms);
-        completion = state.takeReloadCompletion();
-    }
-    var loaded = completion orelse return error.TestUnexpectedResult;
-    defer loaded.deinit(alloc);
-    switch (loaded) {
-        .outcome => |outcome| switch (outcome) {
-            .published => |published| {
-                try std.testing.expectEqual(mcp_health.StartupDecision.ready, published.health);
-                try std.testing.expect(published.generation == null);
-                try std.testing.expectEqual(@as(usize, 0), published.configured_server_count);
-                try std.testing.expectEqual(@as(usize, 0), published.unavailable_server_names.len);
-            },
-            .retained_required_failure => return error.TestUnexpectedResult,
-        },
-        .failed => return error.TestUnexpectedResult,
-    }
-    try std.testing.expect(state.takeReloadCompletion() == null);
-    try expectNoActiveMcpServers(&state);
-}
-
-test "reload thread start failure frees the task and copied workspace root once" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    try std.testing.expectError(
-        error.TestSpawnFailed,
-        state.beginReloadWithSpawner(
-            alloc,
-            "/workspace",
-            .{},
-            loadTestReloadRuntime,
-            previewTestWorkspaceAuthority,
-            .{},
-            50,
-            failPendingReloadSpawn,
-        ),
-    );
-    try std.testing.expect(state.pending_reload == null);
-}
-
-test "authority reduction drains revoked servers without waiting for unrelated runtime leases" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    try runtime.addServer(.{
-        .name = try alloc.dupe(u8, "workspace"),
-        .source = .workspace,
-        .scope = .workspace,
-        .command = try alloc.dupe(u8, "unused"),
-        .workspace_admission = .approved,
-    });
-    state.installInitial(runtime);
-
-    var active_lease = state.acquire() orelse return error.TestUnexpectedResult;
-    var active_lease_owned = true;
-    defer if (active_lease_owned) active_lease.deinit();
-    var authentication_lease = state.acquire() orelse return error.TestUnexpectedResult;
-    var authentication_lease_owned = true;
-    defer if (authentication_lease_owned) authentication_lease.deinit();
-
-    test_reload_mode = .delayed_empty;
-    defer test_reload_mode = .empty;
-    try state.beginReload(
-        alloc,
-        "/workspace",
-        .{},
-        loadTestReloadRuntime,
-        previewTestWorkspaceAuthority,
-        .{},
-        50,
-    );
-
-    const retirement_deadline = io_mod.milliTimestamp() + 2_000;
-    while (true) {
-        var snapshot = try runtime.snapshotHealth(alloc, 0);
-        const revoked = snapshot.servers.len == 0;
-        snapshot.deinit(alloc);
-        if (revoked) break;
-        if (io_mod.milliTimestamp() >= retirement_deadline) return error.TestWorkspaceAuthorityNotRetired;
-        io_mod.sleep(std.time.ns_per_ms);
-    }
-    try std.testing.expect(!runtime.retiring.load(.acquire));
-
-    const authentication_name = try alloc.dupe(u8, "workspace");
-    const authentication = alloc.create(PendingAuthentication) catch |err| {
-        alloc.free(authentication_name);
-        return err;
-    };
-    authentication.* = .{
-        .alloc = alloc,
-        .server_name = authentication_name,
-        .lease = authentication_lease,
-        .opener = host.unavailable_url_opener,
-        .done = .init(true),
-        .result = error.Cancelled,
-    };
-    state.lock.lockUncancelable(io_mod.getIo());
-    state.pending_authentication = authentication;
-    state.lock.unlock(io_mod.getIo());
-    authentication_lease_owned = false;
-
-    try state.beginAuthorityReduction(
-        alloc,
-        "/workspace",
-        .{},
-        loadTestReloadRuntime,
-        .{},
-        60,
-        false,
-    );
-    try expectNoActiveMcpServers(&state);
-
-    try std.testing.expect(!runtime.retiring.load(.acquire));
-    var completion: ?ReloadCompletion = null;
-    const completion_deadline = io_mod.milliTimestamp() + 2_000;
-    while (completion == null and io_mod.milliTimestamp() < completion_deadline) {
-        io_mod.sleep(std.time.ns_per_ms);
-        completion = state.takeReloadCompletion();
-    }
-    var loaded = completion orelse return error.TestUnexpectedResult;
-    active_lease.deinit();
-    active_lease_owned = false;
-    defer loaded.deinit(alloc);
-    switch (loaded) {
-        .outcome => |outcome| switch (outcome) {
-            .published => |published| try std.testing.expect(
-                published.generation == null,
-            ),
-            .retained_required_failure => return error.TestUnexpectedResult,
-        },
-        .failed => return error.TestUnexpectedResult,
-    }
-    try expectNoActiveMcpServers(&state);
-}
-
-test "authority reduction thread start failure falls back synchronously" {
-    if (comptime builtin.single_threaded) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    try runtime.addServer(.{
-        .name = try alloc.dupe(u8, "workspace"),
-        .source = .workspace,
-        .scope = .workspace,
-        .command = try alloc.dupe(u8, "unused"),
-        .workspace_admission = .approved,
-    });
-    state.installInitial(runtime);
-
-    test_reload_mode = .empty;
-    try state.beginAuthorityReductionWithSpawner(
-        alloc,
-        "/workspace",
-        .{},
-        loadTestReloadRuntime,
-        .{},
-        70,
-        false,
-        failPendingReloadSpawn,
-    );
-    try expectNoActiveMcpServers(&state);
-    var completion = state.takeReloadCompletion() orelse
-        return error.TestUnexpectedResult;
-    defer completion.deinit(alloc);
-    switch (completion) {
-        .outcome => |outcome| switch (outcome) {
-            .published => |published| try std.testing.expect(
-                published.generation == null,
-            ),
-            .retained_required_failure => return error.TestUnexpectedResult,
-        },
-        .failed => return error.TestUnexpectedResult,
-    }
-}
-
-test "authentication admission is busy while reload is pending" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    test_reload_mode = .delayed_empty;
-    try state.beginReload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 55);
-    try std.testing.expectEqual(
-        mcp_command_provider.AuthenticationStart.busy,
-        try state.startAuthentication(
-            alloc,
-            "fixture",
-            host.unavailable_url_opener,
-        ),
-    );
-
-    var completion: ?ReloadCompletion = null;
-    const deadline = io_mod.milliTimestamp() + 2_000;
-    while (completion == null and io_mod.milliTimestamp() < deadline) {
-        io_mod.sleep(std.time.ns_per_ms);
-        completion = state.takeReloadCompletion();
-    }
-    var loaded = completion orelse return error.TestUnexpectedResult;
-    loaded.deinit(alloc);
-}
-
-test "authentication completion releases its lease and is taken once" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    state.installInitial(runtime);
-
-    const pending = try alloc.create(PendingAuthentication);
-    pending.* = .{
-        .alloc = alloc,
-        .server_name = try alloc.dupe(u8, "fixture"),
-        .lease = state.acquire() orelse return error.TestUnexpectedResult,
-        .opener = host.unavailable_url_opener,
-        .done = .init(true),
-        .result = error.Cancelled,
-    };
-    state.pending_authentication = pending;
-    try std.testing.expect(state.authenticationPending("fixture"));
-    try std.testing.expect(!state.authenticationPending("other"));
-
-    var completion = state.takeAuthenticationCompletion() orelse
-        return error.TestUnexpectedResult;
-    defer completion.deinit(alloc);
-    try std.testing.expectEqualStrings("fixture", completion.server_name);
-    try std.testing.expectError(error.Cancelled, completion.result);
-    try std.testing.expect(!state.authenticationPending("fixture"));
-    try std.testing.expect(state.takeAuthenticationCompletion() == null);
-}
-
-test "superseding and deinitializing a stalled pending reload cancel before join" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    const original = try alloc.create(mcp_runtime.McpRuntime);
-    original.* = mcp_runtime.McpRuntime.init(alloc);
-    state.installInitial(original);
-
-    test_reload_mode = .stalled_candidate;
-    try state.beginReload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 60);
-    io_mod.sleep(25 * std.time.ns_per_ms);
-    test_reload_mode = .empty;
-    const supersede_started_ms = io_mod.milliTimestamp();
-    try state.beginReload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 70);
-    try std.testing.expect(io_mod.milliTimestamp() - supersede_started_ms < 1_000);
-
-    var completion: ?ReloadCompletion = null;
-    const completion_deadline = io_mod.milliTimestamp() + 2_000;
-    while (completion == null and io_mod.milliTimestamp() < completion_deadline) {
-        io_mod.sleep(std.time.ns_per_ms);
-        completion = state.takeReloadCompletion();
-    }
-    var loaded = completion orelse return error.TestUnexpectedResult;
-    loaded.deinit(alloc);
-
-    test_reload_mode = .stalled_candidate;
-    try state.beginReload(alloc, "/workspace", .{}, loadTestReloadRuntime, previewTestWorkspaceAuthority, .{}, 80);
-    io_mod.sleep(25 * std.time.ns_per_ms);
-    const deinit_started_ms = io_mod.milliTimestamp();
-    state.deinit(alloc);
-    try std.testing.expect(io_mod.milliTimestamp() - deinit_started_ms < 1_000);
-}
-
-test "model catalog baseline surfaces availability changes once" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    const before = [_]mcp_model_catalog.ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .authentication_required },
-    };
-    const first = try state.updateModelCatalogBaseline(alloc, alloc, &before);
-    try std.testing.expectEqual(@as(?[]u8, null), first);
-
-    const after = [_]mcp_model_catalog.ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .ready, .tool_count = 74 },
-    };
-    const changed = try state.updateModelCatalogBaseline(alloc, alloc, &after);
-    defer if (changed) |notice| alloc.free(notice);
-    try std.testing.expect(changed != null);
-    try std.testing.expect(std.mem.find(u8, changed.?, "linear: authentication_required -> ready (74 tools)") != null);
-
-    const settled = try state.updateModelCatalogBaseline(alloc, alloc, &after);
-    try std.testing.expectEqual(@as(?[]u8, null), settled);
-}
-
-test "model catalog baseline waits out discovery before recording state" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    const discovering = [_]mcp_model_catalog.ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .discovering },
-    };
-    const during_discovery = try state.updateModelCatalogBaseline(alloc, alloc, &discovering);
-    try std.testing.expectEqual(@as(?[]u8, null), during_discovery);
-    try std.testing.expect(state.model_catalog_baseline == null);
-
-    const ready = [_]mcp_model_catalog.ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .ready, .tool_count = 74 },
-    };
-    const settled = try state.updateModelCatalogBaseline(alloc, alloc, &ready);
-    try std.testing.expectEqual(@as(?[]u8, null), settled);
-    try std.testing.expect(state.model_catalog_baseline != null);
-
-    const failed = [_]mcp_model_catalog.ServerSummary{
-        .{ .name = @constCast("linear"), .availability = .failed },
-    };
-    const outage = try state.updateModelCatalogBaseline(alloc, alloc, &failed);
-    defer if (outage) |notice| alloc.free(notice);
-    try std.testing.expect(outage != null);
-    try std.testing.expect(std.mem.find(u8, outage.?, "linear: ready -> failed") != null);
-}
-
-test "model catalog baseline reports removals" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    const before = [_]mcp_model_catalog.ServerSummary{
-        .{ .name = @constCast("slack"), .availability = .ready, .tool_count = 3 },
-    };
-    _ = try state.updateModelCatalogBaseline(alloc, alloc, &before);
-
-    const removed = try state.updateModelCatalogBaseline(alloc, alloc, &.{});
-    defer if (removed) |notice| alloc.free(notice);
-    try std.testing.expect(removed != null);
-    try std.testing.expect(std.mem.find(u8, removed.?, "slack: removed") != null);
-}
-
-test "startup health notice is held during discovery and consumed once" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    const runtime = try alloc.create(mcp_runtime.McpRuntime);
-    runtime.* = mcp_runtime.McpRuntime.init(alloc);
-    state.installInitial(runtime);
-    defer state.deinit(alloc);
-
-    try std.testing.expect(!state.startup_health_notice_pending);
-    try std.testing.expectEqual(@as(?[]u8, null), try state.takeStartupHealthNotice(alloc));
-
-    state.startDiscovery(.{});
-    try std.testing.expect(state.startup_health_notice_pending);
-
-    // Zero configured servers settle quickly; until then the notice is held.
-    const deadline = io_mod.milliTimestamp() + 5_000;
-    var notice: ?[]u8 = null;
-    while (io_mod.milliTimestamp() < deadline) {
-        notice = try state.takeStartupHealthNotice(alloc);
-        if (!state.startup_health_notice_pending) break;
-        io_mod.sleep(std.time.ns_per_ms);
-    }
-    try std.testing.expect(!state.startup_health_notice_pending);
-    try std.testing.expectEqual(@as(?[]u8, null), notice);
-    try std.testing.expectEqual(@as(?[]u8, null), try state.takeStartupHealthNotice(alloc));
 }

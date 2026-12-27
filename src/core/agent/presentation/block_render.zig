@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const display_width = @import("../../shared/display_width.zig");
@@ -70,8 +90,6 @@ pub fn writeBlockquoteLine(
     try writeQuotedBlockContent(alloc, content, line_has_lf, out, footnotes, link_id);
 }
 
-/// Renders headings and list items inside a blockquote with their usual
-/// styling; everything else is inline prose.
 fn writeQuotedBlockContent(
     alloc: Allocator,
     content: []const u8,
@@ -88,8 +106,6 @@ fn writeQuotedBlockContent(
     try inline_render.writeInline(alloc, tu.withoutTerminalHardBreakMarker(content, line_has_lf), out, false, footnotes, link_id);
 }
 
-/// Renders an unordered, ordered, or task list line without a trailing
-/// newline. Returns false when `line` is not a list item.
 pub fn writeListLine(
     alloc: Allocator,
     line: []const u8,
@@ -145,14 +161,12 @@ pub fn writeTaskListMarker(alloc: Allocator, out: *std.ArrayList(u8), task: bp.P
         if (task.has_separator) try out.append(alloc, ' ');
         return;
     }
-
     try out.appendSlice(alloc, ansi.dim_open);
     try out.appendSlice(alloc, ansi.task_pending_marker);
     if (task.has_separator) try out.append(alloc, ' ');
     try out.appendSlice(alloc, ansi.dim_close);
 }
 
-// Width excludes ANSI escape bytes so table dividers stay aligned.
 const RenderedCell = struct {
     bytes: std.ArrayList(u8),
     width: usize,
@@ -170,20 +184,15 @@ pub fn renderTable(
 ) !void {
     var table: RenderedTable = .empty;
     defer deinitRenderedTable(alloc, &table);
-
     try parseAndRenderRows(alloc, buf, &table, footnotes, link_id);
-
     const col_count = maxRowLen(table.items);
     if (table.items.len == 0 or col_count == 0) return;
-
     const widths = try alloc.alloc(usize, col_count);
     defer alloc.free(widths);
     computeColumnWidths(table.items, widths);
-
     const alignments = try alloc.alloc(payload.TableColumnAlign, col_count);
     defer alloc.free(alignments);
     parseColumnAlignments(alloc, buf, alignments);
-
     for (table.items, 0..) |row, row_idx| {
         const is_header = row_idx == 0;
         try writeTableRow(alloc, row.items, widths, alignments, is_header, out);
@@ -207,11 +216,9 @@ fn parseAndRenderRows(
             start = end + 1;
         }
         if (line_idx == 1) continue;
-
         var raw: std.ArrayList([]const u8) = .empty;
         defer raw.deinit(alloc);
         try splitCells(buf[start..end], alloc, &raw);
-
         var row = try renderRowCells(alloc, raw.items, footnotes, link_id);
         errdefer deinitRenderedRow(alloc, &row);
         try table.append(alloc, row);
@@ -226,7 +233,6 @@ fn renderRowCells(
 ) !RenderedRow {
     var row: RenderedRow = .empty;
     errdefer deinitRenderedRow(alloc, &row);
-
     for (raw_cells) |raw_cell| {
         var bytes: std.ArrayList(u8) = .empty;
         errdefer bytes.deinit(alloc);
@@ -246,7 +252,6 @@ fn splitCells(line: []const u8, alloc: Allocator, cells: *std.ArrayList([]const 
     if (rest.len > 0 and rest[rest.len - 1] == '|' and !tu.isEscapedPunctuationAt(rest, rest.len - 1)) {
         rest = rest[0 .. rest.len - 1];
     }
-
     var cell_start: usize = 0;
     var i: usize = 0;
     while (i <= rest.len) : (i += 1) {
@@ -275,7 +280,6 @@ fn maxRowLen(rows: []const RenderedRow) usize {
     return max;
 }
 
-// ANSI escape bytes do not contribute to table column width.
 fn writeTableRow(
     alloc: Allocator,
     cells: []const RenderedCell,
@@ -286,9 +290,7 @@ fn writeTableRow(
 ) !void {
     for (widths, 0..) |col_width, col| {
         if (col > 0) try out.appendSlice(alloc, ansi.table_column_sep);
-
         const col_align: payload.TableColumnAlign = if (is_header) .left else alignments[col];
-
         if (col < cells.len) {
             const cell = cells[col];
             const pad = col_width -| cell.width;
@@ -298,7 +300,6 @@ fn writeTableRow(
                 .center => pad / 2,
             };
             const right_pad: usize = pad - left_pad;
-
             try out.appendNTimes(alloc, ' ', left_pad);
             if (is_header) {
                 try writeTableHeaderCell(alloc, out, cell.bytes.items);
@@ -338,11 +339,9 @@ fn writeTableSeparator(alloc: Allocator, widths: []const usize, out: *std.ArrayL
 fn parseColumnAlignments(alloc: Allocator, buf: []const u8, alignments: []payload.TableColumnAlign) void {
     @memset(alignments, .left);
     const sep_line = tu.nthLine(buf, 1) orelse return;
-
     var cells: std.ArrayList([]const u8) = .empty;
     defer cells.deinit(alloc);
     splitCells(sep_line, alloc, &cells) catch return;
-
     for (cells.items, 0..) |cell, col| {
         if (col >= alignments.len) break;
         const trimmed = std.mem.trim(u8, cell, " \t");
@@ -355,11 +354,9 @@ fn parseColumnAlignments(alloc: Allocator, buf: []const u8, alignments: []payloa
 
 pub fn renderTablePayload(alloc: Allocator, table: payload.TablePayload, out: *std.ArrayList(u8)) !void {
     if (table.rows.len == 0 or table.column_count == 0) return;
-
     const widths = try alloc.alloc(usize, table.column_count);
     defer alloc.free(widths);
     computeTablePayloadWidths(table.rows, widths);
-
     for (table.rows, 0..) |row, row_idx| {
         const is_header = row_idx == 0;
         try writeTablePayloadRow(alloc, row.cells, widths, table.alignments, is_header, out);
@@ -386,7 +383,6 @@ fn writeTablePayloadRow(
 ) !void {
     for (widths, 0..) |col_width, col| {
         if (col > 0) try out.appendSlice(alloc, ansi.table_column_sep);
-
         const col_align: payload.TableColumnAlign = if (is_header) .left else alignments[col];
         if (col < cells.len) {
             const cell = cells[col];
@@ -431,7 +427,6 @@ pub fn parseTablePayloadWithFootnotes(
         payload.deinitTableRows(alloc, rows.items);
         rows.deinit(alloc);
     }
-
     var line_idx: usize = 0;
     var start: usize = 0;
     while (start < buf.len) {
@@ -441,11 +436,9 @@ pub fn parseTablePayloadWithFootnotes(
             start = end + 1;
         }
         if (line_idx == 1) continue;
-
         var raw: std.ArrayList([]const u8) = .empty;
         defer raw.deinit(alloc);
         try splitCells(buf[start..end], alloc, &raw);
-
         var rendered_cells: std.ArrayList([]u8) = .empty;
         errdefer {
             for (rendered_cells.items) |cell| alloc.free(cell);
@@ -458,9 +451,7 @@ pub fn parseTablePayloadWithFootnotes(
             try inline_render.writeInline(alloc, raw_cell, &rendered, false, footnotes, link_id);
             rendered_cells.appendAssumeCapacity(try rendered.toOwnedSlice(alloc));
         }
-
         const cells = try rendered_cells.toOwnedSlice(alloc);
-
         var handed_off = false;
         errdefer if (!handed_off) {
             for (cells) |cell| alloc.free(cell);
@@ -469,7 +460,6 @@ pub fn parseTablePayloadWithFootnotes(
         try rows.append(alloc, .{ .cells = cells });
         handed_off = true;
     }
-
     const column_count = maxTablePayloadRowLen(rows.items);
     const alignments = try alloc.alloc(payload.TableColumnAlign, column_count);
     errdefer alloc.free(alignments);

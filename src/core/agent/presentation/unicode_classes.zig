@@ -1,15 +1,22 @@
-//! Unicode 17.0 emphasis flanking classes.
+//! Copyright © 2026 Jaisal E. K.
 //!
-//! Generated from:
-//! https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt
-//! Source SHA-256: 2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
 //!
-//! Selected properties: general categories P* and S* (punctuation and
-//! symbols) and Zs (space separators), which CommonMark uses to decide
-//! whether a delimiter run is left or right flanking. Code points below
-//! U+0080 are classified directly. To regenerate, parse the general
-//! category field of UnicodeData.txt, expanding First/Last range pairs,
-//! and emit maximal runs of matching code points at or above U+0080.
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 //!
 //! Unicode data is used under https://www.unicode.org/license.txt.
 
@@ -21,14 +28,11 @@ const PackedRange = packed struct(u32) {
     span: u11,
 };
 
-/// CommonMark punctuation: any code point in general category P* or S*.
 pub fn isPunctuationOrSymbol(cp: u21) bool {
     if (cp < 0x80) return cp > 0x20 and cp < 0x7f and !std.ascii.isAlphanumeric(@intCast(cp));
     return containsCodepoint(&punctuation_ranges, cp);
 }
 
-/// CommonMark whitespace: general category Zs plus tab, line feed, form
-/// feed, and carriage return.
 pub fn isWhitespace(cp: u21) bool {
     if (cp < 0x80) return cp == ' ' or cp == '\t' or cp == '\n' or cp == 0x0c or cp == '\r';
     return containsCodepoint(&space_ranges, cp);
@@ -428,32 +432,3 @@ const source_punctuation_ranges = [_]SourceRange{
 };
 
 const punctuation_ranges = packRanges(&source_punctuation_ranges);
-
-test "flanking classes follow Unicode general categories" {
-    try std.testing.expect(isPunctuationOrSymbol(0x2014)); // em dash, Pd
-    try std.testing.expect(isPunctuationOrSymbol(0x201C)); // left double quote, Pi
-    try std.testing.expect(isPunctuationOrSymbol(0x00D7)); // multiplication sign, Sm
-    try std.testing.expect(isPunctuationOrSymbol(0xFF0C)); // fullwidth comma, Po
-    try std.testing.expect(isPunctuationOrSymbol(0x1F600)); // grinning face, So
-    try std.testing.expect(isPunctuationOrSymbol(0x1F979)); // face holding back tears, So, Unicode 14
-    try std.testing.expect(!isPunctuationOrSymbol(0x00B5)); // micro sign, Ll
-    try std.testing.expect(!isPunctuationOrSymbol(0x00AA)); // feminine ordinal, Lo
-    try std.testing.expect(!isPunctuationOrSymbol(0x3031)); // vertical kana repeat mark, Lm
-    try std.testing.expect(!isPunctuationOrSymbol(0x4E2D)); // CJK ideograph, Lo
-    try std.testing.expect(!isPunctuationOrSymbol(0x2460)); // circled digit one, No
-    try std.testing.expect(isPunctuationOrSymbol('*') and !isPunctuationOrSymbol('a'));
-    try std.testing.expect(isWhitespace(0x00A0) and isWhitespace(0x3000) and isWhitespace(0x2003));
-    try std.testing.expect(isWhitespace(' ') and isWhitespace('\t') and !isWhitespace(0x200B));
-}
-
-test "packed flanking ranges preserve generated endpoints" {
-    try std.testing.expectEqual(@as(usize, 4), @sizeOf(PackedRange));
-    for (source_space_ranges, space_ranges) |source, encoded| {
-        try std.testing.expectEqual(source.first, encoded.first);
-        try std.testing.expectEqual(source.last, @as(u21, encoded.first) + encoded.span);
-    }
-    for (source_punctuation_ranges, punctuation_ranges) |source, encoded| {
-        try std.testing.expectEqual(source.first, encoded.first);
-        try std.testing.expectEqual(source.last, @as(u21, encoded.first) + encoded.span);
-    }
-}

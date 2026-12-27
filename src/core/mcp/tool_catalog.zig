@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
@@ -32,7 +52,6 @@ const mcp_discovery_response_frame_cap_bytes = 1024 * 1024;
 const PageResponse = struct {
     body: []u8,
     auth_identity: ?catalog_freshness.Digest = null,
-
     fn deinit(self: *PageResponse, alloc: Allocator) void {
         alloc.free(self.body);
         self.* = undefined;
@@ -42,7 +61,6 @@ const PageResponse = struct {
 pub const FetchResult = struct {
     catalog: tools_feature.Catalog,
     auth_identity: ?catalog_freshness.Digest = null,
-
     pub fn deinit(self: *FetchResult, alloc: Allocator) void {
         self.catalog.deinit(alloc);
         self.* = undefined;
@@ -52,7 +70,6 @@ pub const FetchResult = struct {
 pub const RequestIds = union(enum) {
     server: *McpServer,
     local: *u64,
-
     fn next(self: *RequestIds) !u64 {
         return switch (self.*) {
             .server => |server| server.reserveRequestId(),
@@ -71,7 +88,6 @@ pub const Transport = union(enum) {
     modern_http: *RequestIds,
     legacy_http: *legacy_streamable_http.Client,
     legacy_sse: *legacy_http_sse.Client,
-
     fn protocol(self: Transport, server: *const McpServer) StdioProtocol {
         return switch (self) {
             .stdio => server.stdio_protocol,
@@ -79,7 +95,6 @@ pub const Transport = union(enum) {
             .legacy_http, .legacy_sse => .legacy,
         };
     }
-
     fn next_request_id(self: *Transport, server: *McpServer) !u64 {
         return switch (self.*) {
             .stdio => |dispatcher| dispatcher.reserveRequestId(),
@@ -87,7 +102,6 @@ pub const Transport = union(enum) {
             .legacy_http, .legacy_sse => server.reserveRequestId(),
         };
     }
-
     fn request_page(
         self: Transport,
         alloc: Allocator,
@@ -324,16 +338,12 @@ pub fn prepare(
             protocol_tool.description
         else
             "MCP tool";
-
         const original_name = try alloc.dupe(u8, name);
         errdefer mem_utils.free(alloc, original_name);
-
         const prefixed_name = try used_tool_names.name(alloc, tool_registry, server.config.name, name);
         errdefer mem_utils.free(alloc, prefixed_name);
-
         const owned_description = try alloc.dupe(u8, description);
         errdefer mem_utils.free(alloc, owned_description);
-
         const input_schema_json = try alloc.dupe(u8, protocol_tool.input_schema_json);
         errdefer mem_utils.free(alloc, input_schema_json);
         if (server.config.transport == .http and protocol == .modern) {
@@ -354,10 +364,8 @@ pub fn prepare(
                 continue;
             };
         }
-
         const tags = try tool_names.tagsFor(alloc, server.config.name, name);
         errdefer freeOwnedStrings(alloc, tags);
-
         const title = if (protocol_tool.title) |value| try alloc.dupe(u8, value) else null;
         errdefer if (title) |value| mem_utils.free(alloc, value);
         const output_schema_json = if (protocol_tool.output_schema_json) |value| try alloc.dupe(u8, value) else null;
@@ -368,7 +376,6 @@ pub fn prepare(
         errdefer if (annotations_json) |value| mem_utils.free(alloc, value);
         const metadata_json = if (protocol_tool.metadata_json) |value| try alloc.dupe(u8, value) else null;
         errdefer if (metadata_json) |value| mem_utils.free(alloc, value);
-
         try result.tools.ensureUnusedCapacity(alloc, 1);
         result.tools.appendAssumeCapacity(.{
             .original_name = original_name,

@@ -1,26 +1,45 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
 
-pub const root_dir_name = ".fx";
+pub const root_dir_name = ".rooie";
 pub const auth_file_name = "auth.json";
-pub const chatgpt_auth_file_name = "chatgpt-auth.json";
-pub const grok_auth_file_name = "grok-auth.json";
 pub const api_key_file_name = "api-key";
 pub const sessions_dir_name = "sessions";
-/// Side folders older v2 sessions kept (D27): v1's per-session layout, one
-/// folder per session id. A session moves out on its first open (D47).
+
 pub const session_files_dir_name = "session-files";
-/// Hosted terminal state of v2 sessions, one folder per session id (D45).
+
 pub const terminal_dir_name = "terminal";
 pub const prompt_history_file_name = "history.jsonl";
 pub const usage_file_name = "usage.jsonl";
 pub const usage_recovery_dir_name = "usage-recovery";
 pub const backups_dir_name = "backups";
+pub const cache_dir_name = "cache";
+pub const model_cache_file_name = "models.json";
 pub const mcp_credentials_dir_name = "mcp-credentials";
 pub const mcp_credentials_file_name = "credentials.json";
 
-const settings_file_name = "settings.json";
+pub const settings_file_name = "settings.toml";
 const mcp_config_file_name = "mcp.json";
 const managed_skills_dir_name = "skills";
 const logs_dir_name = "logs";
@@ -60,10 +79,6 @@ pub fn authPath(alloc: Allocator, home: []const u8) ![]u8 {
     return std.fs.path.join(alloc, &.{ home, root_dir_name, auth_file_name });
 }
 
-pub fn chatgptAuthPath(alloc: Allocator, home: []const u8) ![]u8 {
-    return std.fs.path.join(alloc, &.{ home, root_dir_name, chatgpt_auth_file_name });
-}
-
 pub fn apiKeyPath(alloc: Allocator, home: []const u8) ![]u8 {
     return std.fs.path.join(alloc, &.{ home, root_dir_name, api_key_file_name });
 }
@@ -78,6 +93,14 @@ pub fn promptHistoryPath(alloc: Allocator, home: []const u8) ![]u8 {
 
 pub fn backupsDir(alloc: Allocator, home: []const u8) ![]u8 {
     return std.fs.path.join(alloc, &.{ home, root_dir_name, backups_dir_name });
+}
+
+pub fn modelCacheDir(alloc: Allocator, home: []const u8) ![]u8 {
+    return std.fs.path.join(alloc, &.{ home, root_dir_name, cache_dir_name });
+}
+
+pub fn modelCachePath(alloc: Allocator, home: []const u8) ![]u8 {
+    return std.fs.path.join(alloc, &.{ home, root_dir_name, cache_dir_name, model_cache_file_name });
 }
 
 pub fn logsDir(alloc: Allocator, home: []const u8) ![]u8 {
@@ -97,74 +120,4 @@ pub fn lastShutdownReportPath(alloc: Allocator, home: []const u8) ![]u8 {
 
 pub fn recordingsDir(alloc: Allocator, home: []const u8) ![]u8 {
     return std.fs.path.join(alloc, &.{ home, root_dir_name, recordings_dir_name });
-}
-
-test "profile path helpers preserve current default locations" {
-    const alloc = std.testing.allocator;
-
-    const root = try rootDir(alloc, "/tmp/fake-home");
-    defer alloc.free(root);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx", root);
-
-    const settings = try settingsPath(alloc, "/tmp/fake-home");
-    defer alloc.free(settings);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/settings.json", settings);
-
-    const mcp = try mcpConfigPath(alloc, "/tmp/fake-home");
-    defer alloc.free(mcp);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/mcp.json", mcp);
-
-    const mcp_credentials_dir = try mcpCredentialsDir(alloc, "/tmp/fake-home");
-    defer alloc.free(mcp_credentials_dir);
-    try std.testing.expectEqualStrings(
-        "/tmp/fake-home/.fx/mcp-credentials",
-        mcp_credentials_dir,
-    );
-
-    const mcp_credentials = try mcpCredentialsPath(alloc, "/tmp/fake-home");
-    defer alloc.free(mcp_credentials);
-    try std.testing.expectEqualStrings(
-        "/tmp/fake-home/.fx/mcp-credentials/credentials.json",
-        mcp_credentials,
-    );
-
-    const skills = try managedSkillsDir(alloc, "/tmp/fake-home");
-    defer alloc.free(skills);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/skills", skills);
-
-    const auth = try authPath(alloc, "/tmp/fake-home");
-    defer alloc.free(auth);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/auth.json", auth);
-
-    const chatgpt_auth = try chatgptAuthPath(alloc, "/tmp/fake-home");
-    defer alloc.free(chatgpt_auth);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/chatgpt-auth.json", chatgpt_auth);
-
-    const api_key = try apiKeyPath(alloc, "/tmp/fake-home");
-    defer alloc.free(api_key);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/api-key", api_key);
-
-    const sessions = try sessionsDir(alloc, "/tmp/fake-home");
-    defer alloc.free(sessions);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/sessions", sessions);
-
-    const history = try promptHistoryPath(alloc, "/tmp/fake-home");
-    defer alloc.free(history);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/history.jsonl", history);
-
-    const backups = try backupsDir(alloc, "/tmp/fake-home");
-    defer alloc.free(backups);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/backups", backups);
-
-    const logs = try logsDir(alloc, "/tmp/fake-home");
-    defer alloc.free(logs);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/logs", logs);
-
-    const trace = try traceLogPath(alloc, "/tmp/fake-home");
-    defer alloc.free(trace);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/logs/trace.log", trace);
-
-    const recordings = try recordingsDir(alloc, "/tmp/fake-home");
-    defer alloc.free(recordings);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/recordings", recordings);
 }

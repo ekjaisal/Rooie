@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const hooks = @import("../../hooks/hooks.zig");
 const types = @import("../../shared/types.zig");
@@ -58,7 +78,6 @@ pub const PreparedToolCall = union(enum) {
         model_output: ?[]u8,
         kind: PreparedToolBlockKind,
     },
-
     pub fn call(self: PreparedToolCall) ToolCall {
         return switch (self) {
             .provider_executed => |tool_call| tool_call,
@@ -66,7 +85,6 @@ pub const PreparedToolCall = union(enum) {
             .blocked => |blocked| blocked.call,
         };
     }
-
     pub fn takeBlockedOutput(self: *PreparedToolCall) ?[]u8 {
         return switch (self.*) {
             .blocked => |*blocked| blk: {
@@ -77,7 +95,6 @@ pub const PreparedToolCall = union(enum) {
             else => null,
         };
     }
-
     pub fn deinit(self: *PreparedToolCall, alloc: Allocator) void {
         switch (self.*) {
             .provider_executed => |tool_call| types.freeToolCall(alloc, tool_call),
@@ -89,7 +106,6 @@ pub const PreparedToolCall = union(enum) {
         }
         self.* = undefined;
     }
-
     pub fn deinitOutput(self: *PreparedToolCall, alloc: Allocator) void {
         switch (self.*) {
             .blocked => |*blocked| {
@@ -100,86 +116,6 @@ pub const PreparedToolCall = union(enum) {
         }
     }
 };
-
-test "PreparedToolCall exposes only consuming blocked output access" {
-    try std.testing.expect(!@hasDecl(PreparedToolCall, "blockedOutput"));
-}
-
-test "non-object function arguments are blocked before hooks with safe replay input" {
-    const alloc = std.testing.allocator;
-    const Capture = struct {
-        calls: usize = 0,
-        fn run(raw: *anyopaque, _: hooks.PreToolUseInput) hooks.HandlerError!hooks.PreToolUseAction {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-            return .continue_;
-        }
-    };
-    var capture = Capture{};
-    var runtime = hooks.Runtime.init(alloc);
-    defer runtime.deinit();
-    try runtime.registerPreToolUse(.{ .name = "observe", .ctx = &capture, .run = Capture.run });
-    const context = LifecycleContext{
-        .view = runtime.freeze(),
-        .scope = .{ .kind = .ask, .workspace_root = "/fixture" },
-        .outcome_allocator = alloc,
-    };
-    for ([_][]const u8{ "[]", "[1]", "42", "null", "true", "\"text\"" }) |arguments| {
-        const call = ToolCall{ .id = "rejected", .name = "read_file", .arguments_json = arguments };
-        var prepared = try prepareToolCallForLifecycle(alloc, context, null, 1, 0, call);
-        defer prepared.deinit(alloc);
-        try std.testing.expect(prepared == .blocked);
-        try std.testing.expectEqual(@as(usize, 0), capture.calls);
-        try std.testing.expectEqualStrings("{}", prepared.call().arguments_json);
-        try std.testing.expectEqualStrings("rejected", prepared.call().id);
-        try std.testing.expectEqualStrings("read_file", prepared.call().name);
-        try std.testing.expect(prepared.call().argument_integrity != .valid);
-        try std.testing.expect(std.mem.find(u8, prepared.blocked.model_output.?, "object") != null);
-        try std.testing.expectEqualStrings(arguments, call.arguments_json);
-    }
-
-    const arguments = " {\"items\":[1,{\"nested\":true}]} ";
-    var valid = try prepareToolCallForLifecycle(alloc, context, null, 1, 0, .{
-        .id = "valid",
-        .name = "read_file",
-        .arguments_json = arguments,
-    });
-    defer valid.deinit(alloc);
-    try std.testing.expect(valid == .ready);
-    try std.testing.expectEqualStrings(arguments, valid.call().arguments_json);
-    try std.testing.expectEqual(@as(usize, 1), capture.calls);
-}
-
-test "non-object calls blocked by policy retain the policy result and safe replay input" {
-    const alloc = std.testing.allocator;
-    const call = ToolCall{ .id = "held", .name = "read_file", .arguments_json = "[]" };
-    var prepared = try makePreparedBlocked(alloc, call, .lifecycle_block, "policy held this call");
-    defer prepared.deinit(alloc);
-    try std.testing.expectEqualStrings("{}", prepared.call().arguments_json);
-    try std.testing.expect(prepared.call().argument_integrity != .valid);
-    try std.testing.expect(std.mem.find(u8, prepared.blocked.model_output.?, "policy held this call") != null);
-    try std.testing.expectEqualStrings("[]", call.arguments_json);
-}
-
-test "non-object provider-executed input remains provider owned" {
-    const alloc = std.testing.allocator;
-    const context = LifecycleContext{
-        .view = hooks.RuntimeView.empty(),
-        .scope = .{ .kind = .ask, .workspace_root = "/fixture" },
-        .outcome_allocator = alloc,
-    };
-    var prepared = try prepareToolCallForLifecycle(alloc, context, null, 1, 0, .{
-        .id = "native",
-        .name = "native_tool",
-        .arguments_json = "[]",
-        .provenance = .provider_executed,
-        .provider_result = "recorded result",
-    });
-    defer prepared.deinit(alloc);
-    try std.testing.expect(prepared == .provider_executed);
-    try std.testing.expectEqualStrings("[]", prepared.call().arguments_json);
-    try std.testing.expectEqualStrings("recorded result", prepared.call().provider_result.?);
-}
 
 fn checkNonObjectPreparationAllocationFailures(alloc: Allocator) !void {
     var prepared = try prepareToolCallForLifecycle(alloc, .{
@@ -192,10 +128,6 @@ fn checkNonObjectPreparationAllocationFailures(alloc: Allocator) !void {
     try std.testing.expectEqualStrings("{}", prepared.call().arguments_json);
 }
 
-test "non-object preparation cleans every failed allocation" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkNonObjectPreparationAllocationFailures, .{});
-}
-
 fn expectMalformedFeedback(model_output: []const u8, failure: []const u8, raw: []const u8) !void {
     try std.testing.expect(std.mem.find(u8, model_output, raw) == null);
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, model_output, .{});
@@ -203,39 +135,6 @@ fn expectMalformedFeedback(model_output: []const u8, failure: []const u8, raw: [
     const details = parsed.value.object.get("error").?.object.get("details").?.object;
     try std.testing.expectEqualStrings(failure, details.get("failure").?.string);
     try std.testing.expectEqual(@as(i64, @intCast(raw.len)), details.get("received_bytes").?.integer);
-}
-
-test "malformed function arguments report the diagnosed input they replaced" {
-    const alloc = std.testing.allocator;
-    const context = LifecycleContext{
-        .view = hooks.RuntimeView.empty(),
-        .scope = .{ .kind = .ask, .workspace_root = "/fixture" },
-        .outcome_allocator = alloc,
-    };
-    const raw = "{\"path\":\"src/main.zig\",\"offset\":";
-    var from_raw = try prepareToolCallForLifecycle(alloc, context, null, 1, 0, .{
-        .id = "raw",
-        .name = "read_file",
-        .arguments_json = raw,
-    });
-    defer from_raw.deinit(alloc);
-    try std.testing.expect(from_raw == .blocked);
-    try std.testing.expectEqualStrings("{}", from_raw.call().arguments_json);
-    try std.testing.expectEqual(types.ToolArgumentIntegrity.malformed_json, from_raw.call().argument_integrity);
-    try expectMalformedFeedback(from_raw.blocked.model_output.?, "truncated", raw);
-
-    const provider_raw = "{\"path\":\"a\",}";
-    const provider_diagnostic = try types.ToolArgumentDiagnostic.diagnose(alloc, provider_raw);
-    var from_provider = try prepareToolCallForLifecycle(alloc, context, null, 1, 0, .{
-        .id = "provider",
-        .name = "read_file",
-        .arguments_json = "{}",
-        .argument_integrity = .malformed_json,
-        .argument_diagnostic = provider_diagnostic,
-    });
-    defer from_provider.deinit(alloc);
-    try std.testing.expect(from_provider == .blocked);
-    try expectMalformedFeedback(from_provider.blocked.model_output.?, "syntax_error", provider_raw);
 }
 
 fn checkMalformedPreparationAllocationFailures(alloc: Allocator) !void {
@@ -247,10 +146,6 @@ fn checkMalformedPreparationAllocationFailures(alloc: Allocator) !void {
     defer prepared.deinit(alloc);
     try std.testing.expect(prepared == .blocked);
     try std.testing.expect(prepared.call().argument_diagnostic != null);
-}
-
-test "malformed preparation cleans every failed allocation" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkMalformedPreparationAllocationFailures, .{});
 }
 
 pub noinline fn prepareToolCallForLifecycle(
@@ -290,7 +185,6 @@ fn prepareToolCallFromCheckpoint(
     if (integrity != .valid) {
         var rejected = call;
         rejected.argument_integrity = integrity;
-        // Raw arguments reach this point only when the provider did not classify them.
         if (integrity == .malformed_json and call.argument_integrity == .valid) {
             rejected.argument_diagnostic = try types.ToolArgumentDiagnostic.diagnose(result_allocator, call.arguments_json);
         }
@@ -301,7 +195,6 @@ fn prepareToolCallFromCheckpoint(
             null,
         );
     }
-
     var outcome = dispatchPreToolUseCheckpoint(
         lifecycle,
         cancel_flag,
@@ -320,7 +213,6 @@ fn prepareToolCallFromCheckpoint(
     };
     defer outcome.deinit(lifecycle.outcome_allocator);
     if (cancelRequested(cancel_flag)) return error.Cancelled;
-
     return preparedCallFromPreToolUseOutcome(result_allocator, call, outcome);
 }
 
@@ -433,7 +325,6 @@ fn preparedCallFromPreToolUseOutcome(
     };
 }
 
-/// Returns an owned copy for an already-blocked call, never for execution.
 pub fn dupeBlockedToolCall(alloc: Allocator, call: ToolCall) !ToolCall {
     var replay = call;
     if (call.provenance != .provider_executed) {

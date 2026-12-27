@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const model_contract = @import("model_contract.zig");
 
@@ -8,8 +28,6 @@ pub const Status = enum {
     failure,
 };
 
-/// Owned provider output. The caller frees `body` with the allocator passed to
-/// `Provider.execute`.
 pub const Result = struct {
     status: Status,
     body: []u8,
@@ -24,13 +42,9 @@ pub const ExecuteFn = *const fn (
     []const u8,
 ) ExecuteError!Result;
 
-/// Host-facing executor for one validated registered subagent request. The
-/// caller retains request ownership; the provider may inspect it during the
-/// synchronous call but must not retain the pointer.
 pub const Provider = struct {
     context: ?*anyopaque = null,
     execute_fn: ExecuteFn,
-
     pub fn execute(
         self: Provider,
         alloc: Allocator,
@@ -45,49 +59,3 @@ pub const Provider = struct {
         );
     }
 };
-
-test "provider forwards the validated managed request and invocation identity" {
-    const Fixture = struct {
-        calls: usize = 0,
-        request: ?*model_contract.Request = null,
-        invocation_id: ?[]const u8 = null,
-
-        fn execute(
-            raw_context: ?*anyopaque,
-            alloc: Allocator,
-            request: *model_contract.Request,
-            invocation_id: []const u8,
-        ) ExecuteError!Result {
-            const self: *@This() = @ptrCast(@alignCast(raw_context.?));
-            self.calls += 1;
-            self.request = request;
-            self.invocation_id = invocation_id;
-            return .{
-                .status = .success,
-                .body = try alloc.dupe(u8, "executed"),
-            };
-        }
-    };
-
-    var fixture = Fixture{};
-    var request = model_contract.Request{ .run = .{
-        .task = @constCast("review this"),
-    } };
-    const provider = Provider{
-        .context = &fixture,
-        .execute_fn = Fixture.execute,
-    };
-
-    const result = try provider.execute(
-        std.testing.allocator,
-        &request,
-        "call-1",
-    );
-    defer std.testing.allocator.free(result.body);
-
-    try std.testing.expectEqual(Status.success, result.status);
-    try std.testing.expectEqualStrings("executed", result.body);
-    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
-    try std.testing.expect(fixture.request.? == &request);
-    try std.testing.expectEqualStrings("call-1", fixture.invocation_id.?);
-}

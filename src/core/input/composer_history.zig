@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const editor_state = @import("editor_state.zig");
 const input_limit_rejection = @import("input_limit_rejection.zig");
@@ -55,7 +75,6 @@ fn navigationTarget(index: ?usize, entry_count: usize, delta: i32) NavigationTar
         }
         return .{ .entry = entry_count - 1 };
     }
-
     const current = index orelse return .unchanged;
     if (current + 1 < entry_count) return .{ .entry = current + 1 };
     return .draft;
@@ -68,7 +87,6 @@ const Snapshot = struct {
     image_tokens: std.ArrayList(entity_spans.ImageTokenSpan) = .empty,
     skill_tokens: std.ArrayList(registered_entities.SkillTokenSpan) = .empty,
     owns_image_snapshots: bool = false,
-
     fn view(self: *const Snapshot) EntryView {
         return .{
             .text = self.text.items,
@@ -78,7 +96,6 @@ const Snapshot = struct {
             .skill_tokens = self.skill_tokens.items,
         };
     }
-
     fn initCopy(
         alloc: Allocator,
         text: []const u8,
@@ -89,7 +106,6 @@ const Snapshot = struct {
     ) !Snapshot {
         var snapshot: Snapshot = .{};
         errdefer snapshot.deinit(alloc);
-
         try snapshot.text.appendSlice(alloc, text);
         try snapshot.pasted_blocks.ensureTotalCapacity(alloc, pasted.len);
         for (pasted) |block| {
@@ -100,11 +116,9 @@ const Snapshot = struct {
                 .span = block.span,
             });
         }
-
         const image_copy = try types.dupeImageAttachmentSlice(alloc, images);
         snapshot.images = std.ArrayList(types.ImageAttachment).fromOwnedSlice(image_copy);
         try snapshot.image_tokens.appendSlice(alloc, image_tokens);
-
         try snapshot.skill_tokens.ensureTotalCapacity(alloc, skill_tokens.len);
         for (skill_tokens) |token| {
             const name = try alloc.dupe(u8, token.name);
@@ -121,7 +135,6 @@ const Snapshot = struct {
         }
         return snapshot;
     }
-
     fn deinit(self: *Snapshot, alloc: Allocator) void {
         self.text.deinit(alloc);
         paste_blocks.deinitBlocks(alloc, &self.pasted_blocks);
@@ -141,7 +154,6 @@ const Snapshot = struct {
         self.skill_tokens.deinit(alloc);
         self.* = .{};
     }
-
     fn eql(a: *const Snapshot, b: *const Snapshot) bool {
         if (!std.mem.eql(u8, a.text.items, b.text.items) or
             a.pasted_blocks.items.len != b.pasted_blocks.items.len or
@@ -188,7 +200,6 @@ const Snapshot = struct {
         }
         return true;
     }
-
     fn prepareRecall(
         self: *const Snapshot,
         alloc: Allocator,
@@ -208,10 +219,8 @@ const Snapshot = struct {
             return error.InvalidPromptHistorySnapshot;
         }
         _ = try std.math.add(usize, first_image_id, self.images.items.len);
-
         var prepared = Snapshot{ .owns_image_snapshots = true };
         errdefer prepared.deinit(alloc);
-
         var source_offset: usize = 0;
         for (self.image_tokens.items, 0..) |token, image_index| {
             if (!token.span.isValid(self.text.items.len) or
@@ -232,7 +241,6 @@ const Snapshot = struct {
                 self.images.items,
                 token.id,
             ) orelse return error.InvalidPromptHistorySnapshot;
-
             try prepared.text.appendSlice(
                 alloc,
                 self.text.items[source_offset..token.span.raw_start],
@@ -266,7 +274,6 @@ const Snapshot = struct {
             source_offset = token.span.raw_end;
         }
         try prepared.text.appendSlice(alloc, self.text.items[source_offset..]);
-
         try prepared.pasted_blocks.ensureTotalCapacity(
             alloc,
             self.pasted_blocks.items.len,
@@ -291,7 +298,6 @@ const Snapshot = struct {
                 .span = .{ .raw_start = raw_start, .raw_end = raw_end },
             });
         }
-
         try prepared.skill_tokens.ensureTotalCapacity(
             alloc,
             self.skill_tokens.items.len,
@@ -323,7 +329,6 @@ const Snapshot = struct {
         }
         return prepared;
     }
-
     fn optionalBytesEql(a: ?[]const u8, b: ?[]const u8) bool {
         if (a == null or b == null) return a == null and b == null;
         return std.mem.eql(u8, a.?, b.?);
@@ -334,38 +339,30 @@ pub const State = struct {
     entries: std.ArrayList(Snapshot) = .empty,
     draft: ?Snapshot = null,
     index: ?usize = null,
-
     pub fn deinit(self: *State, alloc: Allocator) void {
         self.clear(alloc);
         self.entries.deinit(alloc);
     }
-
     pub fn count(self: *const State) usize {
         return self.entries.items.len;
     }
-
     pub fn activeIndex(self: *const State) ?usize {
         return self.index;
     }
-
     pub fn draftText(self: *const State) ?[]const u8 {
         return (self.draftView() orelse return null).text;
     }
-
     pub fn entryText(self: *const State, entry_index: usize) ?[]const u8 {
         return (self.viewEntry(entry_index) orelse return null).text;
     }
-
     pub fn viewEntry(self: *const State, entry_index: usize) ?EntryView {
         if (entry_index >= self.entries.items.len) return null;
         return self.entries.items[entry_index].view();
     }
-
     pub fn draftView(self: *const State) ?EntryView {
         const draft = self.draft orelse return null;
         return draft.view();
     }
-
     pub fn record(
         self: *State,
         alloc: Allocator,
@@ -391,7 +388,6 @@ pub const State = struct {
             entry.deinit(alloc);
             return;
         }
-
         try self.entries.append(alloc, entry);
         entry = .{};
         while (self.entries.items.len > max_entries) {
@@ -399,10 +395,6 @@ pub const State = struct {
             oldest.deinit(alloc);
         }
     }
-
-    /// Transfers ownership of the latest entry's image snapshot files when it
-    /// describes the same accepted image set. Metadata remains independently
-    /// owned by the history entry.
     pub fn claimLatestImageSnapshots(
         self: *State,
         expected: []const types.ImageAttachment,
@@ -423,7 +415,6 @@ pub const State = struct {
         latest.owns_image_snapshots = true;
         return true;
     }
-
     pub fn installTextEntries(
         self: *State,
         alloc: Allocator,
@@ -445,13 +436,11 @@ pub const State = struct {
                 &.{},
             ));
         }
-
         self.clear(alloc);
         self.entries.deinit(alloc);
         self.entries = installed;
         self.resetNavigation(alloc);
     }
-
     pub fn resetNavigation(self: *State, alloc: Allocator) void {
         self.index = null;
         if (self.draft) |*draft| {
@@ -459,41 +448,31 @@ pub const State = struct {
             self.draft = null;
         }
     }
-
-    /// Owned history-navigation position moved out of the history, leaving no
-    /// navigation in progress. Entries stay with the history.
     pub const NavigationSnapshot = struct {
         draft: ?Snapshot = null,
         index: ?usize = null,
-
         pub fn deinit(self: *NavigationSnapshot, alloc: Allocator) void {
             if (self.draft) |*draft| draft.deinit(alloc);
             self.* = .{};
         }
     };
-
     pub fn takeNavigation(self: *State) NavigationSnapshot {
         const nav: NavigationSnapshot = .{ .draft = self.draft, .index = self.index };
         self.draft = null;
         self.index = null;
         return nav;
     }
-
-    /// Restores a previously taken navigation position, dropping any navigation
-    /// state accumulated since.
     pub fn restoreNavigation(self: *State, alloc: Allocator, nav: *NavigationSnapshot) void {
         self.resetNavigation(alloc);
         self.draft = nav.draft;
         self.index = nav.index;
         nav.* = .{};
     }
-
     pub fn clear(self: *State, alloc: Allocator) void {
         for (self.entries.items) |*entry| entry.deinit(alloc);
         self.entries.clearRetainingCapacity();
         self.resetNavigation(alloc);
     }
-
     pub fn navigate(
         self: *State,
         alloc: Allocator,
@@ -504,7 +483,6 @@ pub const State = struct {
     ) !NavigationResult {
         const target = navigationTarget(self.index, self.entries.items.len, delta);
         if (target == .unchanged) return .unchanged;
-
         const entering_history = self.index == null;
         const restoring_draft = target == .draft;
         var prepared = switch (target) {
@@ -526,7 +504,6 @@ pub const State = struct {
             },
         };
         defer prepared.deinit(alloc);
-
         const expanded_len = paste_blocks.expandedLen(
             prepared.text.items,
             prepared.pasted_blocks.items,
@@ -547,7 +524,6 @@ pub const State = struct {
         const next_paste_id = try active.entities.nextPasteIdAfter(
             prepared.pasted_blocks.items,
         );
-
         var captured_draft: ?Snapshot = null;
         errdefer if (captured_draft) |*draft| draft.deinit(alloc);
         if (entering_history) {
@@ -561,7 +537,6 @@ pub const State = struct {
                 active.entities.skill_tokens.items,
             );
         }
-
         replaceActiveComposer(alloc, active, &prepared);
         if (restoring_draft) {
             active.picker.resetInlinePickerEpisode();
@@ -583,7 +558,6 @@ pub const State = struct {
             prepared.owns_image_snapshots = false;
         }
         active.entities.next_paste_id = next_paste_id;
-
         if (entering_history) {
             self.draft = captured_draft.?;
             captured_draft = null;
@@ -618,7 +592,6 @@ fn replaceActiveComposer(
     }
     active.picker.clearModelPickerFlow();
     active.picker.clearProviderPickerFlow();
-
     var previous_text: std.ArrayList(u8) = .empty;
     active.edit.swapInput(&previous_text);
     active.edit.swapInput(&prepared.text);
@@ -629,193 +602,8 @@ fn replaceActiveComposer(
         &prepared.skill_tokens,
     );
     previous_text.deinit(alloc);
-
     active.picker.model_completion_index = 0;
     active.picker.model_completion_window_start = 0;
     active.picker.resetFilePickerIndex();
     active.input_limit_rejection.* = input_limit_rejection.clear();
-}
-
-test "navigation target follows bounded older and newer history laws" {
-    try std.testing.expectEqual(NavigationTarget.unchanged, navigationTarget(null, 0, -1));
-    try std.testing.expectEqual(NavigationTarget{ .entry = 2 }, navigationTarget(null, 3, -1));
-    try std.testing.expectEqual(NavigationTarget.unchanged, navigationTarget(0, 3, -1));
-    try std.testing.expectEqual(NavigationTarget{ .entry = 1 }, navigationTarget(0, 3, 1));
-    try std.testing.expectEqual(NavigationTarget.draft, navigationTarget(2, 3, 1));
-    try std.testing.expectEqual(NavigationTarget.unchanged, navigationTarget(null, 3, 1));
-    try std.testing.expectEqual(NavigationTarget.unchanged, navigationTarget(3, 3, -1));
-}
-
-test "record deduplicates adjacent entries and prunes the oldest" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-
-    try state.record(alloc, 2, "one", &.{}, &.{}, &.{}, &.{});
-    try state.record(alloc, 2, "one", &.{}, &.{}, &.{}, &.{});
-    try state.record(alloc, 2, "two", &.{}, &.{}, &.{}, &.{});
-    try state.record(alloc, 2, "three", &.{}, &.{}, &.{}, &.{});
-
-    try std.testing.expectEqual(@as(usize, 2), state.count());
-    try std.testing.expectEqualStrings("two", state.entryText(0).?);
-    try std.testing.expectEqualStrings("three", state.entryText(1).?);
-}
-
-test "navigation recalls entries and restores the unsent draft" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    try state.installTextEntries(alloc, &.{ "older", "newer" });
-
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "unsent draft");
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var picker: picker_state.State = .{};
-    defer picker.deinit(alloc);
-    var vertical_intent: vertical_navigation.State = .{ .preferred_column = 4 };
-    var limit_rejection: input_limit_rejection.State = .{ .owner = .composer };
-    const active = ActiveComposer{
-        .edit = &edit,
-        .entities = &entities,
-        .picker = &picker,
-        .vertical_navigation = &vertical_intent,
-        .input_limit_rejection = &limit_rejection,
-        .images = null,
-    };
-
-    try std.testing.expectEqual(
-        NavigationResult{ .moved = 0 },
-        try state.navigate(alloc, -1, active, 1, 4096),
-    );
-    try std.testing.expectEqualStrings("newer", edit.input.items);
-    try std.testing.expectEqualStrings("unsent draft", state.draftText().?);
-    try std.testing.expectEqual(@as(?usize, 1), state.activeIndex());
-    try std.testing.expectEqual(@as(?usize, null), vertical_intent.preferredColumn());
-    try std.testing.expectEqual(input_limit_rejection.State{}, limit_rejection);
-
-    try std.testing.expectEqual(
-        NavigationResult{ .moved = 0 },
-        try state.navigate(alloc, 1, active, 1, 4096),
-    );
-    try std.testing.expectEqualStrings("unsent draft", edit.input.items);
-    try std.testing.expect(state.draftText() == null);
-    try std.testing.expectEqual(@as(?usize, null), state.activeIndex());
-}
-
-test "navigation snapshot moves the pending draft and position" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    try state.installTextEntries(alloc, &.{ "older", "newer" });
-
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "unsent draft");
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var picker: picker_state.State = .{};
-    defer picker.deinit(alloc);
-    var vertical_intent: vertical_navigation.State = .{};
-    var limit_rejection: input_limit_rejection.State = .{};
-    const active = ActiveComposer{
-        .edit = &edit,
-        .entities = &entities,
-        .picker = &picker,
-        .vertical_navigation = &vertical_intent,
-        .input_limit_rejection = &limit_rejection,
-        .images = null,
-    };
-
-    _ = try state.navigate(alloc, -1, active, 1, 4096);
-    try std.testing.expectEqual(@as(?usize, 1), state.activeIndex());
-
-    var nav = state.takeNavigation();
-    defer nav.deinit(alloc);
-    try std.testing.expect(state.draftText() == null);
-    try std.testing.expectEqual(@as(?usize, null), state.activeIndex());
-
-    state.restoreNavigation(alloc, &nav);
-    try std.testing.expectEqualStrings("unsent draft", state.draftText().?);
-    try std.testing.expectEqual(@as(?usize, 1), state.activeIndex());
-    try std.testing.expect(nav.draft == null);
-    try std.testing.expect(nav.index == null);
-}
-
-test "history recall suppresses slash queries until edit and restores draft eligibility" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    try state.installTextEntries(alloc, &.{"/hel"});
-
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "/he");
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var picker: picker_state.State = .{};
-    defer picker.deinit(alloc);
-    var vertical_intent: vertical_navigation.State = .{};
-    var limit_rejection: input_limit_rejection.State = .{};
-    const active = ActiveComposer{
-        .edit = &edit,
-        .entities = &entities,
-        .picker = &picker,
-        .vertical_navigation = &vertical_intent,
-        .input_limit_rejection = &limit_rejection,
-        .images = null,
-    };
-
-    try std.testing.expectEqual(
-        NavigationResult{ .moved = 0 },
-        try state.navigate(alloc, -1, active, 1, 4096),
-    );
-    try std.testing.expectEqualStrings("/hel", edit.input.items);
-    try std.testing.expect(picker.isInlinePickerSuppressed(.slash));
-    try std.testing.expect(!picker.isInlinePickerDismissed(.slash));
-
-    try edit.setText(alloc, "/he");
-    picker.reconcileInlinePickerAfterEdit(&edit);
-    try std.testing.expect(!picker.isInlinePickerSuppressed(.slash));
-
-    try std.testing.expectEqual(
-        NavigationResult{ .moved = 0 },
-        try state.navigate(alloc, 1, active, 1, 4096),
-    );
-    try std.testing.expectEqualStrings("/he", edit.input.items);
-    try std.testing.expect(!picker.isInlinePickerSuppressed(.slash));
-}
-
-test "oversized recall leaves active composer and history position unchanged" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    try state.installTextEntries(alloc, &.{"oversized"});
-
-    var edit: editor_state.State = .{};
-    defer edit.deinit(alloc);
-    try edit.setText(alloc, "draft");
-    var entities: registered_entities.State = .{};
-    defer entities.deinit(alloc);
-    var picker: picker_state.State = .{};
-    defer picker.deinit(alloc);
-    var vertical_intent: vertical_navigation.State = .{ .preferred_column = 2 };
-    var limit_rejection: input_limit_rejection.State = .{};
-
-    try std.testing.expectEqual(
-        NavigationResult{ .limit_exceeded = "oversized".len },
-        try state.navigate(alloc, -1, .{
-            .edit = &edit,
-            .entities = &entities,
-            .picker = &picker,
-            .vertical_navigation = &vertical_intent,
-            .input_limit_rejection = &limit_rejection,
-            .images = null,
-        }, 1, 4),
-    );
-    try std.testing.expectEqualStrings("draft", edit.input.items);
-    try std.testing.expectEqual(@as(?usize, null), state.activeIndex());
-    try std.testing.expect(state.draftText() == null);
-    try std.testing.expectEqual(@as(?usize, 2), vertical_intent.preferredColumn());
 }

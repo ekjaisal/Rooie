@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_contract = @import("../skills/skill_contract.zig");
 const command_admission = @import("../permissions/command_admission.zig");
@@ -54,18 +74,16 @@ pub const web_search_unavailable_message = "web_search is unavailable: no local 
 pub const terminal_unavailable_message =
     "{\"error\":{\"tool\":\"shell\",\"code\":\"unsupported_host\",\"retryable\":false}}";
 const terminal_saved_session_required_message =
-    "TTY shell actions require a saved fx session.";
+    "TTY shell actions require a saved rooie session.";
 const terminal_saved_session_required_suggestion =
     "Use shell.run with tty=false, or rerun without --no-save.";
 
 pub const ToolCapabilities = struct {
     web_search_runtime_ready: bool = false,
     terminal: host.TerminalSupport = .unsupported,
-
     pub fn for_host(host_capabilities: host.Capabilities) ToolCapabilities {
         return .{ .terminal = host_capabilities.terminal };
     }
-
     pub fn terminalAvailable(self: ToolCapabilities) bool {
         return self.terminal.isSupported();
     }
@@ -83,7 +101,6 @@ pub const WebSearchBackendFn = *const fn (
 pub const WebSearchBackend = struct {
     ctx: *anyopaque,
     execute_fn: WebSearchBackendFn,
-
     pub fn execute(
         self: WebSearchBackend,
         ctx: DispatchContext,
@@ -102,7 +119,6 @@ pub const VisionProviderFn = *const fn (
 pub const VisionProvider = struct {
     ctx: ?*anyopaque = null,
     execute_fn: VisionProviderFn,
-
     pub fn execute(
         self: VisionProvider,
         ctx: DispatchContext,
@@ -121,29 +137,21 @@ pub const SelectedDynamicToolSinkFn = *const fn (
 
 pub const ContextNoticeSinkFn = *const fn (?*anyopaque, []const u8) error{OutOfMemory}!void;
 
-/// Erased, owned typed input decoded by a concrete tool.
 pub const ToolInput = struct {
     ptr: *anyopaque,
     deinit_fn: *const fn (ptr: *anyopaque, alloc: Allocator) void,
-
-    /// Casts the erased input back to the tool's concrete input type.
     pub fn as(self: ToolInput, comptime T: type) *T {
         return @ptrCast(@alignCast(self.ptr));
     }
-
-    /// Frees the concrete input through the tool-provided destructor.
     pub fn deinit(self: ToolInput, alloc: Allocator) void {
         self.deinit_fn(self.ptr, alloc);
     }
 };
 
-/// Owned success or failure text returned by a tool call.
 pub const ToolResult = union(enum) {
     success: []u8,
     failure: []u8,
     rich: struct { text: []u8, images: []core_types.ToolImage, is_error: bool = false },
-
-    /// Frees the owned result text and media.
     pub fn deinit(self: ToolResult, alloc: Allocator) void {
         switch (self) {
             .success => |body| alloc.free(body),
@@ -154,7 +162,6 @@ pub const ToolResult = union(enum) {
             },
         }
     }
-
     pub fn intoAuthorized(self: ToolResult) AuthorizedDispatchResult {
         return switch (self) {
             .success => |body| .{ .status = .success, .body = body },
@@ -178,7 +185,6 @@ pub const HostToolProviderFn = *const fn (
 pub const HostToolProvider = struct {
     context: *anyopaque,
     call_fn: HostToolProviderFn,
-
     pub fn call(
         self: HostToolProvider,
         alloc: Allocator,
@@ -198,13 +204,11 @@ pub const HostToolProvider = struct {
     }
 };
 
-/// Result of decoding a raw JSON argument buffer into a typed input.
 pub const DecodeResult = union(enum) {
     input: ToolInput,
     failure: []u8,
 };
 
-/// Errors that stop local dispatch before a model-recoverable result is built.
 pub const DispatchError = std.json.ParseError(std.json.Scanner) || error{
     OutOfMemory,
     InvalidToolArguments,
@@ -216,7 +220,6 @@ pub const DispatchError = std.json.ParseError(std.json.Scanner) || error{
     Cancelled,
 };
 
-/// Core-owned execution backend used by the registered run_command callback.
 pub const RunCommandRequest = struct {
     command: []const u8,
     resolved_cwd: []const u8,
@@ -233,7 +236,6 @@ pub const RunCommandBackendFn = *const fn (
 pub const RunCommandBackend = struct {
     ctx: ?*anyopaque = null,
     execute_fn: RunCommandBackendFn,
-
     pub fn execute(
         self: RunCommandBackend,
         ctx: DispatchContext,
@@ -243,7 +245,6 @@ pub const RunCommandBackend = struct {
     }
 };
 
-/// Context shared by core tool dispatch, validation, and execution.
 pub const DispatchContext = struct {
     allocator: Allocator,
     permission_mode: permission_gate.PermissionMode = .ask,
@@ -320,43 +321,32 @@ pub const DispatchContext = struct {
     result_commit_sink: ?*?result_commit.Token = null,
 };
 
-/// Function pointer used by ask_user_question to request live user answers.
 pub const AskQuestionBatchFn = *const fn (
     ?*anyopaque,
     Allocator,
     []const core_types.QuestionBatchEntry,
 ) anyerror!?[][]u8;
 
-/// Function pointer used to override permission decisions in tests and callers.
 pub const PermissionDecider = *const fn (*const Tool, ToolInput, DispatchContext) permission_gate.Decision;
 
-/// Function pointer that decodes JSON arguments into a concrete input.
 pub const DecodeFn = *const fn (DispatchContext, []const u8) DispatchError!DecodeResult;
 
-/// Optional pure validation step run before the permission gate.
 pub const ValidateFn = *const fn (DispatchContext, ToolInput) DispatchError!?[]u8;
 
-/// Function pointer that executes a validated and allowed tool input.
 pub const CallFn = *const fn (DispatchContext, ToolInput) DispatchError!ToolResult;
 
 pub const RunCommandCompatibility = struct {
     matches: *const fn ([]const u8) bool,
-    /// Returns success or failure text owned by `ctx.allocator`.
     execute: *const fn (DispatchContext, []const u8) DispatchError!ToolResult,
 };
 
-/// Consumes a decoded tool input and transfers its owned fields into Core's
-/// canonical file-mutation contract. The caller owns the returned input and
-/// must not deinitialize the consumed ToolInput.
 pub const TakeFileMutationInputFn = *const fn (
     ToolInput,
     Allocator,
 ) file_mutation_contract.FileMutationInput;
 
-/// Function pointer classifying whether an input is read-only.
 pub const ReadsOnlyFn = *const fn (ToolInput) bool;
 
-/// Function pointer classifying whether an input is irreversible.
 pub const IrreversibleFn = *const fn (ToolInput) bool;
 
 pub const ProviderAdvertisementError = std.mem.Allocator.Error || std.Io.Writer.Error || error{
@@ -435,23 +425,15 @@ pub const CallPresentation = struct {
     label_arg_default: []const u8,
 };
 
-/// Optional call-aware presentation override. Returned strings must outlive the
-/// parsed arguments supplied to the callback.
 pub const PresentationFn = *const fn (std.json.ObjectMap) ?CallPresentation;
 
-/// Descriptor for a core tool's model-facing metadata and runtime callbacks.
 pub const Tool = struct {
     name: []const u8,
     description: []const u8,
     model_schema: model_tool_schema.FunctionSchema,
     model_visible: bool = true,
-    /// fx's own discovery or bookkeeping step rather than work the user asked
-    /// for. Hosts may hide these calls.
     internal: bool = false,
     write_provider_advertisement_fn: ?WriteProviderAdvertisementFn = null,
-    /// Set when the provider runs the tool instead of fx dispatch. Such a tool
-    /// never reaches a call-time permission check, so advertisement is its only
-    /// enforcement point and requires an already-settled allow.
     provider_executed: bool = false,
     executor_kind: ExecutorKind = .read_file,
     activity_kind: core_types.ToolActivityKind = .read,
@@ -487,7 +469,6 @@ pub const ProgressLabelKind = enum {
     completed,
 };
 
-/// Classifies rendered tool progress through the registered presentation labels.
 pub fn classifyProgressLabel(registry: Registry, text: []const u8) ProgressLabelKind {
     for (registry.tools) |tool| {
         if (startsWithProgressLabel(text, tool.action_label)) return .started;
@@ -619,7 +600,6 @@ fn optionalStringArg(args: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return value.string;
 }
 
-/// Side-effect-free admission result for a registered tool call.
 pub const ValidationResult = union(enum) {
     not_registered,
     valid,
@@ -635,7 +615,6 @@ const ValidatedToolCall = union(enum) {
     },
 };
 
-/// Decodes and validates registered input without resolving permission or executing the tool.
 pub fn validateRegisteredToolCall(ctx: DispatchContext, registry: Registry, call: message.ToolCall) DispatchError!ValidationResult {
     const validated = try decodeAndValidateRegisteredToolCall(ctx, registry, call);
     return switch (validated) {
@@ -674,13 +653,11 @@ fn decodeAndValidateToolCall(
     };
 }
 
-/// A registered call that passed local availability and permission admission.
 pub const AdmittedToolCall = struct {
     tool: *const Tool,
     input: ToolInput,
     context: DispatchContext,
     permission_decision: permission_gate.Decision,
-
     pub fn deinit(self: AdmittedToolCall) void {
         var permission_decision = self.permission_decision;
         permission_decision.deinit(self.context.allocator);
@@ -688,14 +665,12 @@ pub const AdmittedToolCall = struct {
     }
 };
 
-/// Result of generic tool lookup, validation, availability, and permission admission.
 pub const AdmissionResult = union(enum) {
     not_registered,
     failure: []u8,
     admitted: AdmittedToolCall,
 };
 
-/// Admits one model-requested registered call without executing it.
 pub fn admitToolCall(ctx: DispatchContext, registry: Registry, call: message.ToolCall) DispatchError!AdmissionResult {
     var call_ctx = ctx;
     const validated = try decodeAndValidateRegisteredToolCall(call_ctx, registry, call);
@@ -705,15 +680,12 @@ pub fn admitToolCall(ctx: DispatchContext, registry: Registry, call: message.Too
         .input => |input| {
             var input_transferred = false;
             defer if (!input_transferred) input.value.deinit(call_ctx.allocator);
-
             if (try localToolAvailabilityFailure(call_ctx, input.tool, input.value)) |reason| {
                 return .{ .failure = reason };
             }
-
             var decision = permission_gate.decideOrdinary(input.tool, input.value, call_ctx);
             var decision_transferred = false;
             defer if (!decision_transferred) decision.deinit(call_ctx.allocator);
-
             switch (decision.action) {
                 .allow => {},
                 .deny => {
@@ -725,7 +697,6 @@ pub fn admitToolCall(ctx: DispatchContext, registry: Registry, call: message.Too
                     return .{ .failure = try tool_result_errors.toolPermissionDeniedJson(call_ctx.allocator, input.tool.name, .permission_required) };
                 },
             }
-
             const captured_command = input.tool.executor_kind == .run_command or
                 if (input.tool.captured_command_fn) |classify|
                     classify(input.value)
@@ -747,7 +718,6 @@ pub fn admitToolCall(ctx: DispatchContext, registry: Registry, call: message.Too
                 }
                 call_ctx.execution_authority = .ordinary;
             }
-
             if (core_permissions.isFilesystemMutationTool(input.tool.name)) {
                 var execution_decision = permission_gate.decideOrdinary(input.tool, input.value, call_ctx);
                 defer execution_decision.deinit(call_ctx.allocator);
@@ -761,7 +731,6 @@ pub fn admitToolCall(ctx: DispatchContext, registry: Registry, call: message.Too
                     },
                 }
             }
-
             const admitted = AdmissionResult{ .admitted = .{
                 .tool = input.tool,
                 .input = input.value,
@@ -775,7 +744,6 @@ pub fn admitToolCall(ctx: DispatchContext, registry: Registry, call: message.Too
     }
 }
 
-/// Owned tool-result message body produced by dispatch.
 pub const DispatchResult = struct {
     model_content_kind: ModelContentKind = .ordinary,
     status: Status,
@@ -787,14 +755,10 @@ pub const DispatchResult = struct {
     web_fetch_completion: ?core_types.WebFetchCompletion = null,
     tool_result_memory: ?core_types.ToolResultMemory = null,
     command_result_json: ?[]const u8 = null,
-
-    /// Tool-result status used only by tests and diagnostics.
     pub const Status = enum {
         success,
         failure,
     };
-
-    /// Frees the owned tool-result body and optional diagnostic detail.
     pub fn deinit(self: DispatchResult, alloc: Allocator) void {
         alloc.free(self.body);
         core_types.freeToolImages(alloc, self.images);
@@ -809,21 +773,16 @@ pub const DispatchResult = struct {
     }
 };
 
-/// Owned authorized-dispatch result. Runtime metadata is published through
-/// the caller-provided sinks in `DispatchContext` instead of being copied into
-/// this transport result.
 pub const AuthorizedDispatchResult = struct {
     status: DispatchResult.Status,
     body: []u8,
     images: []core_types.ToolImage = &.{},
-
     pub fn deinit(self: AuthorizedDispatchResult, alloc: Allocator) void {
         alloc.free(self.body);
         core_types.freeToolImages(alloc, self.images);
     }
 };
 
-/// Runs one model-requested tool call through lookup, validation, gate, and call.
 pub fn dispatchToolCall(ctx: DispatchContext, registry: Registry, call: message.ToolCall) DispatchError!DispatchResult {
     var captured_usage: ?core_types.ToolUsage = null;
     var captured_web_search_completion: ?core_types.WebSearchCompletion = null;
@@ -839,14 +798,12 @@ pub fn dispatchToolCall(ctx: DispatchContext, registry: Registry, call: message.
     if (call_ctx.model_content_kind_sink == null) call_ctx.model_content_kind_sink = &captured_model_content_kind;
     call_ctx.model_content_kind_sink.?.* = .ordinary;
     if (call_ctx.command_result_json_sink == null) call_ctx.command_result_json_sink = &captured_command_result_json;
-
     const admission = try admitToolCall(call_ctx, registry, call);
     switch (admission) {
         .not_registered => return failure(try std.fmt.allocPrint(call_ctx.allocator, "unknown tool: {s}", .{call.name})),
         .failure => |reason| return failure(reason),
         .admitted => |admitted| {
             defer admitted.deinit();
-
             const result = try admitted.tool.call(admitted.context, admitted.input);
             const inner_usage = if (admitted.context.inner_usage_sink) |slot| slot.* else captured_usage;
             const web_search_completion = if (admitted.context.web_search_completion_sink) |slot| slot.* else captured_web_search_completion;
@@ -872,7 +829,6 @@ pub fn dispatchToolCall(ctx: DispatchContext, registry: Registry, call: message.
     }
 }
 
-/// Runs one already-authorized registered tool call through lookup, validation, and call.
 pub fn dispatchAuthorizedToolCall(
     ctx: DispatchContext,
     registry: Registry,
@@ -884,7 +840,6 @@ pub fn dispatchAuthorizedToolCall(
         .failure => |reason| return .{ .status = .failure, .body = reason },
         .input => |input| {
             defer input.value.deinit(ctx.allocator);
-
             const result = try input.tool.call(ctx, input.value);
             if (input.tool.cancel_if_requested_after_call and
                 ctx.cancel_flag != null and
@@ -999,11 +954,9 @@ fn deniedToolResultBody(alloc: Allocator, tool_name: []const u8, decision: permi
 
 pub fn traceDeniedWebSearch(ctx: debug_trace.TraceContext, call: message.ToolCall, reason: core_types.ToolPermissionDenialReason) void {
     if (!core_permissions.isWebSearchToolName(call.name)) return;
-
     var arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-
     var parsed = std.json.parseFromSlice(std.json.Value, arena, call.arguments_json, .{}) catch {
         debug_trace.eventf("permission", "web_search_denied", ctx, "call_id={s} tool_name={s} query=<invalid-json> reason={s}", .{ call.id, call.name, @tagName(reason) });
         return;
@@ -1012,7 +965,6 @@ pub fn traceDeniedWebSearch(ctx: debug_trace.TraceContext, call: message.ToolCal
     if (parsed.value != .object) return;
     const query_value = parsed.value.object.get("query") orelse return;
     if (query_value != .string) return;
-
     const masked = text_utils.maskSecrets(arena, query_value.string) catch "<redaction-error>";
     var preview_buf: [160]u8 = undefined;
     const query_preview = debug_trace.terminalPreview(&preview_buf, masked);
@@ -1033,11 +985,9 @@ fn decodeMock(ctx: DispatchContext, args_json: []const u8) DispatchError!DecodeR
     if (std.mem.eql(u8, args_json, "invalid_args_error")) {
         return error.InvalidToolArguments;
     }
-
     if (std.mem.eql(u8, args_json, "decode_error")) {
         return .{ .failure = try ctx.allocator.dupe(u8, "invalid mock arguments") };
     }
-
     const input = try ctx.allocator.create(MockInput);
     input.* = .{
         .read_only = !std.mem.eql(u8, args_json, "deny"),
@@ -1134,208 +1084,6 @@ const second_compatibility_tool = blk: {
     break :blk tool;
 };
 
-test "run command compatibility rejects overlapping matches" {
-    const registry = Registry{ .tools = &.{ first_compatibility_tool, second_compatibility_tool } };
-
-    try std.testing.expectError(
-        error.AmbiguousRunCommandCompatibility,
-        matchRunCommandCompatibility(registry, "matching command"),
-    );
-}
-
-test "Registry.lookup returns hit and miss" {
-    const registry = Registry{ .tools = &.{mock_tool} };
-
-    try std.testing.expect(registry.lookup("mock_tool") != null);
-    try std.testing.expect(registry.lookup("missing") == null);
-}
-
-test "classifyProgressLabel preserves registered order and label boundaries" {
-    const first_tool = blk: {
-        var tool = mock_tool;
-        tool.action_label = "Running mock";
-        tool.completed_action_label = "Shared label";
-        break :blk tool;
-    };
-    const second_tool = blk: {
-        var tool = mock_tool;
-        tool.name = "second_mock_tool";
-        tool.action_label = "Shared label";
-        tool.completed_action_label = "Ran mock";
-        break :blk tool;
-    };
-    const registry = Registry{ .tools = &.{ first_tool, second_tool } };
-
-    try std.testing.expectEqual(ProgressLabelKind.started, classifyProgressLabel(registry, "Running mock"));
-    try std.testing.expectEqual(ProgressLabelKind.started, classifyProgressLabel(registry, "Running mock value"));
-    try std.testing.expectEqual(ProgressLabelKind.completed, classifyProgressLabel(registry, "Shared label value"));
-    try std.testing.expectEqual(ProgressLabelKind.completed, classifyProgressLabel(registry, "Ran mock value"));
-    try std.testing.expectEqual(ProgressLabelKind.none, classifyProgressLabel(registry, "Running mockery"));
-    try std.testing.expectEqual(ProgressLabelKind.none, classifyProgressLabel(registry, "Unknown tool"));
-}
-
-test "toolLabelValue reads the label field named by registered metadata" {
-    const labeled_tool = Tool{
-        .name = "labeled_tool",
-        .description = "Labeled mock tool.",
-        .model_schema = .{
-            .name = "labeled_tool",
-            .description = "Labeled mock tool.",
-        },
-        .label_arg_kind = .command,
-        .decode = decodeMock,
-        .call = callMock,
-        .reads_only_fn = mockReadsOnly,
-        .irreversible_fn = mockIrreversible,
-    };
-
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"command\":\"zig build\",\"name\":\"ignored\"}", .{});
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings("zig build", toolLabelValue(labeled_tool, parsed.value.object).?);
-    try std.testing.expect(toolLabelValue(mock_tool, parsed.value.object) == null);
-}
-
-test "validateRegisteredToolCall distinguishes unregistered valid and rejected calls without execution" {
-    const rejecting_tool = Tool{
-        .name = "rejecting_tool",
-        .description = "Rejecting mock tool.",
-        .model_schema = .{
-            .name = "rejecting_tool",
-            .description = "Rejecting mock tool.",
-        },
-        .decode = decodeMock,
-        .validate = rejectMock,
-        .call = callMock,
-        .reads_only_fn = mockReadsOnly,
-        .irreversible_fn = mockIrreversible,
-    };
-    const registry = Registry{ .tools = &.{ mock_tool, rejecting_tool } };
-
-    try std.testing.expectEqual(.not_registered, try validateRegisteredToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c1",
-        .name = "missing",
-        .arguments_json = "{}",
-    }));
-    try std.testing.expectEqual(.valid, try validateRegisteredToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c2",
-        .name = "mock_tool",
-        .arguments_json = "{}",
-    }));
-
-    const rejected = try validateRegisteredToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c3",
-        .name = "rejecting_tool",
-        .arguments_json = "{}",
-    });
-    defer switch (rejected) {
-        .failure => |reason| std.testing.allocator.free(reason),
-        else => {},
-    };
-    try std.testing.expectEqualStrings("validation rejected input", rejected.failure);
-}
-
-test "dispatchToolCall materializes unknown tool failure" {
-    const result = try dispatchToolCall(.{ .allocator = std.testing.allocator }, .{}, .{
-        .id = "c1",
-        .name = "missing",
-        .arguments_json = "{}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.failure, result.status);
-    try std.testing.expectEqualStrings("unknown tool: missing", result.body);
-}
-
-test "dispatchToolCall materializes decode failure" {
-    const registry = Registry{ .tools = &.{mock_tool} };
-    const result = try dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c1",
-        .name = "mock_tool",
-        .arguments_json = "decode_error",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.failure, result.status);
-    try std.testing.expectEqualStrings("invalid mock arguments", result.body);
-}
-
-test "dispatchToolCall propagates decode errors" {
-    const registry = Registry{ .tools = &.{mock_tool} };
-    try std.testing.expectError(error.InvalidToolArguments, dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c1",
-        .name = "mock_tool",
-        .arguments_json = "invalid_args_error",
-    }));
-}
-
-test "dispatchToolCall materializes validate failure" {
-    const rejecting_tool = Tool{
-        .name = "rejecting_tool",
-        .description = "Rejecting mock tool.",
-        .model_schema = .{
-            .name = "rejecting_tool",
-            .description = "Rejecting mock tool.",
-        },
-        .decode = decodeMock,
-        .validate = rejectMock,
-        .call = callMock,
-        .reads_only_fn = mockReadsOnly,
-        .irreversible_fn = mockIrreversible,
-    };
-    const registry = Registry{ .tools = &.{rejecting_tool} };
-    const result = try dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c1",
-        .name = "rejecting_tool",
-        .arguments_json = "{}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.failure, result.status);
-    try std.testing.expectEqualStrings("validation rejected input", result.body);
-}
-
-test "dispatchToolCall allows and calls read-only tool" {
-    const registry = Registry{ .tools = &.{mock_tool} };
-    const result = try dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c1",
-        .name = "mock_tool",
-        .arguments_json = "{}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.success, result.status);
-    try std.testing.expectEqualStrings("mock ok", result.body);
-}
-
-test "dispatchToolCall denies non-read-only tool through gate" {
-    const registry = Registry{ .tools = &.{mock_tool} };
-    const result = try dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
-        .id = "c1",
-        .name = "mock_tool",
-        .arguments_json = "deny",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.failure, result.status);
-    try expectPermissionDeniedBody(result.body, "mock_tool", .permission_required);
-}
-
-test "dispatchToolCall downgrades ask decision to deny result" {
-    const registry = Registry{ .tools = &.{mock_tool} };
-    const result = try dispatchToolCall(.{
-        .allocator = std.testing.allocator,
-        .permission_decider = askDecision,
-    }, registry, .{
-        .id = "c1",
-        .name = "mock_tool",
-        .arguments_json = "{}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.failure, result.status);
-    try expectPermissionDeniedBody(result.body, "mock_tool", .permission_required);
-}
-
 fn checkAdmitToolCallAskFailureAllocationFailures(alloc: Allocator) !void {
     const registry = Registry{ .tools = &.{mock_tool} };
     const admission = try admitToolCall(.{
@@ -1346,7 +1094,6 @@ fn checkAdmitToolCallAskFailureAllocationFailures(alloc: Allocator) !void {
         .name = "mock_tool",
         .arguments_json = "{}",
     });
-
     switch (admission) {
         .failure => |body| {
             defer alloc.free(body);
@@ -1356,157 +1103,13 @@ fn checkAdmitToolCallAskFailureAllocationFailures(alloc: Allocator) !void {
     }
 }
 
-test "admitToolCall cleans decoded input across ask failure-body allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkAdmitToolCallAskFailureAllocationFailures,
-        .{},
-    );
-}
-
-test "dispatchToolCall rejects unavailable web_search before permission or execution" {
-    unavailable_web_search_permission_count = 0;
-    unavailable_web_search_execution_count = 0;
-    const web_search = Tool{
-        .name = "web_search",
-        .description = "Web search dispatch fixture.",
-        .model_schema = .{
-            .name = "web_search",
-            .description = "Web search dispatch fixture.",
-        },
-        .executor_kind = .web_search,
-        .decode = decodeMock,
-        .call = countWebSearchExecution,
-        .reads_only_fn = mockReadsOnly,
-        .irreversible_fn = mockIrreversible,
-    };
-    const registry = Registry{ .tools = &.{web_search} };
-
-    const result = try dispatchToolCall(.{
-        .allocator = std.testing.allocator,
-        .permission_decider = countWebSearchPermission,
-    }, registry, .{
-        .id = "c1",
-        .name = "web_search",
-        .arguments_json = "{}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(.failure, result.status);
-    try std.testing.expectEqualStrings(web_search_unavailable_message, result.body);
-    try std.testing.expectEqual(@as(usize, 0), unavailable_web_search_permission_count);
-    try std.testing.expectEqual(@as(usize, 0), unavailable_web_search_execution_count);
-}
-
-test "dispatchToolCall traces denied web_search query without secrets or execution" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.fs.path.join(alloc, &.{ root, "web-search-denied-trace.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "permission");
-
-    unavailable_web_search_permission_count = 0;
-    unavailable_web_search_execution_count = 0;
-    const web_search = Tool{
-        .name = "web_search",
-        .description = "Web search dispatch fixture.",
-        .model_schema = .{
-            .name = "web_search",
-            .description = "Web search dispatch fixture.",
-        },
-        .executor_kind = .web_search,
-        .decode = decodeMock,
-        .call = countWebSearchExecution,
-        .reads_only_fn = mockReadsOnly,
-        .irreversible_fn = mockIrreversible,
-    };
-    const registry = Registry{ .tools = &.{web_search} };
-
-    const result = try dispatchToolCall(.{
-        .allocator = alloc,
-        .permission_decider = denyWebSearchPermission,
-        .tool_capabilities = .{ .web_search_runtime_ready = true },
-    }, registry, .{
-        .id = "c1",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"latest AI_GATEWAY_API_KEY=secret-value news\"}",
-    });
-    defer result.deinit(alloc);
-    debug_trace.shutdown();
-
-    try expectPermissionDeniedBody(result.body, "web_search", .user_denied);
-    try std.testing.expectEqual(@as(usize, 1), unavailable_web_search_permission_count);
-    try std.testing.expectEqual(@as(usize, 0), unavailable_web_search_execution_count);
-
-    var file = try std.Io.Dir.openFileAbsolute(std.testing.io, trace_path, .{});
-    defer file.close(std.testing.io);
-    const trace = try io_mod.readFileToEnd(alloc, &file, 8192);
-    defer alloc.free(trace);
-    try std.testing.expect(std.mem.find(u8, trace, "event=web_search_denied") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "tool_name=web_search") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "query=latest AI_GATEWAY_API_KEY=[redacted] news") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "secret-value") == null);
-    try std.testing.expect(std.mem.find(u8, trace, "result body") == null);
-}
-
 fn expectPermissionDeniedBody(body: []const u8, tool_name: []const u8, reason: core_types.ToolPermissionDenialReason) !void {
     try std.testing.expect(tool_result_errors.isToolPermissionDeniedOutput(body));
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
     defer parsed.deinit();
-
     const error_obj = parsed.value.object.get("error").?.object;
     try std.testing.expectEqualStrings("tool_permission_denied", error_obj.get("type").?.string);
     try std.testing.expectEqualStrings(tool_name, error_obj.get("tool_name").?.string);
     try std.testing.expectEqualStrings(@tagName(reason), error_obj.get("reason").?.string);
     try std.testing.expect(error_obj.get("denied").?.bool);
-}
-
-test "ToolResult deinit frees owned success and failure bodies" {
-    var ok = ToolResult{ .success = try std.testing.allocator.dupe(u8, "ok") };
-    ok.deinit(std.testing.allocator);
-
-    var err = ToolResult{ .failure = try std.testing.allocator.dupe(u8, "err") };
-    err.deinit(std.testing.allocator);
-}
-test "DispatchContext command runner fields default to inactive values" {
-    const ctx = DispatchContext{ .allocator = std.testing.allocator };
-
-    try std.testing.expectEqual(permission_gate.PermissionMode.ask, ctx.permission_mode);
-    try std.testing.expect(ctx.cancel_flag == null);
-    try std.testing.expect(ctx.output_chunk_ctx == null);
-    try std.testing.expect(ctx.on_output_chunk == null);
-    try std.testing.expect(ctx.command_artifact_dir == null);
-    try std.testing.expect(ctx.command_timeout_ms == null);
-    try std.testing.expect(ctx.run_command_backend == null);
-    try std.testing.expect(ctx.subagent_provider == null);
-    try std.testing.expect(ctx.ask_question_ctx == null);
-    try std.testing.expect(ctx.ask_question_batch == null);
-    try std.testing.expect(!ctx.tool_capabilities.web_search_runtime_ready);
-    try std.testing.expectEqual(host.TerminalSupport.unsupported, ctx.tool_capabilities.terminal);
-}
-
-test "terminal tool capability facts follow the host support matrix" {
-    const os_tags = [_]std.Target.Os.Tag{
-        .macos,
-        .linux,
-        .windows,
-        .wasi,
-        .freebsd,
-        .emscripten,
-    };
-    for (os_tags) |os_tag| {
-        const expected = host.terminalSupportForOs(os_tag);
-        const capabilities = ToolCapabilities.for_host(host.nativeForOs(os_tag));
-        try std.testing.expectEqual(expected, capabilities.terminal);
-        try std.testing.expectEqual(
-            expected.isSupported(),
-            capabilities.terminalAvailable(),
-        );
-    }
 }

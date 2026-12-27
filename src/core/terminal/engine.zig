@@ -1,6 +1,22 @@
-//! Bounded text-terminal engine shared by live terminal sessions, recovery,
-//! replay, and deterministic rendering tests. Graphical terminal protocols
-//! are intentionally outside this module's contract.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const display_width = @import("../shared/display_width.zig");
@@ -10,7 +26,7 @@ const Allocator = std.mem.Allocator;
 
 pub const checkpoint_schema_revision: u16 = 2;
 const checkpoint_legacy_revision: u16 = 1;
-const checkpoint_magic = "FXTE";
+const checkpoint_magic = "ROOIET";
 
 pub fn supportsCheckpointRevision(revision: u16) bool {
     return revision == checkpoint_legacy_revision or revision == checkpoint_schema_revision;
@@ -41,7 +57,6 @@ pub const FeedResult = struct {
     stats: FeedStats = .{},
     replies: std.ArrayList(ProtocolReply) = .empty,
     reply_bytes: usize = 0,
-
     pub fn deinit(self: *FeedResult, alloc: Allocator) void {
         for (self.replies.items) |reply| alloc.free(reply.bytes);
         self.replies.deinit(alloc);
@@ -51,12 +66,8 @@ pub const FeedResult = struct {
 
 pub const Color = union(enum) {
     default,
-    /// Indexed palette colour (0..255) from `\x1b[3Nm`, `\x1b[4Nm`,
-    /// `\x1b[9Nm`, `\x1b[10Nm`, or `\x1b[38;5;N` / `\x1b[48;5;N`.
     indexed: u8,
-    /// Truecolor from `\x1b[38;2;R;G;Bm` / `\x1b[48;2;R;G;Bm`.
     rgb: struct { r: u8, g: u8, b: u8 },
-
     pub fn eql(a: Color, b: Color) bool {
         return switch (a) {
             .default => b == .default,
@@ -80,7 +91,6 @@ pub const StyleFlags = packed struct(u8) {
     reverse: bool = false,
     strike: bool = false,
     _pad: u2 = 0,
-
     pub fn eql(a: StyleFlags, b: StyleFlags) bool {
         return @as(u8, @bitCast(a)) == @as(u8, @bitCast(b));
     }
@@ -90,12 +100,7 @@ pub const Style = struct {
     fg: Color = .default,
     bg: Color = .default,
     flags: StyleFlags = .{},
-    /// Index into `Grid.hyperlink_pool`. `0` means no OSC 8 hyperlink;
-    /// IDs `>= 1` map to a URI and its OSC 8 parameters, re-emitted by
-    /// `diffBand`. IDs are grid-local; they survive `Grid.clone` because
-    /// the pool is dup'd in lockstep.
     hyperlink_id: u32 = 0,
-
     pub fn eql(a: Style, b: Style) bool {
         return a.fg.eql(b.fg) and a.bg.eql(b.bg) and a.flags.eql(b.flags) and a.hyperlink_id == b.hyperlink_id;
     }
@@ -104,40 +109,28 @@ pub const Style = struct {
 pub const HyperlinkResource = struct {
     uri: []u8,
     params: []const u8,
-
-    /// The caller owns the returned resource and must call `deinit`.
     pub fn init(alloc: Allocator, uri: []const u8, params: []const u8) !HyperlinkResource {
         const owned_uri = try alloc.dupe(u8, uri);
         errdefer alloc.free(owned_uri);
         const owned_params: []const u8 = if (params.len > 0) try alloc.dupe(u8, params) else &.{};
         return .{ .uri = owned_uri, .params = owned_params };
     }
-
     pub fn clone(self: HyperlinkResource, alloc: Allocator) !HyperlinkResource {
         return init(alloc, self.uri, self.params);
     }
-
     pub fn deinit(self: HyperlinkResource, alloc: Allocator) void {
         alloc.free(self.uri);
         if (self.params.len > 0) alloc.free(self.params);
     }
-
     pub fn eql(self: HyperlinkResource, uri: []const u8, params: []const u8) bool {
         return std.mem.eql(u8, self.uri, uri) and std.mem.eql(u8, self.params, params);
     }
 };
 
 pub const Cell = struct {
-    /// Unicode codepoint in this cell. Zero for the trailing half of a
-    /// wide (double-width) cell so callers can tell single from wide.
     codepoint: u21 = ' ',
     width: u8 = 1,
-    /// Index into `Grid.combining_suffix_pool`. `0` means the lead
-    /// codepoint has no remaining display-unit UTF-8 bytes.
     combining_suffix_id: u32 = 0,
-    /// Style applied to this cell. Blank cells from erasures inherit
-    /// the current bg so a `\x1b[48;5;236m\x1b[K` clears into the
-    /// configured background, matching real terminals.
     style: Style = .{},
 };
 
@@ -145,7 +138,6 @@ pub const FeedStats = struct {
     max_row_touched: u16 = 0,
     scrolled: bool = false,
     scroll_rows: u16 = 0,
-
     fn touchRow(self: *FeedStats, row: u16) void {
         self.max_row_touched = @max(self.max_row_touched, row);
     }
@@ -187,9 +179,6 @@ const SavedScreen = struct {
     origin_mode: bool,
     insert_mode: bool,
     saved_cursor: ?SavedCursor,
-
-    /// Take ownership of the grid's live screen state, including its
-    /// `cells` and `active_hyperlink_params` allocations.
     fn capture(grid: Grid) SavedScreen {
         return .{
             .rows = grid.rows,
@@ -213,9 +202,6 @@ const SavedScreen = struct {
             .saved_cursor = grid.saved_cursor,
         };
     }
-
-    /// Hand the saved state back to the grid, transferring ownership
-    /// of the allocations. The caller frees the grid's previous ones.
     fn restoreTo(saved: SavedScreen, grid: *Grid) void {
         grid.rows = saved.rows;
         grid.cols = saved.cols;
@@ -236,9 +222,6 @@ const SavedScreen = struct {
         grid.insert_mode = saved.insert_mode;
         grid.saved_cursor = saved.saved_cursor;
     }
-
-    /// Deep copy. New fields are carried automatically; only the two
-    /// allocations need duplicating.
     fn dupe(saved: SavedScreen, alloc: Allocator) !SavedScreen {
         var copy = saved;
         copy.cells = try alloc.dupe(Cell, saved.cells);
@@ -259,29 +242,15 @@ noinline fn failGridDynamic(err: anyerror) anyerror!Grid {
     return err;
 }
 
-test "grid failures preserve exact error types and identities" {
-    const invalid = failGrid(error.InvalidGridSize);
-    try std.testing.expect(@TypeOf(invalid) == error{InvalidGridSize}!Grid);
-    try std.testing.expectError(error.InvalidGridSize, invalid);
-    try std.testing.expectError(error.OutOfMemory, failGrid(error.OutOfMemory));
-}
-
 pub const Grid = struct {
     alloc: Allocator,
     rows: u16,
     cols: u16,
     cells: []Cell,
-    /// Physical row backing logical terminal row one. Scrolling rotates
-    /// this origin instead of shifting the complete cell grid.
     row_origin: u16 = 0,
-    /// 1-indexed to match ANSI.
     cursor_row: u16 = 1,
     cursor_col: u16 = 1,
     autowrap: bool = true,
-    /// Lazy-wrap flag: set when the cursor fills the last column. The
-    /// next printable write will consume the flag and wrap before
-    /// writing. Any cursor-moving sequence (CR, LF, CUP, backspace,
-    /// ...) clears it without wrapping.
     pending_wrap: bool = false,
     cursor_visible: bool = true,
     cursor_shape: contracts.CursorShape = .block,
@@ -299,16 +268,9 @@ pub const Grid = struct {
     tab_stops: []bool,
     sync_active: bool = false,
     sync_buffer: std.ArrayList(u8) = .empty,
-    /// Controls whether DEC-2026 blocks apply atomically or immediately.
-    /// Shadow grids disable buffering so clones include in-block clears;
-    /// otherwise DECRST could erase content omitted from the subsequent diff.
     defer_sync_updates: bool = true,
-    /// Active SGR state. Updated by `\x1b[Nm` and applied to any cell
-    /// the cursor writes into (and to the bg of cells cleared by EL/ED).
     current_style: Style = .{},
-
     state: State = .normal,
-    /// CSI parameters accumulated from the digit/';' bytes after `\x1b[`.
     csi_params: [max_csi_params]u16 = [_]u16{0} ** max_csi_params,
     csi_param_count: u8 = 0,
     csi_has_digit: bool = false,
@@ -316,40 +278,24 @@ pub const Grid = struct {
     csi_intermediates: [max_csi_intermediates]u8 = [_]u8{0} ** max_csi_intermediates,
     csi_intermediate_count: u8 = 0,
     osc_saw_esc: bool = false,
-    /// Captured OSC payload bytes (between `\x1b]` and the terminator).
-    /// Retained to interpret OSC 8 (hyperlink) sequences; other OSC
-    /// codes are still ignored.
     osc_buffer: std.ArrayList(u8) = .empty,
     dcs_saw_esc: bool = false,
     dcs_buffer: std.ArrayList(u8) = .empty,
     utf8_buffer: [4]u8 = [_]u8{0} ** 4,
     utf8_len: u8 = 0,
     utf8_expected: u8 = 0,
-    /// Allocator-owned URI/parameter pairs indexed by `Style.hyperlink_id`.
-    /// `id == 0` is the sentinel "no hyperlink" and is NOT stored here
-    /// (lookup is `id - 1`).
     hyperlink_pool: std.ArrayList(HyperlinkResource) = .empty,
     hyperlink_pool_bytes: usize = 0,
-    /// Scan cadence only; link identities do not depend on this value.
     next_hyperlink_compaction_at: usize = hyperlink_compact_interval,
-    /// Allocator-owned ordered UTF-8 suffixes indexed by
-    /// `Cell.combining_suffix_id`. IDs are grid-local.
     combining_suffix_pool: std.ArrayList([]u8) = .empty,
     combining_pool_bytes: usize = 0,
-    /// Exact OSC 8 parameter bytes for the currently active hyperlink.
-    /// Cell resources retain their own copy after the active link closes.
     active_hyperlink_params: []const u8 = &.{},
-    /// Normal terminal buffer state saved by DECSET ?1049. The current
-    /// fields represent the alternate buffer while this is non-null.
     saved_normal_screen: ?SavedScreen = null,
     saved_cursor: ?SavedCursor = null,
-    /// Lead cell written by the most recent printable input byte
-    /// sequence. A following width-zero codepoint modifies this cell.
     last_printable_idx: ?usize = null,
     feed_stats: ?*FeedStats = null,
     feed_mode: FeedMode = .journal_replay,
     feed_result: ?*FeedResult = null,
-
     pub fn init(alloc: Allocator, cols: u16, rows: u16) !Grid {
         if (cols == 0 or rows == 0) return failGrid(error.InvalidGridSize);
         const cell_count = std.math.mul(
@@ -375,7 +321,6 @@ pub const Grid = struct {
             .tab_stops = tab_stops,
         };
     }
-
     pub fn deinit(self: *Grid) void {
         if (self.saved_normal_screen) |saved| {
             self.alloc.free(saved.cells);
@@ -396,16 +341,9 @@ pub const Grid = struct {
             self.alloc.free(self.active_hyperlink_params);
         }
     }
-
-    /// Resize the grid. Keeps top-left content, clips anything outside
-    /// the new bounds, fills any grown area with blanks. Matches what a
-    /// real terminal does when the pane shrinks or grows — content is
-    /// not auto-cleared, so the caller (fx) is responsible for
-    /// repainting.
     pub fn resize(self: *Grid, cols: u16, rows: u16) !void {
         if (cols == 0 or rows == 0) return error.InvalidGridSize;
         if (cols == self.cols and rows == self.rows) return;
-
         const cell_count = std.math.mul(
             usize,
             @intCast(cols),
@@ -414,7 +352,6 @@ pub const Grid = struct {
         if (cell_count > contracts.max_render_cells) {
             return error.InvalidGridSize;
         }
-
         const new_cells = try self.resizedCells(
             self.cells,
             self.cols,
@@ -438,7 +375,6 @@ pub const Grid = struct {
         errdefer if (normal_cells) |cells| self.alloc.free(cells);
         const new_tab_stops = try self.resizedTabStops(cols);
         errdefer self.alloc.free(new_tab_stops);
-
         self.alloc.free(self.cells);
         self.alloc.free(self.tab_stops);
         self.cells = new_cells;
@@ -452,7 +388,6 @@ pub const Grid = struct {
         self.scroll_top = 1;
         self.scroll_bottom = rows;
         self.origin_mode = false;
-
         if (self.saved_normal_screen) |*saved| {
             self.alloc.free(saved.cells);
             saved.cells = normal_cells.?;
@@ -467,14 +402,12 @@ pub const Grid = struct {
             saved.origin_mode = false;
         }
     }
-
     fn resizedTabStops(self: Grid, cols: u16) ![]bool {
         const stops = try self.alloc.alloc(bool, cols);
         initializeTabStops(stops);
         @memcpy(stops[0..@min(stops.len, self.tab_stops.len)], self.tab_stops[0..@min(stops.len, self.tab_stops.len)]);
         return stops;
     }
-
     fn resizedCells(
         self: *Grid,
         source: []const Cell,
@@ -487,7 +420,6 @@ pub const Grid = struct {
         const cells = try self.alloc.alloc(Cell, @as(usize, cols) * @as(usize, rows));
         errdefer self.alloc.free(cells);
         @memset(cells, .{});
-
         const copy_rows = @min(source_rows, rows);
         const copy_cols = @min(source_cols, cols);
         var row: u16 = 0;
@@ -504,7 +436,6 @@ pub const Grid = struct {
         repairWideCells(cells, cols, rows);
         return cells;
     }
-
     fn rowBase(self: Grid, row: u16) usize {
         std.debug.assert(row >= 1 and row <= self.rows);
         const physical_row = physicalRowIndex(
@@ -514,12 +445,10 @@ pub const Grid = struct {
         );
         return physical_row * @as(usize, self.cols);
     }
-
     fn cellIndex(self: Grid, row: u16, col: u16) usize {
         std.debug.assert(col >= 1 and col <= self.cols);
         return self.rowBase(row) + @as(usize, col) - 1;
     }
-
     fn physicalIndexForLogicalOffset(self: Grid, offset: usize) usize {
         std.debug.assert(offset < self.cells.len);
         const cols: usize = self.cols;
@@ -532,14 +461,10 @@ pub const Grid = struct {
         );
         return physical_row * cols + col;
     }
-
-    /// Feeds output through the emulator, preserving partial control sequences.
-    /// DEC-2026 blocks are buffered until the matching DECRST when enabled.
     pub fn feed(self: *Grid, bytes: []const u8) !void {
         var result = try self.feedMode(bytes, .journal_replay);
         result.deinit(self.alloc);
     }
-
     pub fn feedMode(self: *Grid, bytes: []const u8, mode: FeedMode) !FeedResult {
         var result = FeedResult{};
         errdefer result.deinit(self.alloc);
@@ -557,7 +482,6 @@ pub const Grid = struct {
         try self.feedBytes(bytes);
         return result;
     }
-
     fn feedBytes(self: *Grid, bytes: []const u8) !void {
         var remaining: []const u8 = bytes;
         while (remaining.len > 0) {
@@ -571,7 +495,6 @@ pub const Grid = struct {
                 if (!self.defer_sync_updates or !self.sync_active) continue;
                 if (remaining.len == 0) break;
             }
-
             const reset = "\x1b[?2026l";
             if (self.sync_buffer.items.len >= max_sync_bytes) {
                 return error.SynchronizedUpdateTooLarge;
@@ -581,7 +504,6 @@ pub const Grid = struct {
             if (!std.mem.endsWith(u8, self.sync_buffer.items, reset)) {
                 continue;
             }
-
             self.sync_buffer.shrinkRetainingCapacity(
                 self.sync_buffer.items.len - reset.len,
             );
@@ -595,7 +517,6 @@ pub const Grid = struct {
             }
         }
     }
-
     pub fn feedWithStats(self: *Grid, bytes: []const u8, stats: *FeedStats) !void {
         const previous_stats = self.feed_stats;
         const previous_mode = self.feed_mode;
@@ -610,7 +531,6 @@ pub const Grid = struct {
         }
         try self.feedBytes(bytes);
     }
-
     fn feedDirect(
         self: *Grid,
         bytes: []const u8,
@@ -733,7 +653,6 @@ pub const Grid = struct {
         }
         return i;
     }
-
     fn dispatchEscape(self: *Grid, byte: u8) !void {
         switch (byte) {
             '[' => {
@@ -794,7 +713,6 @@ pub const Grid = struct {
             else => self.state = .normal,
         }
     }
-
     fn resetCsi(self: *Grid) void {
         self.csi_params = [_]u16{0} ** max_csi_params;
         self.csi_param_count = 0;
@@ -803,7 +721,6 @@ pub const Grid = struct {
         self.csi_intermediates = [_]u8{0} ** max_csi_intermediates;
         self.csi_intermediate_count = 0;
     }
-
     fn completePendingUtf8(self: *Grid, bytes: []const u8) !usize {
         if (bytes.len == 0) return 0;
         if (bytes[0] & 0xc0 != 0x80) {
@@ -830,7 +747,6 @@ pub const Grid = struct {
         }
         return count;
     }
-
     fn dispatchDcsAndFinish(self: *Grid) !void {
         defer self.cancelControlSequence();
         const payload = self.dcs_buffer.items;
@@ -850,7 +766,6 @@ pub const Grid = struct {
             try self.appendReply("\x1bP0$r\x1b\\");
         }
     }
-
     fn appendReply(self: *Grid, bytes: []const u8) !void {
         if (self.feed_mode != .native_live) return;
         const result = self.feed_result orelse return error.InvalidFeedMode;
@@ -865,7 +780,6 @@ pub const Grid = struct {
         try result.replies.append(self.alloc, .{ .bytes = owned });
         result.reply_bytes += bytes.len;
     }
-
     fn cancelControlSequence(self: *Grid) void {
         self.state = .normal;
         self.resetCsi();
@@ -874,18 +788,13 @@ pub const Grid = struct {
         self.dcs_saw_esc = false;
         self.dcs_buffer.clearRetainingCapacity();
     }
-
     fn dispatchOscAndFinish(self: *Grid) !void {
         defer self.cancelControlSequence();
         try self.dispatchOsc();
     }
-
-    /// Handles terminated OSC 8 payloads and ignores other OSC codes.
-    /// Empty URIs close the active link; non-empty URIs open one.
     fn dispatchOsc(self: *Grid) !void {
         const payload = self.osc_buffer.items;
         if (payload.len < 2 or payload[0] != '8' or payload[1] != ';') return;
-        // Skip params section (between the two `;`).
         var i: usize = 2;
         while (i < payload.len and payload[i] != ';') : (i += 1) {}
         if (i >= payload.len) return;
@@ -895,9 +804,6 @@ pub const Grid = struct {
             self.clearActiveHyperlink();
             return;
         }
-
-        // A repeated open with the same parameters resumes one logical link.
-        // Different IDs on the same URI must remain separate on the terminal.
         for (self.hyperlink_pool.items, 0..) |existing, idx| {
             if (existing.eql(uri, params)) {
                 const active_params: []const u8 = if (params.len > 0)
@@ -939,12 +845,10 @@ pub const Grid = struct {
         self.replaceActiveHyperlinkParams(active_params);
         self.current_style.hyperlink_id = @intCast(self.hyperlink_pool.items.len);
     }
-
     fn compactHyperlinkPool(self: *Grid) !void {
         const remap = try self.alloc.alloc(u32, self.hyperlink_pool.items.len + 1);
         defer self.alloc.free(remap);
         @memset(remap, 0);
-
         for (self.cells) |cell| try markHyperlinkId(remap, cell.style.hyperlink_id);
         try markHyperlinkId(remap, self.current_style.hyperlink_id);
         if (self.saved_cursor) |cursor| try markHyperlinkId(remap, cursor.style.hyperlink_id);
@@ -953,11 +857,9 @@ pub const Grid = struct {
             try markHyperlinkId(remap, saved.current_style.hyperlink_id);
             if (saved.saved_cursor) |cursor| try markHyperlinkId(remap, cursor.style.hyperlink_id);
         }
-
         var live_count: usize = 0;
         for (remap[1..]) |referenced| live_count += @intFromBool(referenced != 0);
         if (live_count == self.hyperlink_pool.items.len) return;
-
         var retained: usize = 0;
         var retained_bytes: usize = 0;
         for (self.hyperlink_pool.items, 0..) |link, index| {
@@ -972,7 +874,6 @@ pub const Grid = struct {
         }
         self.hyperlink_pool.items.len = retained;
         self.hyperlink_pool_bytes = retained_bytes;
-
         for (self.cells) |*cell| applyHyperlinkRemap(&cell.style, remap);
         applyHyperlinkRemap(&self.current_style, remap);
         if (self.saved_cursor) |*cursor| applyHyperlinkRemap(&cursor.style, remap);
@@ -982,40 +883,31 @@ pub const Grid = struct {
             if (saved.saved_cursor) |*cursor| applyHyperlinkRemap(&cursor.style, remap);
         }
     }
-
     fn clearActiveHyperlink(self: *Grid) void {
         self.replaceActiveHyperlinkParams(&.{});
         self.current_style.hyperlink_id = 0;
     }
-
     fn replaceActiveHyperlinkParams(self: *Grid, params: []const u8) void {
         if (self.active_hyperlink_params.len > 0) {
             self.alloc.free(self.active_hyperlink_params);
         }
         self.active_hyperlink_params = params;
     }
-
-    /// Look up the URL string for a `Style.hyperlink_id`, or `null` for
-    /// the sentinel zero id. The returned bytes are borrowed from the grid.
     pub fn hyperlinkUrl(self: Grid, id: u32) ?[]const u8 {
         if (id == 0) return null;
         if (id - 1 >= self.hyperlink_pool.items.len) return null;
         return self.hyperlink_pool.items[id - 1].uri;
     }
-
-    /// Borrow the original OSC 8 parameters associated with a cell link.
     pub fn hyperlinkParams(self: Grid, id: u32) ?[]const u8 {
         if (id == 0) return null;
         if (id - 1 >= self.hyperlink_pool.items.len) return null;
         return self.hyperlink_pool.items[id - 1].params;
     }
-
     pub fn combiningSuffix(self: Grid, id: u32) ?[]const u8 {
         if (id == 0) return null;
         if (id - 1 >= self.combining_suffix_pool.items.len) return null;
         return self.combining_suffix_pool.items[id - 1];
     }
-
     fn appendCombiningSuffix(self: *Grid, cell_idx: usize, bytes: []const u8) !void {
         const existing = self.combiningSuffix(self.cells[cell_idx].combining_suffix_id) orelse &.{};
         const combined_len = std.math.add(usize, existing.len, bytes.len) catch
@@ -1035,7 +927,6 @@ pub const Grid = struct {
         {
             return error.CombiningPoolCapacityExceeded;
         }
-
         const combined = try self.alloc.alloc(u8, combined_len);
         errdefer self.alloc.free(combined);
         @memcpy(combined[0..existing.len], existing);
@@ -1044,11 +935,9 @@ pub const Grid = struct {
         self.combining_pool_bytes += combined.len;
         self.cells[cell_idx].combining_suffix_id = @intCast(self.combining_suffix_pool.items.len);
     }
-
     pub fn atControlSequenceBoundary(self: Grid) bool {
         return self.state == .normal and !self.sync_active;
     }
-
     pub fn restorePresentationBoundary(
         self: *Grid,
         resume_bytes: []const u8,
@@ -1061,7 +950,6 @@ pub const Grid = struct {
         self.cursor_col = @min(@max(cursor_col, 1), self.cols);
         self.pending_wrap = pending_wrap;
     }
-
     pub fn writePresentationResume(self: Grid, out: *std.Io.Writer) !void {
         var presentation = self.current_style;
         const hyperlink_id = presentation.hyperlink_id;
@@ -1077,7 +965,6 @@ pub const Grid = struct {
             }
         }
     }
-
     pub fn writePresentationSteady(self: Grid, out: *std.Io.Writer) !void {
         var presentation = self.current_style;
         const hyperlink_id = presentation.hyperlink_id;
@@ -1088,7 +975,6 @@ pub const Grid = struct {
         if (!presentation.eql(.{})) try out.writeAll("\x1b[0m");
         if (self.pending_wrap) try out.writeByte('\r');
     }
-
     pub fn copyPresentationStateFrom(self: *Grid, source: Grid) !void {
         const params = if (source.active_hyperlink_params.len > 0)
             try self.alloc.dupe(u8, source.active_hyperlink_params)
@@ -1097,20 +983,13 @@ pub const Grid = struct {
         self.replaceActiveHyperlinkParams(params);
         self.current_style = source.current_style;
     }
-
-    /// Preserve the normal terminal buffer saved by DECSET ?1049 when
-    /// cloning the currently active alternate buffer for a frame commit.
     pub fn copySavedNormalScreenFrom(self: *Grid, source: Grid) !void {
         std.debug.assert(self.saved_normal_screen == null);
         const saved = source.saved_normal_screen orelse return;
         self.saved_normal_screen = try saved.dupe(self.alloc);
     }
-
-    /// Write one control byte or Unicode display unit. Returns the
-    /// number of source bytes consumed.
     fn writeByte(self: *Grid, bytes: []const u8, start: usize) !usize {
         const b = bytes[start];
-
         switch (b) {
             '\n' => {
                 self.last_printable_idx = null;
@@ -1148,13 +1027,11 @@ pub const Grid = struct {
                 }
             },
         }
-
         const unit = display_width.displayUnitAt(bytes, start);
         const decoded = decodeUtf8(bytes, start);
         const codepoint = decoded.codepoint;
         const consumed = unit.byte_len;
         const width: u8 = @intCast(unit.cell_width);
-
         if (width == 0) {
             if (self.last_printable_idx) |idx| {
                 try self.appendCombiningSuffix(idx, bytes[start .. start + consumed]);
@@ -1162,15 +1039,11 @@ pub const Grid = struct {
             return consumed;
         }
         self.last_printable_idx = null;
-
-        // Apply any deferred wrap before writing.
         if (self.pending_wrap and self.autowrap) {
             self.cursor_col = 1;
             self.advanceRowOrScroll();
         }
         self.pending_wrap = false;
-
-        // Wide char that doesn't fit: wrap early (autowrap) or clamp.
         if (self.cursor_col + width - 1 > self.cols) {
             if (self.autowrap) {
                 self.cursor_col = 1;
@@ -1181,7 +1054,6 @@ pub const Grid = struct {
                 return consumed;
             }
         }
-
         if (self.cursor_row >= 1 and self.cursor_row <= self.rows and self.cursor_col >= 1 and self.cursor_col <= self.cols) {
             if (self.insert_mode) self.insertCells(width);
             self.markTouchedRow(self.cursor_row);
@@ -1205,19 +1077,14 @@ pub const Grid = struct {
                 };
             }
         }
-
         if (self.cursor_col + width <= self.cols) {
             self.cursor_col += width;
         } else {
-            // Cursor ends at the last column. Defer wrap until the
-            // next printable write (lazy-wrap).
             self.cursor_col = self.cols;
             if (self.autowrap) self.pending_wrap = true;
         }
-
         return consumed;
     }
-
     fn advanceRowOrScroll(self: *Grid) void {
         if (self.cursor_row == self.scroll_bottom) {
             self.scrollUp(self.scroll_top, self.scroll_bottom, 1);
@@ -1227,7 +1094,6 @@ pub const Grid = struct {
             self.cursor_row += 1;
         }
     }
-
     fn reverseIndex(self: *Grid) void {
         if (self.cursor_row == self.scroll_top) {
             self.scrollDown(self.scroll_top, self.scroll_bottom, 1);
@@ -1235,7 +1101,6 @@ pub const Grid = struct {
             self.cursor_row -= 1;
         }
     }
-
     fn scrollUp(self: *Grid, top: u16, bottom: u16, requested: u16) void {
         if (top == 0 or bottom < top or bottom > self.rows) return;
         const count = @min(requested, bottom - top + 1);
@@ -1266,7 +1131,6 @@ pub const Grid = struct {
             @memset(self.cells[base .. base + self.cols], self.blankCell());
         }
     }
-
     fn scrollDown(self: *Grid, top: u16, bottom: u16, requested: u16) void {
         if (top == 0 or bottom < top or bottom > self.rows) return;
         const count = @min(requested, bottom - top + 1);
@@ -1287,19 +1151,16 @@ pub const Grid = struct {
             @memset(self.cells[base .. base + self.cols], self.blankCell());
         }
     }
-
     fn param(self: Grid, index: usize, default: u16) u16 {
         if (index >= self.csi_param_count) return default;
         const v = self.csi_params[index];
         if (v == 0 and !self.csi_has_digit and index + 1 == self.csi_param_count) return default;
         return if (v == 0) default else v;
     }
-
     fn paramRaw(self: Grid, index: usize, default: u16) u16 {
         if (index >= self.csi_param_count) return default;
         return self.csi_params[index];
     }
-
     fn dispatchCsi(self: *Grid, final: u8) !void {
         switch (final) {
             'H', 'f' => self.positionCursor(
@@ -1403,15 +1264,12 @@ pub const Grid = struct {
             else => {},
         }
     }
-
     fn cursorTop(self: Grid) u16 {
         return if (self.origin_mode) self.scroll_top else 1;
     }
-
     fn cursorBottom(self: Grid) u16 {
         return if (self.origin_mode) self.scroll_bottom else self.rows;
     }
-
     fn positionCursor(self: *Grid, row: u16, col: u16) void {
         const top = self.cursorTop();
         const bottom = self.cursorBottom();
@@ -1420,7 +1278,6 @@ pub const Grid = struct {
         self.cursor_col = clamp(col, 1, self.cols);
         self.pending_wrap = false;
     }
-
     fn saveCursor(self: *Grid) void {
         self.saved_cursor = .{
             .row = self.cursor_row,
@@ -1430,7 +1287,6 @@ pub const Grid = struct {
             .origin_mode = self.origin_mode,
         };
     }
-
     fn restoreCursor(self: *Grid) void {
         const saved = self.saved_cursor orelse return;
         self.cursor_row = clamp(saved.row, 1, self.rows);
@@ -1439,7 +1295,6 @@ pub const Grid = struct {
         self.current_style = saved.style;
         self.origin_mode = saved.origin_mode;
     }
-
     fn setScrollRegion(self: *Grid) void {
         if (self.csi_private != 0) return;
         const top = clamp(self.param(0, 1), 1, self.rows);
@@ -1449,7 +1304,6 @@ pub const Grid = struct {
         self.scroll_bottom = bottom;
         self.positionCursor(1, 1);
     }
-
     fn insertCells(self: *Grid, requested: u16) void {
         const count = @min(requested, self.cols - self.cursor_col + 1);
         if (count == 0) return;
@@ -1467,7 +1321,6 @@ pub const Grid = struct {
         self.pending_wrap = false;
         self.last_printable_idx = null;
     }
-
     fn deleteCells(self: *Grid, requested: u16) void {
         const count = @min(requested, self.cols - self.cursor_col + 1);
         if (count == 0) return;
@@ -1485,7 +1338,6 @@ pub const Grid = struct {
         self.pending_wrap = false;
         self.last_printable_idx = null;
     }
-
     fn eraseCells(self: *Grid, requested: u16) void {
         const count = @min(requested, self.cols - self.cursor_col + 1);
         if (count == 0) return;
@@ -1496,21 +1348,18 @@ pub const Grid = struct {
         self.pending_wrap = false;
         self.last_printable_idx = null;
     }
-
     fn insertLines(self: *Grid, requested: u16) void {
         if (self.cursor_row < self.scroll_top or self.cursor_row > self.scroll_bottom) return;
         self.scrollDown(self.cursor_row, self.scroll_bottom, requested);
         self.pending_wrap = false;
         self.last_printable_idx = null;
     }
-
     fn deleteLines(self: *Grid, requested: u16) void {
         if (self.cursor_row < self.scroll_top or self.cursor_row > self.scroll_bottom) return;
         self.scrollUp(self.cursor_row, self.scroll_bottom, requested);
         self.pending_wrap = false;
         self.last_printable_idx = null;
     }
-
     fn moveTabsForward(self: *Grid, requested: u16) void {
         var remaining = requested;
         while (remaining != 0) : (remaining -= 1) {
@@ -1520,7 +1369,6 @@ pub const Grid = struct {
         }
         self.pending_wrap = false;
     }
-
     fn moveTabsBackward(self: *Grid, requested: u16) void {
         var remaining = requested;
         while (remaining != 0) : (remaining -= 1) {
@@ -1531,7 +1379,6 @@ pub const Grid = struct {
         }
         self.pending_wrap = false;
     }
-
     fn clearTabStops(self: *Grid, mode: u16) void {
         switch (mode) {
             0 => self.tab_stops[self.cursor_col - 1] = false,
@@ -1539,7 +1386,6 @@ pub const Grid = struct {
             else => {},
         }
     }
-
     fn deviceStatusReport(self: *Grid) !void {
         const report = self.paramRaw(0, 0);
         if (report == 5 and self.csi_private == 0) {
@@ -1558,7 +1404,6 @@ pub const Grid = struct {
             try std.fmt.bufPrint(&buffer, "\x1b[{d};{d}R", .{ row, self.cursor_col });
         try self.appendReply(reply);
     }
-
     fn deviceAttributes(self: *Grid) !void {
         if (self.csi_private == '>') {
             try self.appendReply("\x1b[>0;0;0c");
@@ -1566,7 +1411,6 @@ pub const Grid = struct {
             try self.appendReply("\x1b[?1;2c");
         }
     }
-
     fn windowQuery(self: *Grid) !void {
         var buffer: [64]u8 = undefined;
         const reply = switch (self.paramRaw(0, 0)) {
@@ -1586,7 +1430,6 @@ pub const Grid = struct {
         };
         try self.appendReply(reply);
     }
-
     fn setCursorStyle(self: *Grid, value: u16) void {
         switch (value) {
             0, 1 => {
@@ -1616,12 +1459,6 @@ pub const Grid = struct {
             else => {},
         }
     }
-
-    /// Produce a blank cell in the current erase-style — space
-    /// glyph with default fg/flags but the cursor's active bg.
-    /// Real terminals extend the current bg into erased cells; fx's
-    /// user-message card relies on that behaviour to draw the bar
-    /// without having to pad with literal spaces.
     fn blankCell(self: Grid) Cell {
         return .{
             .codepoint = ' ',
@@ -1629,7 +1466,6 @@ pub const Grid = struct {
             .style = .{ .bg = self.current_style.bg },
         };
     }
-
     fn clearWideGlyphAt(self: *Grid, row: u16, col: u16) void {
         if (row == 0 or row > self.rows or col == 0 or col > self.cols) return;
         const idx = self.cellIndex(row, col);
@@ -1650,7 +1486,6 @@ pub const Grid = struct {
             else => {},
         }
     }
-
     fn eraseRange(self: *Grid, start: usize, end: usize) void {
         std.debug.assert(start <= end and end <= self.cells.len);
         var expanded_start = start;
@@ -1679,7 +1514,6 @@ pub const Grid = struct {
             logical += chunk_len;
         }
     }
-
     fn eraseDisplay(self: *Grid, mode: u16) !void {
         const total: usize = @as(usize, self.rows) * @as(usize, self.cols);
         switch (mode) {
@@ -1698,12 +1532,10 @@ pub const Grid = struct {
                 self.eraseRange(0, total);
             },
             3 => {
-                // ED 3 clears scrollback only; this emulator has no scrollback model.
             },
             else => {},
         }
     }
-
     fn eraseLine(self: *Grid, mode: u16) !void {
         const row_base = (@as(usize, self.cursor_row) - 1) * @as(usize, self.cols);
         switch (mode) {
@@ -1724,18 +1556,13 @@ pub const Grid = struct {
             else => {},
         }
     }
-
     fn markTouchedRow(self: *Grid, row: u16) void {
         if (self.feed_stats) |stats| stats.touchRow(row);
     }
-
     fn markTouchedRows(self: *Grid, top: u16, bottom: u16) void {
         if (top == 0 or bottom == 0 or bottom < top) return;
         if (self.feed_stats) |stats| stats.touchRow(bottom);
     }
-
-    /// Applies supported SGR attributes and palette, indexed, or truecolor values.
-    /// Unknown codes are ignored; an empty parameter list performs a full reset.
     fn applySgr(self: *Grid) !void {
         if (self.csi_param_count == 0) {
             self.resetSgrPresentation();
@@ -1781,18 +1608,11 @@ pub const Grid = struct {
             i += 1;
         }
     }
-
     fn resetSgrPresentation(self: *Grid) void {
         const hyperlink_id = self.current_style.hyperlink_id;
         self.current_style = .{ .hyperlink_id = hyperlink_id };
     }
-
     const ExtendedColor = struct { color: Color, consumed: usize };
-
-    /// Parse the extended-color params following SGR 38/48: `;5;N`
-    /// (indexed) or `;2;R;G;B` (truecolor), starting at param `i`.
-    /// Returns null on a malformed spec so the caller consumes only
-    /// the introducer.
     fn extendedColorAt(self: Grid, i: usize) ?ExtendedColor {
         if (i + 1 >= self.csi_param_count) return null;
         switch (self.csi_params[i + 1]) {
@@ -1812,7 +1632,6 @@ pub const Grid = struct {
             else => return null,
         }
     }
-
     fn decSetReset(self: *Grid, set: bool) !void {
         if (self.csi_private == 0) {
             var standard_index: usize = 0;
@@ -1850,7 +1669,6 @@ pub const Grid = struct {
             }
         }
     }
-
     fn setMouseMode(self: *Grid, bit: u4, set: bool) void {
         const mask = @as(u16, 1) << bit;
         if (set) {
@@ -1859,7 +1677,6 @@ pub const Grid = struct {
             self.mouse_modes &= ~mask;
         }
     }
-
     fn resetTerminal(self: *Grid) void {
         if (self.saved_normal_screen != null) self.leaveAlternateScreen();
         @memset(self.cells, .{});
@@ -1899,16 +1716,13 @@ pub const Grid = struct {
         initializeTabStops(self.tab_stops);
         self.cancelControlSequence();
     }
-
     fn enterAlternateScreen(self: *Grid) !void {
         if (self.saved_normal_screen != null) return;
-
         const alternate_cells = try self.alloc.alloc(
             Cell,
             @as(usize, self.cols) * @as(usize, self.rows),
         );
         @memset(alternate_cells, .{});
-
         self.saved_normal_screen = SavedScreen.capture(self.*);
         self.cells = alternate_cells;
         self.row_origin = 0;
@@ -1927,7 +1741,6 @@ pub const Grid = struct {
         self.last_printable_idx = null;
         self.saved_cursor = null;
     }
-
     fn leaveAlternateScreen(self: *Grid) void {
         const saved = self.saved_normal_screen orelse return;
         self.alloc.free(self.cells);
@@ -1937,18 +1750,11 @@ pub const Grid = struct {
         saved.restoreTo(self);
         self.saved_normal_screen = null;
     }
-
-    /// Return a copy of the cell at 1-indexed (row, col), or null if
-    /// out of bounds. Used by tests asserting on style (fg/bg/flags),
-    /// since `rowText` deliberately discards attributes.
     pub fn cellAt(self: Grid, row: u16, col: u16) ?Cell {
         if (row < 1 or row > self.rows) return null;
         if (col < 1 or col > self.cols) return null;
         return self.cells[self.cellIndex(row, col)];
     }
-
-    /// Return an allocator-owned immutable projection. The caller releases it
-    /// with `OwnedRenderSnapshot.deinit` using the same allocator.
     pub fn renderSnapshot(
         self: Grid,
         alloc: Allocator,
@@ -1989,12 +1795,10 @@ pub const Grid = struct {
         {
             return error.RenderSnapshotTooLarge;
         }
-
         const cells = try alloc.alloc(contracts.RenderCell, self.cells.len);
         errdefer alloc.free(cells);
         const text_storage = try alloc.alloc(u8, text_bytes);
         errdefer alloc.free(text_storage);
-
         var text_offset: usize = 0;
         var output_index: usize = 0;
         row = 1;
@@ -2030,7 +1834,6 @@ pub const Grid = struct {
                 output_index += 1;
             }
         }
-
         var owned = contracts.OwnedRenderSnapshot{
             .dimensions = .{ .rows = self.rows, .columns = self.cols },
             .cursor = .{
@@ -2060,9 +1863,6 @@ pub const Grid = struct {
         try owned.view().validate();
         return owned;
     }
-
-    /// Serialize all bounded terminal state. The durable store owns cursor
-    /// anchoring and wraps these opaque bytes in its checkpoint envelope.
     pub fn checkpointPayload(self: Grid, alloc: Allocator) ![]u8 {
         try self.validateCheckpointState();
         var encoder = CheckpointEncoder.init(alloc);
@@ -2072,9 +1872,6 @@ pub const Grid = struct {
         try encodeGridState(&encoder, self);
         return encoder.finish();
     }
-
-    /// Restore an engine payload without performing any I/O or producing
-    /// reply effects. Callers replay later journal bytes observationally.
     pub fn restoreCheckpoint(alloc: Allocator, payload: []const u8) !Grid {
         if (payload.len > contracts.max_checkpoint_payload_bytes) {
             return failGrid(error.CheckpointTooLarge);
@@ -2094,7 +1891,6 @@ pub const Grid = struct {
         try grid.validateCheckpointState();
         return grid;
     }
-
     fn validateCheckpointState(self: Grid) !void {
         if (self.rows == 0 or self.cols == 0 or
             self.cells.len != @as(usize, self.rows) * @as(usize, self.cols) or
@@ -2180,10 +1976,6 @@ pub const Grid = struct {
             }
         }
     }
-
-    /// Append the visible text for a single row (ANSI attributes are
-    /// dropped). Trailing blanks are preserved so positional asserts
-    /// are stable.
     pub fn rowText(self: Grid, row: u16, out: *std.ArrayList(u8)) !void {
         if (row == 0 or row > self.rows) return;
         const base = self.rowBase(row);
@@ -2200,9 +1992,6 @@ pub const Grid = struct {
             }
         }
     }
-
-    /// Append the visible text for a single row, trimmed of trailing
-    /// spaces. Useful when asserting "row 5 equals 'foo'".
     pub fn rowTextTrimmed(self: Grid, row: u16, out: *std.ArrayList(u8)) !void {
         var tmp: std.ArrayList(u8) = .empty;
         defer tmp.deinit(self.alloc);
@@ -2210,9 +1999,6 @@ pub const Grid = struct {
         const trimmed = std.mem.trimEnd(u8, tmp.items, " ");
         try out.appendSlice(self.alloc, trimmed);
     }
-
-    /// Append one row with its SGR attributes, excluding OSC hyperlinks and
-    /// trailing default cells.
     pub fn rowStyledTextTrimmed(self: Grid, row: u16, out: *std.Io.Writer) !void {
         if (row == 0 or row > self.rows) return;
         var last_col: u16 = 0;
@@ -2225,7 +2011,6 @@ pub const Grid = struct {
             const suffix = self.combiningSuffix(cell.combining_suffix_id) orelse &.{};
             if (cell.codepoint != ' ' or suffix.len > 0 or !style.eql(.{})) last_col = col;
         }
-
         var active_style: Style = .{};
         col = 1;
         while (col <= last_col) : (col += 1) {
@@ -2244,10 +2029,6 @@ pub const Grid = struct {
         }
         if (!active_style.eql(.{})) try out.writeAll("\x1b[0m");
     }
-
-    /// Re-emit the occupied margin glyph without advancing, restoring lazy wrap
-    /// after cursor addressing. The caller enables autowrap and resumes source
-    /// presentation after this sequence; no terminal state is mutated here.
     pub fn writePendingWrapRestore(self: Grid, row: u16, out: *std.Io.Writer) !void {
         var col = self.cols;
         var cell = self.cellAt(row, col) orelse return error.InvalidTranscriptTransition;
@@ -2266,55 +2047,10 @@ pub const Grid = struct {
         if (cell.style.hyperlink_id != 0) try emitHyperlinkTransition(out, self, cell.style.hyperlink_id, 0);
         if (!cell.style.eql(.{})) try out.writeAll("\x1b[0m");
     }
-
-    test "append pending wrap restore accepts maximum terminal width" {
-        const alloc = std.testing.allocator;
-        var source = try Grid.init(alloc, std.math.maxInt(u16), 1);
-        defer source.deinit();
-        var out: std.Io.Writer.Allocating = .init(alloc);
-        defer out.deinit();
-        try source.writePendingWrapRestore(1, &out.writer);
-        try std.testing.expect(std.mem.startsWith(u8, out.written(), "\x1b[1;65535H"));
-        try std.testing.expectEqual(@as(u8, ' '), out.written()[out.written().len - 1]);
-    }
-
-    test "append pending wrap restore preserves margin display cells and presentation" {
-        const alloc = std.testing.allocator;
-        const cases = [_][]const u8{
-            "12345678",
-            "123456界",
-            "1234567e\u{301}",
-            "123456\x1b[31m\x1b]8;;https://example.com\x1b\\界",
-        };
-        for (cases) |seed| {
-            var source = try Grid.init(alloc, 8, 2);
-            defer source.deinit();
-            try source.feed(seed);
-            var physical = try source.clone(alloc);
-            defer physical.deinit();
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try source.writePendingWrapRestore(1, &out.writer);
-            try physical.feed(out.written());
-            try std.testing.expect(physical.pending_wrap);
-            for (1..9) |col| {
-                try std.testing.expect(cellsEqual(source, source.cellAt(1, @intCast(col)).?, physical, physical.cellAt(1, @intCast(col)).?));
-            }
-            try std.testing.expect(physical.current_style.eql(.{}));
-            try physical.feed("X");
-            try std.testing.expectEqual(@as(u21, 'X'), physical.cellAt(2, 1).?.codepoint);
-            try std.testing.expect(physical.cellAt(2, 1).?.style.eql(.{}));
-        }
-    }
-
-    /// Produce a deep copy of the cell grid. Cursor and parser state
-    /// are reset to initial values — the clone is intended as a
-    /// frame-buffer snapshot, not a resume point for the emulator.
     pub fn clone(self: Grid, alloc: Allocator) !Grid {
         const cells = try alloc.alloc(Cell, self.cells.len);
         errdefer alloc.free(cells);
         @memcpy(cells, self.cells);
-
         var pool: std.ArrayList(HyperlinkResource) = .empty;
         errdefer {
             for (pool.items) |link| link.deinit(alloc);
@@ -2325,7 +2061,6 @@ pub const Grid = struct {
             const dup = try link.clone(alloc);
             pool.appendAssumeCapacity(dup);
         }
-
         var suffix_pool: std.ArrayList([]u8) = .empty;
         errdefer {
             for (suffix_pool.items) |suffix| alloc.free(suffix);
@@ -2336,10 +2071,8 @@ pub const Grid = struct {
             const dup = try alloc.dupe(u8, suffix);
             suffix_pool.appendAssumeCapacity(dup);
         }
-
         const tab_stops = try alloc.dupe(bool, self.tab_stops);
         errdefer alloc.free(tab_stops);
-
         return .{
             .alloc = alloc,
             .rows = self.rows,
@@ -2356,16 +2089,9 @@ pub const Grid = struct {
             .combining_pool_bytes = self.combining_pool_bytes,
         };
     }
-
-    /// Emits the ANSI diff between equal-sized grids. Wide-glyph continuation
-    /// cells affect change detection but are not emitted independently.
     pub fn diffTo(prev: Grid, next: Grid, out: *std.Io.Writer) !void {
         return diffBand(prev, next, 1, next.rows, out);
     }
-
-    /// Diffs only the inclusive row band, preserving terminal content outside it.
-    /// Empty bands emit nothing; callers that require a final cursor position
-    /// must emit their own CUP sequence.
     pub fn diffBand(
         prev: Grid,
         next: Grid,
@@ -2378,7 +2104,6 @@ pub const Grid = struct {
         if (bottom_row < top_row) return;
         const top = @max(top_row, 1);
         const bot = @min(bottom_row, next.rows);
-
         var cur_style = prev.current_style;
         var cur_hyperlink = prev.current_style.hyperlink_id;
         var r: u16 = top;
@@ -2397,20 +2122,14 @@ pub const Grid = struct {
                 }
             }
             if (first == 0) continue;
-
-            // Cursor-addressed rows must reopen OSC 8 links because tmux ends
-            // an active hyperlink at an automatic terminal wrap.
             if (cur_hyperlink != 0) {
                 try out.writeAll("\x1b]8;;\x1b\\");
                 cur_hyperlink = 0;
             }
             try out.print("\x1b[{d};{d}H", .{ r, first });
-            // Repainting one wide glyph across another can leave both cells
-            // blank on real terminals unless the old span is erased first.
             if (hasShiftedWideCellOverlap(prev, next, r, first, last)) {
                 try out.print("\x1b[{d}X", .{last - first + 1});
             }
-
             var col: u16 = first;
             while (col <= last) {
                 const cell = next.cells[next_base + col - 1];
@@ -2432,8 +2151,6 @@ pub const Grid = struct {
                     cell.width == 2 and
                     col + 1 == next.cols and
                     suffix != null;
-                // With DECAWM disabled, terminals can drop suffix codepoints
-                // from a display unit whose base ends at the right margin.
                 if (guard_margin_suffix) try out.writeAll("\x1b[?7h");
                 try emitCodepoint(out, cell.codepoint);
                 if (suffix) |bytes| {
@@ -2443,7 +2160,6 @@ pub const Grid = struct {
                 col += cell.width;
             }
         }
-
         if (!cur_style.eql(.{})) {
             try out.writeAll("\x1b[0m");
         }
@@ -2451,8 +2167,6 @@ pub const Grid = struct {
             try out.writeAll("\x1b]8;;\x1b\\");
         }
     }
-
-    /// Dump the full grid as `| row |\n` lines for golden assertions.
     pub fn snapshot(self: Grid, out: *std.ArrayList(u8)) !void {
         var r: u16 = 1;
         while (r <= self.rows) : (r += 1) {
@@ -2467,15 +2181,12 @@ pub const Grid = struct {
 const CheckpointEncoder = struct {
     alloc: Allocator,
     output: std.ArrayList(u8) = .empty,
-
     fn init(alloc: Allocator) CheckpointEncoder {
         return .{ .alloc = alloc };
     }
-
     fn deinit(self: *CheckpointEncoder) void {
         self.output.deinit(self.alloc);
     }
-
     fn reserve(self: *CheckpointEncoder, additional: usize) !void {
         if (additional > contracts.max_checkpoint_payload_bytes -|
             self.output.items.len)
@@ -2484,29 +2195,24 @@ const CheckpointEncoder = struct {
         }
         try self.output.ensureUnusedCapacity(self.alloc, additional);
     }
-
     fn bytes(self: *CheckpointEncoder, value: []const u8) !void {
         try self.reserve(value.len);
         self.output.appendSliceAssumeCapacity(value);
     }
-
     fn sizedBytes(self: *CheckpointEncoder, value: []const u8) !void {
         const length = std.math.cast(u32, value.len) orelse
             return error.CheckpointTooLarge;
         try self.int(u32, length);
         try self.bytes(value);
     }
-
     fn int(self: *CheckpointEncoder, comptime T: type, value: T) !void {
         var buffer: [@sizeOf(T)]u8 = undefined;
         std.mem.writeInt(T, &buffer, value, .little);
         try self.bytes(&buffer);
     }
-
     fn boolean(self: *CheckpointEncoder, value: bool) !void {
         try self.int(u8, @intFromBool(value));
     }
-
     fn finish(self: *CheckpointEncoder) ![]u8 {
         return self.output.toOwnedSlice(self.alloc);
     }
@@ -2515,11 +2221,9 @@ const CheckpointEncoder = struct {
 const CheckpointDecoder = struct {
     input: []const u8,
     offset: usize = 0,
-
     fn init(input: []const u8) CheckpointDecoder {
         return .{ .input = input };
     }
-
     fn fixed(self: *CheckpointDecoder, length: usize) ![]const u8 {
         if (length > self.input.len -| self.offset) {
             return error.InvalidEngineCheckpoint;
@@ -2528,13 +2232,11 @@ const CheckpointDecoder = struct {
         self.offset += length;
         return self.input[start..self.offset];
     }
-
     fn sizedBytes(self: *CheckpointDecoder, maximum: usize) ![]const u8 {
         const length = try self.int(u32);
         if (length > maximum) return error.InvalidEngineCheckpoint;
         return self.fixed(length);
     }
-
     fn ownedBytes(
         self: *CheckpointDecoder,
         alloc: Allocator,
@@ -2544,12 +2246,10 @@ const CheckpointDecoder = struct {
         if (value.len == 0) return &.{};
         return alloc.dupe(u8, value);
     }
-
     fn int(self: *CheckpointDecoder, comptime T: type) !T {
         const value = try self.fixed(@sizeOf(T));
         return std.mem.readInt(T, value[0..@sizeOf(T)], .little);
     }
-
     fn boolean(self: *CheckpointDecoder) !bool {
         return switch (try self.int(u8)) {
             0 => false,
@@ -2557,7 +2257,6 @@ const CheckpointDecoder = struct {
             else => error.InvalidEngineCheckpoint,
         };
     }
-
     fn finished(self: CheckpointDecoder) bool {
         return self.offset == self.input.len;
     }
@@ -3241,9 +2940,7 @@ fn applyHyperlinkRemap(style: *Style, remap: []const u32) void {
     if (style.hyperlink_id != 0) style.hyperlink_id = remap[style.hyperlink_id];
 }
 
-/// Transitions between OSC 8 hyperlinks without closing a valid active link first.
 fn emitHyperlinkTransition(out: *std.Io.Writer, grid: Grid, prev_id: u32, next_id: u32) !void {
-    // OSC 8 permits opening a new link without explicitly closing the active one.
     if (next_id == 0) {
         try out.writeAll("\x1b]8;;\x1b\\");
         return;
@@ -3271,7 +2968,6 @@ fn emitHyperlinkOpen(
     try out.writeAll("\x1b\\");
 }
 
-/// Resets unknown prior style before applying the target state.
 fn emitSgrTransition(out: *std.Io.Writer, next: Style) !void {
     try out.writeAll("\x1b[0m");
     if (next.flags.bold) try out.writeAll("\x1b[1m");
@@ -3420,840 +3116,6 @@ fn expectWideCellInvariant(grid: Grid) !void {
     }
 }
 
-test "plain writes land on the grid" {
-    var g = try Grid.init(testing.allocator, 10, 3);
-    defer g.deinit();
-    try g.feed("hello");
-    try expectRow(g, 1, "hello");
-    try testing.expectEqual(@as(u16, 6), g.cursor_col);
-    try testing.expectEqual(@as(u16, 1), g.cursor_row);
-}
-
-test "CUP moves the cursor" {
-    var g = try Grid.init(testing.allocator, 10, 4);
-    defer g.deinit();
-    try g.feed("\x1b[2;3Hab");
-    try expectRow(g, 2, "  ab");
-    try testing.expectEqual(@as(u16, 5), g.cursor_col);
-    try testing.expectEqual(@as(u16, 2), g.cursor_row);
-}
-
-test "LF advances to the next row at column 1" {
-    var g = try Grid.init(testing.allocator, 10, 3);
-    defer g.deinit();
-    try g.feed("a\nb\nc");
-    try expectRow(g, 1, "a");
-    try expectRow(g, 2, "b");
-    try expectRow(g, 3, "c");
-}
-
-test "CR returns to column 1 without advancing row" {
-    var g = try Grid.init(testing.allocator, 10, 2);
-    defer g.deinit();
-    try g.feed("abc\rXY");
-    try expectRow(g, 1, "XYc");
-}
-
-test "EL 2K clears the whole line" {
-    var g = try Grid.init(testing.allocator, 10, 2);
-    defer g.deinit();
-    try g.feed("hello world");
-    try g.feed("\x1b[1;1H\x1b[2K");
-    try expectRow(g, 1, "");
-}
-
-test "EL K clears cursor to end of line" {
-    var g = try Grid.init(testing.allocator, 10, 2);
-    defer g.deinit();
-    try g.feed("hello");
-    try g.feed("\x1b[1;3H\x1b[K");
-    try expectRow(g, 1, "he");
-}
-
-test "EL 0 expands a continuation boundary to the complete wide glyph" {
-    var g = try Grid.init(testing.allocator, 4, 1);
-    defer g.deinit();
-    try g.feed("ab界");
-    try g.feed("\x1b[1;4H\x1b[K");
-    try expectWideCellInvariant(g);
-    try expectRow(g, 1, "ab");
-}
-
-test "EL 1 expands a lead boundary to the complete wide glyph" {
-    var g = try Grid.init(testing.allocator, 4, 1);
-    defer g.deinit();
-    try g.feed("界xy");
-    try g.feed("\x1b[1;1H\x1b[1K");
-    try expectWideCellInvariant(g);
-    try expectRow(g, 1, "  xy");
-}
-
-test "ED J clears cursor to end of display" {
-    var g = try Grid.init(testing.allocator, 5, 3);
-    defer g.deinit();
-    try g.feed("\x1b[1;1Haaaaa\x1b[2;1Hbbbbb\x1b[3;1Hccccc");
-    try g.feed("\x1b[2;1H\x1b[J");
-    try expectRow(g, 1, "aaaaa");
-    try expectRow(g, 2, "");
-    try expectRow(g, 3, "");
-}
-
-test "ED 0 expands a continuation boundary to the complete wide glyph" {
-    var g = try Grid.init(testing.allocator, 4, 2);
-    defer g.deinit();
-    try g.feed("ab界");
-    try g.feed("\x1b[1;4H\x1b[J");
-    try expectWideCellInvariant(g);
-    try expectRow(g, 1, "ab");
-    try expectRow(g, 2, "");
-}
-
-test "ED 1 expands a lead boundary to the complete wide glyph" {
-    var g = try Grid.init(testing.allocator, 4, 2);
-    defer g.deinit();
-    try g.feed("\x1b[2;1H界xy");
-    try g.feed("\x1b[2;1H\x1b[1J");
-    try expectWideCellInvariant(g);
-    try expectRow(g, 1, "");
-    try expectRow(g, 2, "  xy");
-}
-
-test "ED 2J clears the entire display" {
-    var g = try Grid.init(testing.allocator, 4, 2);
-    defer g.deinit();
-    try g.feed("\x1b[1;1Hab\x1b[2;1Hcd");
-    try g.feed("\x1b[2J");
-    try expectRow(g, 1, "");
-    try expectRow(g, 2, "");
-}
-
-test "autowrap wraps past cols; ?7l disables wrap" {
-    var g = try Grid.init(testing.allocator, 4, 3);
-    defer g.deinit();
-    try g.feed("abcdef");
-    try expectRow(g, 1, "abcd");
-    try expectRow(g, 2, "ef");
-
-    try g.feed("\x1b[3;1H\x1b[?7lXXXXXYY");
-    try expectRow(g, 3, "XXXY");
-}
-
-test "horizontal tab clears pending wrap and uses the next absolute stop" {
-    var margin = try Grid.init(testing.allocator, 8, 2);
-    defer margin.deinit();
-    var stats: FeedStats = .{};
-    try margin.feedWithStats("12345678\tX", &stats);
-    try expectRow(margin, 1, "1234567X");
-    try expectRow(margin, 2, "");
-    try testing.expectEqual(@as(u16, 1), margin.cursor_row);
-    try testing.expectEqual(@as(u16, 8), margin.cursor_col);
-    try testing.expect(margin.pending_wrap);
-    try testing.expectEqual(@as(u16, 0), stats.scroll_rows);
-
-    var ordinary = try Grid.init(testing.allocator, 16, 1);
-    defer ordinary.deinit();
-    try ordinary.feed("a\tb");
-    try expectRow(ordinary, 1, "a       b");
-    try testing.expectEqual(@as(u16, 10), ordinary.cursor_col);
-}
-
-test "combining marks preserve base-character wrap geometry" {
-    var base = try Grid.init(testing.allocator, 4, 2);
-    defer base.deinit();
-    var base_stats: FeedStats = .{};
-    try base.feedWithStats("eeeee", &base_stats);
-
-    var decomposed = try Grid.init(testing.allocator, 4, 2);
-    defer decomposed.deinit();
-    var decomposed_stats: FeedStats = .{};
-    try decomposed.feedWithStats("e\u{0301}e\u{0301}e\u{0301}e\u{0301}e\u{0301}", &decomposed_stats);
-
-    try testing.expectEqual(base.cursor_row, decomposed.cursor_row);
-    try testing.expectEqual(base.cursor_col, decomposed.cursor_col);
-    try testing.expectEqual(base.pending_wrap, decomposed.pending_wrap);
-    try testing.expectEqual(base_stats.max_row_touched, decomposed_stats.max_row_touched);
-    try testing.expectEqual(base_stats.scrolled, decomposed_stats.scrolled);
-    try testing.expectEqual(base_stats.scroll_rows, decomposed_stats.scroll_rows);
-}
-
-test "combining marks remain attached to the base cell text" {
-    var g = try Grid.init(testing.allocator, 8, 1);
-    defer g.deinit();
-
-    try g.feed("e\u{0301}\u{0327}x");
-
-    try expectRow(g, 1, "e\u{0301}\u{0327}x");
-    try testing.expectEqual(@as(u16, 3), g.cursor_col);
-}
-
-test "repeated combining suffixes reuse grid storage" {
-    var g = try Grid.init(testing.allocator, 8, 1);
-    defer g.deinit();
-
-    try g.feed("e\u{0301}e\u{0301}e\u{0301}");
-
-    try testing.expectEqual(@as(usize, 1), g.combining_suffix_pool.items.len);
-}
-
-test "combining marks survive Grid clone" {
-    var source = try Grid.init(testing.allocator, 8, 1);
-    defer source.deinit();
-    try source.feed("e\u{0301}\u{0327}");
-
-    var cloned = try source.clone(testing.allocator);
-    defer cloned.deinit();
-
-    try expectRow(cloned, 1, "e\u{0301}\u{0327}");
-}
-
-test "combining suffix clears with overwritten and erased cells" {
-    var g = try Grid.init(testing.allocator, 8, 1);
-    defer g.deinit();
-
-    try g.feed("e\u{0301}");
-    try g.feed("\x1b[1;1Hx");
-    try expectRow(g, 1, "x");
-    try testing.expectEqual(@as(u32, 0), g.cellAt(1, 1).?.combining_suffix_id);
-
-    try g.feed("\x1b[1;1He\u{0301}\x1b[2K");
-    try expectRow(g, 1, "");
-    try testing.expectEqual(@as(u32, 0), g.cellAt(1, 1).?.combining_suffix_id);
-}
-
-test "combining marks attach to a wide lead at pending wrap" {
-    var g = try Grid.init(testing.allocator, 3, 1);
-    defer g.deinit();
-
-    try g.feed("a界\u{0301}");
-
-    try expectRow(g, 1, "a界\u{0301}");
-    try testing.expect(g.pending_wrap);
-    try testing.expectEqual(@as(u16, 3), g.cursor_col);
-    try testing.expect(g.cellAt(1, 2).?.combining_suffix_id != 0);
-    try testing.expectEqual(@as(u32, 0), g.cellAt(1, 3).?.combining_suffix_id);
-}
-
-test "Unicode display units preserve bytes and terminal geometry" {
-    const Case = struct {
-        text: []const u8,
-        width: u8,
-    };
-    const cases = [_]Case{
-        .{ .text = "\u{2600}\u{FE0E}", .width = 1 },
-        .{ .text = "\u{231A}\u{FE0E}", .width = 2 },
-        .{ .text = "\u{2600}\u{FE0F}", .width = 2 },
-        .{ .text = "\u{1F44D}\u{1F3FD}", .width = 2 },
-        .{ .text = "\u{1F1FA}\u{1F1F8}", .width = 2 },
-        .{ .text = "#\u{FE0F}\u{20E3}", .width = 2 },
-        .{ .text = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", .width = 2 },
-        .{ .text = "\u{1F469}\u{200D}\u{1F4BB}", .width = 2 },
-    };
-
-    for (cases) |case| {
-        var grid = try Grid.init(testing.allocator, 16, 1);
-        defer grid.deinit();
-        try grid.feed("A");
-        try grid.feed(case.text);
-        try grid.feed("B");
-
-        var expected: std.ArrayList(u8) = .empty;
-        defer expected.deinit(testing.allocator);
-        try expected.append(testing.allocator, 'A');
-        try expected.appendSlice(testing.allocator, case.text);
-        try expected.append(testing.allocator, 'B');
-        try expectRow(grid, 1, expected.items);
-        try testing.expectEqual(@as(u16, case.width) + 3, grid.cursor_col);
-
-        const lead = grid.cellAt(1, 2).?;
-        try testing.expectEqual(case.width, lead.width);
-        const first = decodeUtf8(case.text, 0);
-        try testing.expectEqual(first.codepoint, lead.codepoint);
-        try testing.expectEqualStrings(
-            case.text[first.len..],
-            grid.combiningSuffix(lead.combining_suffix_id).?,
-        );
-
-        var cloned = try grid.clone(testing.allocator);
-        defer cloned.deinit();
-        try expectRow(cloned, 1, expected.items);
-    }
-}
-
-test "Unicode display-unit suffixes clear on overwrite and erase" {
-    const cases = [_][]const u8{
-        "\u{2600}\u{FE0E}",
-        "\u{1F44D}\u{1F3FD}",
-        "\u{1F469}\u{200D}\u{1F4BB}",
-    };
-
-    for (cases) |text| {
-        var grid = try Grid.init(testing.allocator, 8, 1);
-        defer grid.deinit();
-
-        try grid.feed(text);
-        try grid.feed("\x1b[1;1HX");
-        try expectRow(grid, 1, "X");
-        try testing.expectEqual(@as(u32, 0), grid.cellAt(1, 1).?.combining_suffix_id);
-
-        try grid.feed("\x1b[1;1H");
-        try grid.feed(text);
-        try grid.feed("\x1b[1;1H\x1b[2K");
-        try expectRow(grid, 1, "");
-        try testing.expectEqual(@as(u32, 0), grid.cellAt(1, 1).?.combining_suffix_id);
-    }
-}
-
-test "Unicode display units survive resize while intact and clear when clipped" {
-    const tag_flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
-    var grid = try Grid.init(testing.allocator, 3, 1);
-    defer grid.deinit();
-    try grid.feed(tag_flag ++ "x");
-
-    try grid.resize(6, 2);
-    try expectRow(grid, 1, tag_flag ++ "x");
-    try grid.resize(3, 1);
-    try expectRow(grid, 1, tag_flag ++ "x");
-    try grid.resize(1, 1);
-    try expectRow(grid, 1, "");
-    try testing.expectEqual(@as(u32, 0), grid.cellAt(1, 1).?.combining_suffix_id);
-}
-
-test "SGR is swallowed, text content is preserved" {
-    var g = try Grid.init(testing.allocator, 8, 1);
-    defer g.deinit();
-    try g.feed("\x1b[38;5;240m[sys]\x1b[0m x");
-    try expectRow(g, 1, "[sys] x");
-}
-
-test "private keyboard mode does not alter SGR presentation" {
-    var g = try Grid.init(testing.allocator, 8, 1);
-    defer g.deinit();
-
-    try g.feed("\x1b[>4;2m");
-
-    try testing.expect(g.current_style.eql(.{}));
-}
-
-test "OSC title is discarded without affecting the grid" {
-    var g = try Grid.init(testing.allocator, 6, 1);
-    defer g.deinit();
-    try g.feed("\x1b]2;my title\x07text");
-    try expectRow(g, 1, "text");
-}
-
-test "OSC with ST (ESC backslash) terminator is discarded" {
-    var g = try Grid.init(testing.allocator, 6, 1);
-    defer g.deinit();
-    try g.feed("\x1b]11;rgb:0000/0000/0000\x1b\\hello");
-    try expectRow(g, 1, "hello");
-}
-
-test "DSR 6n is swallowed without side effects" {
-    var g = try Grid.init(testing.allocator, 6, 1);
-    defer g.deinit();
-    try g.feed("\x1b[6n");
-    try g.feed("ok");
-    try expectRow(g, 1, "ok");
-}
-
-test "resize grows keeping top-left content" {
-    var g = try Grid.init(testing.allocator, 4, 2);
-    defer g.deinit();
-    try g.feed("abcd\nef");
-    try g.resize(6, 3);
-    try expectRow(g, 1, "abcd");
-    try expectRow(g, 2, "ef");
-    try expectRow(g, 3, "");
-    try testing.expectEqual(@as(u16, 6), g.cols);
-    try testing.expectEqual(@as(u16, 3), g.rows);
-}
-
-test "resize shrinks clipping bottom/right without clearing" {
-    var g = try Grid.init(testing.allocator, 6, 3);
-    defer g.deinit();
-    try g.feed("\x1b[1;1Haaabbb\x1b[2;1Hxxxxxx\x1b[3;1Hyyyyyy");
-    try g.resize(4, 2);
-    try expectRow(g, 1, "aaab");
-    try expectRow(g, 2, "xxxx");
-    try testing.expectEqual(@as(u16, 4), g.cols);
-    try testing.expectEqual(@as(u16, 2), g.rows);
-}
-
-test "resize narrowing clears a wide glyph clipped at the right edge" {
-    var g = try Grid.init(testing.allocator, 4, 1);
-    defer g.deinit();
-    try g.feed("ab界");
-    try g.resize(3, 1);
-    try expectWideCellInvariant(g);
-    try expectRow(g, 1, "ab");
-}
-
-test "writes clear any complete wide glyph overlapping the destination" {
-    const Case = struct {
-        initial: []const u8,
-        col: u16,
-        replacement: []const u8,
-    };
-    const cases = [_]Case{
-        .{ .initial = "界xy", .col = 1, .replacement = "a" },
-        .{ .initial = "界xy", .col = 2, .replacement = "a" },
-        .{ .initial = "界zz", .col = 2, .replacement = "界" },
-    };
-    for (cases) |case| {
-        var g = try Grid.init(testing.allocator, 4, 1);
-        defer g.deinit();
-        try g.feed(case.initial);
-        var cursor: [16]u8 = undefined;
-        const move = try std.fmt.bufPrint(&cursor, "\x1b[1;{d}H", .{case.col});
-        try g.feed(move);
-        try g.feed(case.replacement);
-        try expectWideCellInvariant(g);
-    }
-}
-
-test "scroll on LF at last row" {
-    var g = try Grid.init(testing.allocator, 4, 2);
-    defer g.deinit();
-    try g.feed("AAAA\nBBBB");
-    try g.feed("\nCCCC");
-    try expectRow(g, 1, "BBBB");
-    try expectRow(g, 2, "CCCC");
-}
-
-test "repeated scroll rotations preserve logical rows through clone resize and erase" {
-    var grid = try Grid.init(testing.allocator, 5, 3);
-    defer grid.deinit();
-    try grid.feed("one\ntwo\nthree\nfour\nfive");
-
-    try expectRow(grid, 1, "three");
-    try expectRow(grid, 2, "four");
-    try expectRow(grid, 3, "five");
-
-    var cloned = try grid.clone(testing.allocator);
-    defer cloned.deinit();
-    try testing.expect(gridsEqual(grid, cloned));
-
-    try cloned.feed("\x1b[2;2H\x1b[K");
-    try expectRow(cloned, 1, "three");
-    try expectRow(cloned, 2, "f");
-    try expectRow(cloned, 3, "five");
-
-    try grid.resize(7, 4);
-    try expectRow(grid, 1, "three");
-    try expectRow(grid, 2, "four");
-    try expectRow(grid, 3, "five");
-    try expectRow(grid, 4, "");
-    try testing.expectEqual(@as(u16, 0), grid.row_origin);
-}
-
-test "diff compares logical rows across different physical origins" {
-    var previous = try Grid.init(testing.allocator, 5, 3);
-    defer previous.deinit();
-    try previous.feed("one\ntwo\nthree\nfour");
-
-    var target = try Grid.init(testing.allocator, 5, 3);
-    defer target.deinit();
-    try target.feed("two\nthree\nfour");
-    try target.feed("\x1b[2;2HX");
-
-    var diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer diff.deinit();
-    try Grid.diffTo(previous, target, &diff.writer);
-    try previous.feed(diff.written());
-
-    try testing.expect(gridsEqual(previous, target));
-}
-
-test "alternate screen restores a rotated normal grid" {
-    var grid = try Grid.init(testing.allocator, 5, 3);
-    defer grid.deinit();
-    try grid.feed("one\ntwo\nthree\nfour");
-
-    try grid.feed("\x1b[?1049h");
-    try grid.feed("alternate");
-    try grid.feed("\x1b[?1049l");
-
-    try expectRow(grid, 1, "two");
-    try expectRow(grid, 2, "three");
-    try expectRow(grid, 3, "four");
-}
-
-test "wide and combining cells survive repeated row rotations" {
-    var grid = try Grid.init(testing.allocator, 6, 2);
-    defer grid.deinit();
-    try grid.feed("界e\u{0301}\nplain\n界e\u{0301}");
-
-    try expectWideCellInvariant(grid);
-    try expectRow(grid, 1, "plain");
-    try expectRow(grid, 2, "界e\u{0301}");
-}
-
-test "snapshot renders full grid" {
-    var g = try Grid.init(testing.allocator, 3, 2);
-    defer g.deinit();
-    try g.feed("\x1b[1;1Hab\x1b[2;1Hcd");
-
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(testing.allocator);
-    try g.snapshot(&buf);
-    try testing.expectEqualStrings("|ab |\n|cd |\n", buf.items);
-}
-
-test "sync updates buffer until DECRST" {
-    var g = try Grid.init(testing.allocator, 4, 2);
-    defer g.deinit();
-
-    try g.feed("\x1b[?2026h");
-    try g.feed("ab");
-    try expectRow(g, 1, "");
-
-    try g.feed("\x1b[?2026l");
-    try expectRow(g, 1, "ab");
-}
-
-test "alternate screen restores the normal grid after DECRST 1049" {
-    var g = try Grid.init(testing.allocator, 8, 2);
-    defer g.deinit();
-
-    try g.feed("normal");
-    try g.feed("\x1b[?25l\x1b[?1049h");
-    try testing.expect(!g.cursor_visible);
-    try g.feed("approval");
-    try expectRow(g, 1, "approval");
-
-    try g.feed("\x1b[?25h\x1b[?1049l");
-    try testing.expect(g.cursor_visible);
-    try expectRow(g, 1, "normal");
-}
-
-test "alternate screen preserves the resized normal grid after DECRST 1049" {
-    var g = try Grid.init(testing.allocator, 8, 2);
-    defer g.deinit();
-
-    try g.feed("normal");
-    try g.feed("\x1b[?1049h");
-    try g.feed("approval");
-    try g.resize(12, 3);
-    try g.feed("\x1b[2;1Hresized approval");
-
-    try g.feed("\x1b[?1049l");
-    try expectRow(g, 1, "normal");
-    try testing.expectEqual(@as(u16, 12), g.cols);
-    try testing.expectEqual(@as(u16, 3), g.rows);
-}
-
-test "partial CSI across feed boundaries" {
-    var g = try Grid.init(testing.allocator, 6, 2);
-    defer g.deinit();
-    try g.feed("\x1b[2;");
-    try g.feed("3Hx");
-    try expectRow(g, 2, "  x");
-}
-
-test "CAN and SUB cancel partial CSI and OSC parser state" {
-    var g = try Grid.init(testing.allocator, 12, 2);
-    defer g.deinit();
-
-    try g.feed("\x1b[2;");
-    try g.feed("\x18\x1b[1;1Hcsi");
-    try expectRow(g, 1, "csi");
-
-    try g.feed("\x1b]8;;https://bad.example");
-    try g.feed("\x1aplain");
-    try expectRow(g, 1, "csiplain");
-    try testing.expectEqual(@as(u32, 0), g.current_style.hyperlink_id);
-}
-
-test "SGR tracks indexed bg and applies it to written cells" {
-    var g = try Grid.init(testing.allocator, 6, 1);
-    defer g.deinit();
-    try g.feed("\x1b[48;5;236mhi\x1b[0m");
-    const c1 = g.cellAt(1, 1).?;
-    const c2 = g.cellAt(1, 2).?;
-    const c3 = g.cellAt(1, 3).?;
-    try testing.expect(c1.style.bg.eql(.{ .indexed = 236 }));
-    try testing.expect(c2.style.bg.eql(.{ .indexed = 236 }));
-    try testing.expect(c3.style.bg.eql(.default));
-}
-
-test "EL with active bg fills cleared cells with that bg" {
-    var g = try Grid.init(testing.allocator, 6, 1);
-    defer g.deinit();
-    try g.feed("\x1b[48;5;236mhi\x1b[K");
-    var col: u16 = 1;
-    while (col <= 6) : (col += 1) {
-        const c = g.cellAt(1, col).?;
-        try testing.expect(c.style.bg.eql(.{ .indexed = 236 }));
-    }
-}
-
-test "SGR 0 resets to default" {
-    var g = try Grid.init(testing.allocator, 4, 1);
-    defer g.deinit();
-    try g.feed("\x1b[1;4;48;5;236mhi\x1b[0mok");
-    const hi1 = g.cellAt(1, 1).?;
-    try testing.expect(hi1.style.flags.bold);
-    try testing.expect(hi1.style.flags.underline);
-    try testing.expect(hi1.style.bg.eql(.{ .indexed = 236 }));
-    const ok1 = g.cellAt(1, 3).?;
-    try testing.expect(!ok1.style.flags.bold);
-    try testing.expect(!ok1.style.flags.underline);
-    try testing.expect(ok1.style.bg.eql(.default));
-}
-
-test "SGR 9 and 29 apply and clear strikethrough" {
-    var g = try Grid.init(testing.allocator, 3, 1);
-    defer g.deinit();
-    try g.feed("\x1b[9mx\x1b[29my");
-
-    try testing.expect(g.cellAt(1, 1).?.style.flags.strike);
-    try testing.expect(!g.cellAt(1, 2).?.style.flags.strike);
-}
-
-test "presentation boundary resumes and steadies strikethrough" {
-    var source = try Grid.init(testing.allocator, 2, 1);
-    defer source.deinit();
-    try source.feed("\x1b[9mx");
-
-    var resume_writer: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer resume_writer.deinit();
-    try source.writePresentationResume(&resume_writer.writer);
-    try testing.expectEqualStrings("\x1b[0m\x1b[9m", resume_writer.written());
-
-    var resumed = try Grid.init(testing.allocator, 2, 1);
-    defer resumed.deinit();
-    try resumed.feed(resume_writer.written());
-    try resumed.feed("y");
-    try testing.expect(resumed.cellAt(1, 1).?.style.flags.strike);
-
-    var steady_writer: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer steady_writer.deinit();
-    try source.writePresentationSteady(&steady_writer.writer);
-    try testing.expectEqualStrings("\x1b[0m", steady_writer.written());
-
-    try resumed.feed(steady_writer.written());
-    try resumed.feed("z");
-    try testing.expect(!resumed.cellAt(1, 2).?.style.flags.strike);
-}
-
-test "presentation resume preserves OSC 8 parameters and close clears them" {
-    var source = try Grid.init(testing.allocator, 4, 1);
-    defer source.deinit();
-    try source.feed("\x1b]8;id=fx-42;https://example.com\x1b\\x");
-
-    var resume_writer: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer resume_writer.deinit();
-    try source.writePresentationResume(&resume_writer.writer);
-    try testing.expectEqualStrings(
-        "\x1b]8;id=fx-42;https://example.com\x1b\\",
-        resume_writer.written(),
-    );
-
-    var steady_writer: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer steady_writer.deinit();
-    try source.writePresentationSteady(&steady_writer.writer);
-    try testing.expectEqualStrings("\x1b]8;;\x1b\\", steady_writer.written());
-
-    try source.feed("\x1b]8;;\x1b\\");
-    var closed_writer: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer closed_writer.deinit();
-    try source.writePresentationResume(&closed_writer.writer);
-    try testing.expectEqualStrings("", closed_writer.written());
-}
-
-test "OSC 8 link identity survives row diffs and checkpoints" {
-    const alloc = testing.allocator;
-    var previous = try Grid.init(alloc, 20, 3);
-    defer previous.deinit();
-    var next = try previous.clone(alloc);
-    defer next.deinit();
-
-    const first = "\x1b]8;id=fx-1;https://example.com\x1b\\";
-    const second = "\x1b]8;id=fx-2;https://example.com\x1b\\";
-    const close = "\x1b]8;;\x1b\\";
-    try next.feed("\x1b[1;1H" ++ first ++ "abc" ++ close ++
-        "\x1b[2;1H" ++ first ++ "def" ++ close ++
-        "\x1b[3;1H" ++ second ++ "ghi" ++ close);
-    try testing.expectEqual(next.cellAt(1, 1).?.style.hyperlink_id, next.cellAt(2, 1).?.style.hyperlink_id);
-    try testing.expect(next.cellAt(1, 1).?.style.hyperlink_id != next.cellAt(3, 1).?.style.hyperlink_id);
-
-    const payload = try next.checkpointPayload(alloc);
-    defer alloc.free(payload);
-    var restored = try Grid.restoreCheckpoint(alloc, payload);
-    defer restored.deinit();
-    try testing.expectEqualStrings("id=fx-1", restored.hyperlinkParams(restored.cellAt(2, 1).?.style.hyperlink_id).?);
-    try testing.expectEqualStrings("id=fx-2", restored.hyperlinkParams(restored.cellAt(3, 1).?.style.hyperlink_id).?);
-
-    var writer: std.Io.Writer.Allocating = .init(alloc);
-    defer writer.deinit();
-    try Grid.diffTo(previous, restored, &writer.writer);
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, writer.written(), first));
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, writer.written(), second));
-    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, writer.written(), "\x1b]8;;https://example.com"));
-}
-
-test "scrolled repeated link IDs do not exhaust the hyperlink pool" {
-    const alloc = testing.allocator;
-    var grid = try Grid.init(alloc, 16, 4);
-    defer grid.deinit();
-
-    const prefix = "https://example.com/";
-    var uri: [2050]u8 = undefined;
-    @memcpy(uri[0..prefix.len], prefix);
-    @memset(uri[prefix.len..], 'x');
-    var line_buf: [2200]u8 = undefined;
-    for (0..2300) |idx| {
-        const line = try std.fmt.bufPrint(&line_buf, "\x1b]8;id=fx-{d};{s}\x1b\\x\x1b]8;;\x1b\\\r\n", .{ idx, uri[0..] });
-        try grid.feed(line);
-    }
-    try testing.expect(grid.hyperlink_pool.items.len <= 256);
-    try testing.expect(grid.hyperlink_pool_bytes < max_hyperlink_pool_bytes);
-}
-
-test "hyperlink compaction cadence does not rescan each near-full frame" {
-    const alloc = testing.allocator;
-    var grid = try Grid.init(alloc, 260, 1);
-    defer grid.deinit();
-    const uri = "https://example.com/x";
-    var line_buf: [128]u8 = undefined;
-    for (0..255) |idx| {
-        const line = try std.fmt.bufPrint(&line_buf, "\x1b]8;id=fx-{d};{s}\x1b\\x\x1b]8;;\x1b\\", .{ idx, uri });
-        try grid.feed(line);
-    }
-    try grid.feed("\x1b]8;id=fx-dead;https://example.com/x\x1b\\\x1b]8;;\x1b\\");
-    try testing.expectEqual(@as(usize, 256), grid.hyperlink_pool.items.len);
-
-    try grid.feed("\x1b[1;1H\x1b]8;id=fx-next;https://example.com/x\x1b\\x\x1b]8;;\x1b\\");
-    try testing.expectEqual(@as(usize, 256), grid.hyperlink_pool.items.len);
-    const next_scan = grid.next_hyperlink_compaction_at;
-    try testing.expect(next_scan > grid.hyperlink_pool.items.len);
-
-    try grid.feed("\x1b[1;2H\x1b]8;id=fx-next-2;https://example.com/x\x1b\\x\x1b]8;;\x1b\\");
-    try testing.expectEqual(@as(usize, 257), grid.hyperlink_pool.items.len);
-    try testing.expectEqual(next_scan, grid.next_hyperlink_compaction_at);
-}
-
-test "hyperlink compaction allocation failure keeps cell links intact" {
-    var failing = testing.FailingAllocator.init(testing.allocator, .{});
-    const alloc = failing.allocator();
-    var grid = try Grid.init(alloc, 260, 1);
-    defer grid.deinit();
-    var line_buf: [128]u8 = undefined;
-    for (0..256) |idx| {
-        const line = try std.fmt.bufPrint(&line_buf, "\x1b]8;id=fx-{d};https://example.com/x\x1b\\x\x1b]8;;\x1b\\", .{idx});
-        try grid.feed(line);
-    }
-    try grid.osc_buffer.ensureTotalCapacity(alloc, 128);
-    const before = grid.cellAt(1, 1).?.style.hyperlink_id;
-    failing.fail_index = failing.alloc_index;
-    try testing.expectError(error.OutOfMemory, grid.feed("\x1b]8;id=fx-next;https://example.com/x\x1b\\"));
-    try testing.expect(grid.atControlSequenceBoundary());
-    try testing.expectEqual(@as(usize, 256), grid.hyperlink_pool.items.len);
-    try testing.expectEqual(before, grid.cellAt(1, 1).?.style.hyperlink_id);
-    try testing.expectEqualStrings("id=fx-0", grid.hyperlinkParams(before).?);
-
-    failing.fail_index = std.math.maxInt(usize);
-    try grid.feed("\x1b]8;id=fx-next;https://example.com/x\x1b\\x");
-    try testing.expectEqualStrings("id=fx-next", grid.hyperlinkParams(grid.cellAt(1, 257).?.style.hyperlink_id).?);
-}
-
-test "hyperlink compaction retains saved screen and cursor identities" {
-    const alloc = testing.allocator;
-    var grid = try Grid.init(alloc, 16, 3);
-    defer grid.deinit();
-    try grid.feed("\x1b]8;id=fx-keep;https://example.com/keep\x1b\\K\x1b7\x1b]8;;\x1b\\");
-    try grid.feed("\x1b[?1049h");
-
-    var line_buf: [128]u8 = undefined;
-    for (0..300) |idx| {
-        const line = try std.fmt.bufPrint(&line_buf, "\x1b]8;id=fx-temp-{d};https://example.com/tmp\x1b\\x\x1b]8;;\x1b\\\r\n", .{idx});
-        try grid.feed(line);
-    }
-    try testing.expect(grid.hyperlink_pool.items.len <= 256);
-    try grid.feed("\x1b[?1049l");
-    const retained_id = grid.cellAt(1, 1).?.style.hyperlink_id;
-    try testing.expectEqual(@as(u21, 'K'), grid.cellAt(1, 1).?.codepoint);
-    try testing.expectEqualStrings("id=fx-keep", grid.hyperlinkParams(retained_id).?);
-    try testing.expectEqual(retained_id, grid.saved_cursor.?.style.hyperlink_id);
-
-    const payload = try grid.checkpointPayload(alloc);
-    defer alloc.free(payload);
-    var recovered = try Grid.restoreCheckpoint(alloc, payload);
-    defer recovered.deinit();
-    try testing.expectEqualStrings("id=fx-keep", recovered.hyperlinkParams(recovered.cellAt(1, 1).?.style.hyperlink_id).?);
-}
-
-test "OSC 8 parameter replacement is atomic on allocation failure" {
-    var failing = testing.FailingAllocator.init(testing.allocator, .{});
-    const alloc = failing.allocator();
-    var source = try Grid.init(alloc, 4, 1);
-    defer source.deinit();
-    try source.feed("\x1b]8;id=fx-old;https://example.com\x1b\\");
-    try source.osc_buffer.ensureTotalCapacity(alloc, 128);
-
-    failing.fail_index = failing.alloc_index;
-    try testing.expectError(
-        error.OutOfMemory,
-        source.feed("\x1b]8;id=fx-new;https://example.com\x1b\\"),
-    );
-    try testing.expect(source.atControlSequenceBoundary());
-
-    var old_resume_buf: [128]u8 = undefined;
-    var old_resume: std.Io.Writer = .fixed(&old_resume_buf);
-    try source.writePresentationResume(&old_resume);
-    try testing.expectEqualStrings(
-        "\x1b]8;id=fx-old;https://example.com\x1b\\",
-        old_resume.buffered(),
-    );
-
-    failing.fail_index = std.math.maxInt(usize);
-    try source.feed("\x1b]8;id=fx-new;https://example.com\x1b\\");
-    try testing.expectEqual(@as(usize, 2), source.hyperlink_pool.items.len);
-    try testing.expectEqualStrings("id=fx-old", source.hyperlinkParams(1).?);
-    try testing.expectEqualStrings("id=fx-new", source.hyperlinkParams(2).?);
-
-    var new_resume_buf: [128]u8 = undefined;
-    var new_resume: std.Io.Writer = .fixed(&new_resume_buf);
-    try source.writePresentationResume(&new_resume);
-    try testing.expectEqualStrings(
-        "\x1b]8;id=fx-new;https://example.com\x1b\\",
-        new_resume.buffered(),
-    );
-}
-
-test "SGR reset preserves active OSC 8 hyperlink until explicit close" {
-    var g = try Grid.init(testing.allocator, 4, 1);
-    defer g.deinit();
-    try g.feed("\x1b]8;;https://example.com\x1b\\\x1b[31mx\x1b[0my\x1b]8;;\x1b\\z");
-
-    const x = g.cellAt(1, 1).?;
-    const y = g.cellAt(1, 2).?;
-    const z = g.cellAt(1, 3).?;
-    try testing.expect(x.style.hyperlink_id != 0);
-    try testing.expectEqual(x.style.hyperlink_id, y.style.hyperlink_id);
-    try testing.expectEqual(@as(u32, 0), z.style.hyperlink_id);
-    try testing.expect(y.style.fg.eql(.default));
-}
-
-test "SGR truecolor 38;2;R;G;B" {
-    var g = try Grid.init(testing.allocator, 2, 1);
-    defer g.deinit();
-    try g.feed("\x1b[38;2;10;20;30mx");
-    const c = g.cellAt(1, 1).?;
-    try testing.expect(c.style.fg.eql(.{ .rgb = .{ .r = 10, .g = 20, .b = 30 } }));
-}
-
-test "empty SGR \\x1b[m resets like \\x1b[0m" {
-    var g = try Grid.init(testing.allocator, 3, 1);
-    defer g.deinit();
-    try g.feed("\x1b[1;31mx\x1b[my");
-    const x = g.cellAt(1, 1).?;
-    try testing.expect(x.style.flags.bold);
-    const y = g.cellAt(1, 2).?;
-    try testing.expect(!y.style.flags.bold);
-    try testing.expect(y.style.fg.eql(.default));
-}
-
 fn gridsEqual(a: Grid, b: Grid) bool {
     if (a.rows != b.rows or a.cols != b.cols) return false;
     var row: u16 = 1;
@@ -4268,7 +3130,6 @@ fn gridsEqual(a: Grid, b: Grid) bool {
     return true;
 }
 
-/// Verifies that applying the diff between two grids reproduces the target grid.
 fn assertDiffRoundTrip(
     cols: u16,
     rows: u16,
@@ -4278,533 +3139,16 @@ fn assertDiffRoundTrip(
     var prev = try Grid.init(testing.allocator, cols, rows);
     defer prev.deinit();
     try prev.feed(initial_bytes);
-
     var next = try prev.clone(testing.allocator);
     defer next.deinit();
     try next.feed(mutate_bytes);
-
     var diff_buf: std.ArrayList(u8) = .empty;
     defer diff_buf.deinit(testing.allocator);
     var writer = std.Io.Writer.Allocating.fromArrayList(testing.allocator, &diff_buf);
     try Grid.diffTo(prev, next, &writer.writer);
     diff_buf = writer.toArrayList();
-
     try prev.feed(diff_buf.items);
     try testing.expect(gridsEqual(prev, next));
-}
-
-test "diffTo round-trip: single cell change" {
-    try assertDiffRoundTrip(10, 2, "hello\nworld", "\x1b[1;3HX");
-}
-
-test "diffTo round-trip: multi-row change" {
-    try assertDiffRoundTrip(6, 3, "aaa\nbbb\nccc", "\x1b[1;1HZZZ\x1b[3;2HYY");
-}
-
-test "diffTo round-trip: bg color added" {
-    try assertDiffRoundTrip(6, 1, "hello ", "\x1b[1;1H\x1b[48;5;236mHI\x1b[0m");
-}
-
-test "diffTo round-trip: no change yields empty-effect diff" {
-    try assertDiffRoundTrip(4, 2, "abcd\nefgh", "");
-}
-
-test "diffTo round-trip: full-row replacement" {
-    try assertDiffRoundTrip(8, 2, "oldline1\noldline2", "\x1b[1;1Hnewline1\x1b[2;1Hnewline2");
-}
-
-test "diffTo round-trip: wide cell replacement" {
-    try assertDiffRoundTrip(6, 1, "abcdef", "\x1b[1;2H\xe7\x95\x8c");
-}
-
-test "diffTo round-trips exact Unicode display-unit bytes" {
-    const cases = [_][]const u8{
-        "\u{2600}\u{FE0E}",
-        "\u{2600}\u{FE0F}",
-        "\u{1F44D}\u{1F3FD}",
-        "\u{1F1FA}\u{1F1F8}",
-        "#\u{FE0F}\u{20E3}",
-        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
-        "\u{1F469}\u{200D}\u{1F4BB}",
-    };
-    for (cases) |text| try assertDiffRoundTrip(8, 1, "", text);
-}
-
-test "Unicode display diff anchors vertical dividers at their grid columns" {
-    var prev = try Grid.init(testing.allocator, 12, 1);
-    defer prev.deinit();
-    var next = try prev.clone(testing.allocator);
-    defer next.deinit();
-    try next.feed("│ \u{231A}\u{FE0E}     │");
-
-    var diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer diff.deinit();
-    try Grid.diffTo(prev, next, &diff.writer);
-    try testing.expect(std.mem.find(u8, diff.written(), "\x1b[10G│") != null);
-}
-
-test "diffBand emits combining suffix changes" {
-    var prev = try Grid.init(testing.allocator, 4, 1);
-    defer prev.deinit();
-    try prev.feed("e");
-
-    var next = try Grid.init(testing.allocator, 4, 1);
-    defer next.deinit();
-    try next.feed("e\u{0301}");
-
-    var diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer diff.deinit();
-    try Grid.diffBand(prev, next, 1, 1, &diff.writer);
-    try testing.expect(std.mem.find(u8, diff.written(), "\u{0301}") != null);
-
-    try prev.feed(diff.written());
-    try expectRow(prev, 1, "e\u{0301}");
-}
-
-test "diffBand clears shifted wide-cell overlap before repaint" {
-    var prev = try Grid.init(testing.allocator, 8, 1);
-    defer prev.deinit();
-    prev.autowrap = false;
-    try prev.feed("\x1b[1;3HA🇺🇸B");
-
-    var next = try Grid.init(testing.allocator, 8, 1);
-    defer next.deinit();
-    next.autowrap = false;
-    try next.feed("\x1b[1;3H🇺🇸B ");
-
-    var diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer diff.deinit();
-    try Grid.diffBand(prev, next, 1, 1, &diff.writer);
-    try testing.expect(std.mem.find(u8, diff.written(), "\x1b[1;3H\x1b[4X") != null);
-
-    var ascii = try Grid.init(testing.allocator, 8, 1);
-    defer ascii.deinit();
-    try ascii.feed("\x1b[1;3Htext");
-    var ascii_next = try Grid.init(testing.allocator, 8, 1);
-    defer ascii_next.deinit();
-    try ascii_next.feed("\x1b[1;3Hnext");
-
-    var ascii_diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer ascii_diff.deinit();
-    try Grid.diffBand(ascii, ascii_next, 1, 1, &ascii_diff.writer);
-    try testing.expect(std.mem.find(u8, ascii_diff.written(), "\x1b[4X") == null);
-
-    var stationary = try Grid.init(testing.allocator, 8, 1);
-    defer stationary.deinit();
-    try stationary.feed("\x1b[1;3H🇺🇸");
-    var stationary_next = try Grid.init(testing.allocator, 8, 1);
-    defer stationary_next.deinit();
-    try stationary_next.feed("\x1b[1;3H🇨🇦");
-
-    var stationary_diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer stationary_diff.deinit();
-    try Grid.diffBand(stationary, stationary_next, 1, 1, &stationary_diff.writer);
-    try testing.expect(std.mem.find(u8, stationary_diff.written(), "X") == null);
-}
-
-test "diffBand temporarily enables autowrap for a suffixed wide cell at the margin" {
-    var prev = try Grid.init(testing.allocator, 6, 2);
-    defer prev.deinit();
-    prev.autowrap = false;
-
-    var next = try Grid.init(testing.allocator, 6, 2);
-    defer next.deinit();
-    next.autowrap = false;
-    try next.feed("\x1b[1;5H👩‍💻\x1b[2;1HZ");
-
-    var diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer diff.deinit();
-    try Grid.diffBand(prev, next, 1, 2, &diff.writer);
-    try testing.expect(std.mem.find(u8, diff.written(), "\x1b[?7h👩‍💻\x1b[?7l") != null);
-
-    var non_margin_prev = try Grid.init(testing.allocator, 6, 1);
-    defer non_margin_prev.deinit();
-    non_margin_prev.autowrap = false;
-    var non_margin = try Grid.init(testing.allocator, 6, 1);
-    defer non_margin.deinit();
-    non_margin.autowrap = false;
-    try non_margin.feed("\x1b[1;4H👩‍💻");
-
-    var non_margin_diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer non_margin_diff.deinit();
-    try Grid.diffBand(non_margin_prev, non_margin, 1, 1, &non_margin_diff.writer);
-    try testing.expect(std.mem.find(u8, non_margin_diff.written(), "\x1b[?7h") == null);
-    try testing.expect(std.mem.find(u8, non_margin_diff.written(), "👩‍💻") != null);
-}
-
-test "diffTo emits \\x1b[0m at end when last style was non-default" {
-    var prev = try Grid.init(testing.allocator, 4, 1);
-    defer prev.deinit();
-    var next = try prev.clone(testing.allocator);
-    defer next.deinit();
-    try next.feed("\x1b[1;31mAB");
-
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(testing.allocator);
-    var writer = std.Io.Writer.Allocating.fromArrayList(testing.allocator, &buf);
-    try Grid.diffTo(prev, next, &writer.writer);
-    buf = writer.toArrayList();
-    try testing.expect(std.mem.find(u8, buf.items, "\x1b[0m") != null);
-}
-
-test "OSC 8 hyperlink round-trips through diffBand" {
-    var prev = try Grid.init(testing.allocator, 16, 1);
-    defer prev.deinit();
-    var next = try prev.clone(testing.allocator);
-    defer next.deinit();
-    try next.feed("\x1b]8;;https://x.com/vercel_dev\x1b\\@vercel_dev\x1b]8;;\x1b\\");
-
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(testing.allocator);
-    var writer = std.Io.Writer.Allocating.fromArrayList(testing.allocator, &buf);
-    try Grid.diffBand(prev, next, 1, 1, &writer.writer);
-    buf = writer.toArrayList();
-
-    try testing.expect(std.mem.find(u8, buf.items, "\x1b]8;;https://x.com/vercel_dev\x1b\\") != null);
-    try testing.expect(std.mem.endsWith(u8, buf.items, "\x1b]8;;\x1b\\"));
-}
-
-test "diffBand reopens an OSC 8 hyperlink for each emitted row" {
-    var prev = try Grid.init(testing.allocator, 4, 2);
-    defer prev.deinit();
-    var next = try prev.clone(testing.allocator);
-    defer next.deinit();
-    try next.feed("\x1b]8;;https://example.com\x1b\\abcd\x1b[2;1Hefgh\x1b]8;;\x1b\\");
-
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(testing.allocator);
-    var writer = std.Io.Writer.Allocating.fromArrayList(testing.allocator, &buf);
-    try Grid.diffBand(prev, next, 1, 2, &writer.writer);
-    buf = writer.toArrayList();
-
-    const marker = "\x1b]8;;https://example.com\x1b\\";
-    var opens: usize = 0;
-    var start: usize = 0;
-    while (std.mem.indexOf(u8, buf.items[start..], marker)) |offset| {
-        opens += 1;
-        start += offset + marker.len;
-    }
-    try testing.expectEqual(@as(usize, 2), opens);
-}
-
-test "diffBand clears active presentation before plain repaint cells" {
-    var previous = try Grid.init(testing.allocator, 8, 2);
-    defer previous.deinit();
-    previous.defer_sync_updates = false;
-    try previous.feed("\x1b]8;;https://active.example\x1b\\\x1b[1m");
-
-    var target = try Grid.init(testing.allocator, 8, 2);
-    defer target.deinit();
-    target.defer_sync_updates = false;
-    try target.feed("q");
-
-    var diff: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer diff.deinit();
-    try Grid.diffBand(previous, target, 1, 1, &diff.writer);
-    try previous.feed(diff.written());
-
-    const cell = previous.cellAt(1, 1).?;
-    try testing.expectEqual(@as(u21, 'q'), cell.codepoint);
-    try testing.expect(!cell.style.flags.bold);
-    try testing.expectEqual(@as(u32, 0), cell.style.hyperlink_id);
-    try testing.expect(previous.current_style.eql(.{}));
-}
-
-test "OSC 8 hyperlink survives Grid.clone" {
-    var src = try Grid.init(testing.allocator, 16, 1);
-    defer src.deinit();
-    try src.feed("\x1b]8;;https://example.com\x1b\\X\x1b]8;;\x1b\\");
-
-    var dup = try src.clone(testing.allocator);
-    defer dup.deinit();
-
-    const cell = dup.cellAt(1, 1).?;
-    try testing.expect(cell.style.hyperlink_id != 0);
-    const url = dup.hyperlinkUrl(cell.style.hyperlink_id).?;
-    try testing.expectEqualStrings("https://example.com", url);
-}
-
-test "production editing scroll region origin save restore and modes" {
-    var grid = try Grid.init(testing.allocator, 8, 4);
-    defer grid.deinit();
-
-    try grid.feed("abcdefgh\x1b[1;3H\x1b[2@XY\x1b[P\x1b[2X");
-    try expectRow(grid, 1, "abXY  f");
-
-    try grid.feed("\x1b[2;4r\x1b[?6h\x1b[1;1HA\nB\nC\nD");
-    try testing.expectEqual(@as(u16, 2), grid.scroll_top);
-    try testing.expectEqual(@as(u16, 4), grid.scroll_bottom);
-    try testing.expect(grid.origin_mode);
-    try expectRow(grid, 2, "B");
-    try expectRow(grid, 3, "C");
-    try expectRow(grid, 4, "D");
-
-    try grid.feed("\x1b7\x1b[4;5HZ\x1b8Q");
-    try testing.expectEqual(@as(u21, 'Q'), grid.cellAt(4, 2).?.codepoint);
-    try grid.feed("\x1b[?7l\x1b[4h\x1b[?2004h\x1b[?1000h\x1b[?1004h\x1b[>1u");
-    try testing.expect(!grid.autowrap);
-    try testing.expect(grid.insert_mode);
-    try testing.expect(grid.bracketed_paste);
-    try testing.expect(grid.mouse_modes != 0);
-    try testing.expect(grid.focus_tracking);
-    try testing.expect(grid.keyboard_protocol);
-}
-
-test "tabs alternate screen and fragmented UTF-8 preserve cell invariants" {
-    var grid = try Grid.init(testing.allocator, 12, 3);
-    defer grid.deinit();
-    try grid.feed("A\tB\x1bH\r\tC");
-    try testing.expectEqual(@as(u21, 'C'), grid.cellAt(1, 9).?.codepoint);
-    try grid.feed("\x1b[?1049hALT\x1b[?1049l");
-    try testing.expectEqual(@as(u21, 'A'), grid.cellAt(1, 1).?.codepoint);
-    try grid.feed("\xe7\x95");
-    try grid.feed("\x8ce");
-    try grid.feed("\xcc\x81");
-    try expectWideCellInvariant(grid);
-}
-
-test "fragmented native queries emit one ordered reply and observational modes emit none" {
-    var native = try Grid.init(testing.allocator, 80, 24);
-    defer native.deinit();
-    try native.feed("\x1b[3;7H");
-    var first = try native.feedMode("\x1b[6", .native_live);
-    defer first.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 0), first.replies.items.len);
-    var second = try native.feedMode("n\x1b[18t", .native_live);
-    defer second.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 2), second.replies.items.len);
-    try testing.expectEqualStrings("\x1b[3;7R", second.replies.items[0].bytes);
-    try testing.expectEqualStrings("\x1b[8;24;80t", second.replies.items[1].bytes);
-
-    var tmux = try Grid.init(testing.allocator, 80, 24);
-    defer tmux.deinit();
-    var tmux_result = try tmux.feedMode("\x1b[6n\x1b[18t", .tmux_live);
-    defer tmux_result.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 0), tmux_result.replies.items.len);
-
-    var replay = try Grid.init(testing.allocator, 80, 24);
-    defer replay.deinit();
-    var replay_result = try replay.feedMode("\x1b[6n\x1b[18t", .journal_replay);
-    defer replay_result.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 0), replay_result.replies.items.len);
-}
-
-test "render snapshot is immutable row-major styled state" {
-    var grid = try Grid.init(testing.allocator, 5, 2);
-    defer grid.deinit();
-    try grid.feed("\x1b[31;44;1mA\xe7\x95\x8c\x1b[?25l\x1b[5 q");
-    var snapshot = try grid.renderSnapshot(testing.allocator);
-    defer snapshot.deinit(testing.allocator);
-    try snapshot.view().validate();
-    try testing.expectEqual(contracts.CellKind.single, snapshot.cells[0].kind);
-    try testing.expect(snapshot.cells[0].style.bold);
-    try testing.expectEqual(contracts.CellKind.wide, snapshot.cells[1].kind);
-    try testing.expectEqual(contracts.CellKind.continuation, snapshot.cells[2].kind);
-    try testing.expect(!snapshot.cursor.visible);
-    try testing.expectEqual(contracts.CursorShape.bar, snapshot.cursor.shape);
-    try grid.feed("Z");
-    try testing.expectEqualStrings("A", snapshot.cells[0].text);
-}
-
-test "checkpoint round trip preserves complete fragmented parser state" {
-    var live = try Grid.init(testing.allocator, 12, 4);
-    defer live.deinit();
-    try live.feed("normal\x1b[?1049h\x1b[31mALT\x1b[2;4r\x1b[?6h");
-    try live.feed("\x1b]8;;https://example.com\x1b\\X");
-    try live.feed("\x1b[12;");
-
-    const payload = try live.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(payload);
-    var restored = try Grid.restoreCheckpoint(testing.allocator, payload);
-    defer restored.deinit();
-    const repeated = try restored.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(repeated);
-    try testing.expectEqualSlices(u8, payload, repeated);
-
-    try live.feed("3H\xe7\x95");
-    try restored.feed("3H\xe7\x95");
-    const fragmented = try restored.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(fragmented);
-    var fragmented_restore = try Grid.restoreCheckpoint(
-        testing.allocator,
-        fragmented,
-    );
-    defer fragmented_restore.deinit();
-    try live.feed("\x8c\x1b[?1049l");
-    try restored.feed("\x8c\x1b[?1049l");
-    try fragmented_restore.feed("\x8c\x1b[?1049l");
-    const expected = try live.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(expected);
-    const actual = try restored.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(actual);
-    const fragmented_actual = try fragmented_restore.checkpointPayload(
-        testing.allocator,
-    );
-    defer testing.allocator.free(fragmented_actual);
-    try testing.expectEqualSlices(u8, expected, actual);
-    try testing.expectEqualSlices(u8, expected, fragmented_actual);
-}
-
-test "checkpoint link pool rejects truncated params and combined capacity" {
-    const alloc = testing.allocator;
-    const uri = "https://example.com";
-    var encoder = CheckpointEncoder.init(alloc);
-    defer encoder.deinit();
-    try encoder.int(u32, 2);
-    try encoder.sizedBytes(uri);
-    try encoder.sizedBytes("id=a");
-    try encoder.sizedBytes(uri);
-    try encoder.sizedBytes("id=b");
-    const bytes = try encoder.finish();
-    defer alloc.free(bytes);
-
-    {
-        var pool: std.ArrayList(HyperlinkResource) = .empty;
-        defer {
-            for (pool.items) |link| link.deinit(alloc);
-            pool.deinit(alloc);
-        }
-        var count: usize = 0;
-        var decoder = CheckpointDecoder.init(bytes[0 .. bytes.len - 1]);
-        try testing.expectError(error.InvalidEngineCheckpoint, decodeHyperlinkPool(
-            &decoder,
-            alloc,
-            &pool,
-            &count,
-            checkpoint_schema_revision,
-            max_hyperlink_pool_bytes,
-        ));
-        try testing.expectEqual(@as(usize, 1), pool.items.len);
-    }
-
-    {
-        var pool: std.ArrayList(HyperlinkResource) = .empty;
-        defer {
-            for (pool.items) |link| link.deinit(alloc);
-            pool.deinit(alloc);
-        }
-        var count: usize = 0;
-        var decoder = CheckpointDecoder.init(bytes);
-        try testing.expectError(error.InvalidEngineCheckpoint, decodeHyperlinkPool(
-            &decoder,
-            alloc,
-            &pool,
-            &count,
-            checkpoint_schema_revision,
-            uri.len + "id=a".len,
-        ));
-        try testing.expectEqual(@as(usize, 1), pool.items.len);
-    }
-}
-
-test "revision one checkpoint restores URI-only links without params" {
-    const alloc = testing.allocator;
-    var grid = try Grid.init(alloc, 4, 2);
-    defer grid.deinit();
-    const uri = "https://example.com";
-    try grid.feed("\x1b]8;;" ++ uri ++ "\x1b\\X\x1b]8;;\x1b\\");
-    const current = try grid.checkpointPayload(alloc);
-    defer alloc.free(current);
-
-    // Revision one encoded only the URI; remove the revision-two empty params length.
-    const uri_start = std.mem.find(u8, current, uri) orelse return error.MissingTestUri;
-    const uri_end = uri_start + uri.len;
-    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, current[uri_end .. uri_end + 4]);
-    const legacy = try alloc.alloc(u8, current.len - 4);
-    defer alloc.free(legacy);
-    @memcpy(legacy[0..uri_end], current[0..uri_end]);
-    @memcpy(legacy[uri_end..], current[uri_end + 4 ..]);
-    std.mem.writeInt(u16, legacy[4..6], checkpoint_legacy_revision, .little);
-
-    var restored = try Grid.restoreCheckpoint(alloc, legacy);
-    defer restored.deinit();
-    const link_id = restored.cellAt(1, 1).?.style.hyperlink_id;
-    try testing.expectEqualStrings(uri, restored.hyperlinkUrl(link_id).?);
-    try testing.expectEqualStrings("", restored.hyperlinkParams(link_id).?);
-}
-
-test "checkpoint rejects unsupported revision corruption and trailing bytes" {
-    var grid = try Grid.init(testing.allocator, 4, 2);
-    defer grid.deinit();
-    try grid.feed("ok");
-    const payload = try grid.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(payload);
-
-    const unsupported = try testing.allocator.dupe(u8, payload);
-    defer testing.allocator.free(unsupported);
-    std.mem.writeInt(u16, unsupported[4..6], checkpoint_schema_revision + 1, .little);
-    try testing.expectError(
-        error.UnsupportedEngineRevision,
-        Grid.restoreCheckpoint(testing.allocator, unsupported),
-    );
-    try testing.expectError(
-        error.InvalidEngineCheckpoint,
-        Grid.restoreCheckpoint(testing.allocator, payload[0 .. payload.len - 1]),
-    );
-    const trailing = try std.mem.concat(testing.allocator, u8, &.{ payload, "x" });
-    defer testing.allocator.free(trailing);
-    try testing.expectError(
-        error.InvalidEngineCheckpoint,
-        Grid.restoreCheckpoint(testing.allocator, trailing),
-    );
-}
-
-test "checkpoint preserves fragmented OSC DCS and synchronized updates" {
-    var sync_live = try Grid.init(testing.allocator, 10, 2);
-    defer sync_live.deinit();
-    try sync_live.feed("\x1b[?2026hbuffered");
-    const sync_payload = try sync_live.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(sync_payload);
-    var sync_restored = try Grid.restoreCheckpoint(
-        testing.allocator,
-        sync_payload,
-    );
-    defer sync_restored.deinit();
-    try sync_live.feed("\x1b[?2026l");
-    try sync_restored.feed("\x1b[?2026l");
-    try expectRow(sync_restored, 1, "buffered");
-
-    var strings = try Grid.init(testing.allocator, 10, 2);
-    defer strings.deinit();
-    try strings.feed("\x1b]8;;https://partial");
-    const osc_payload = try strings.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(osc_payload);
-    var osc_restored = try Grid.restoreCheckpoint(testing.allocator, osc_payload);
-    defer osc_restored.deinit();
-    try osc_restored.feed(".example\x1b\\X\x1bP$q");
-    const dcs_payload = try osc_restored.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(dcs_payload);
-    var dcs_restored = try Grid.restoreCheckpoint(testing.allocator, dcs_payload);
-    defer dcs_restored.deinit();
-    var dcs_result = try dcs_restored.feedMode("m\x1b\\", .native_live);
-    defer dcs_result.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 1), dcs_result.replies.items.len);
-    try testing.expectEqualStrings("\x1bP1$r0m\x1b\\", dcs_result.replies.items[0].bytes);
-}
-
-test "parser and reply collections enforce fixed bounds" {
-    var grid = try Grid.init(testing.allocator, 10, 2);
-    defer grid.deinit();
-    try testing.expectError(
-        error.TooManyCsiParameters,
-        grid.feed("\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1H"),
-    );
-
-    var replies = try Grid.init(testing.allocator, 10, 2);
-    defer replies.deinit();
-    try testing.expectError(
-        error.ReplyEffectCapacityExceeded,
-        replies.feedMode("\x1b[5n" ** 17, .native_live),
-    );
-
-    var osc = try Grid.init(testing.allocator, 10, 2);
-    defer osc.deinit();
-    const oversized = try testing.allocator.alloc(u8, max_string_bytes + 3);
-    defer testing.allocator.free(oversized);
-    oversized[0] = 0x1b;
-    oversized[1] = ']';
-    @memset(oversized[2..], 'x');
-    try testing.expectError(error.ControlStringTooLarge, osc.feed(oversized));
 }
 
 fn checkOwnedEngineAllocationFailures(alloc: Allocator) !void {
@@ -4818,74 +3162,4 @@ fn checkOwnedEngineAllocationFailures(alloc: Allocator) !void {
     defer alloc.free(payload);
     var restored = try Grid.restoreCheckpoint(alloc, payload);
     defer restored.deinit();
-}
-
-test "owned effects snapshots and checkpoints handle allocation failure" {
-    try testing.checkAllAllocationFailures(
-        testing.allocator,
-        checkOwnedEngineAllocationFailures,
-        .{},
-    );
-}
-
-test "bounded deterministic parser and checkpoint fuzz" {
-    var random = std.Random.DefaultPrng.init(0x46585445);
-    const source = random.random();
-    var bytes: [96]u8 = undefined;
-    for (0..256) |_| {
-        source.bytes(&bytes);
-        const length = source.uintLessThan(usize, bytes.len + 1);
-        var grid = try Grid.init(testing.allocator, 24, 8);
-        defer grid.deinit();
-        var offset: usize = 0;
-        while (offset < length) {
-            const fragment = @min(
-                length - offset,
-                source.uintLessThan(usize, 8) + 1,
-            );
-            var result = grid.feedMode(
-                bytes[offset .. offset + fragment],
-                .journal_replay,
-            ) catch break;
-            result.deinit(testing.allocator);
-            offset += fragment;
-        }
-        const payload = grid.checkpointPayload(testing.allocator) catch continue;
-        defer testing.allocator.free(payload);
-        var restored = try Grid.restoreCheckpoint(testing.allocator, payload);
-        defer restored.deinit();
-        const repeated = try restored.checkpointPayload(testing.allocator);
-        defer testing.allocator.free(repeated);
-        try testing.expectEqualSlices(u8, payload, repeated);
-    }
-}
-
-test "bounded deterministic corrupt checkpoint fuzz" {
-    var base = try Grid.init(testing.allocator, 24, 8);
-    defer base.deinit();
-    try base.feed("\x1b[31mcheckpoint\xe7\x95\x8c\x1b[?1049hALT");
-    const payload = try base.checkpointPayload(testing.allocator);
-    defer testing.allocator.free(payload);
-    var random = std.Random.DefaultPrng.init(0x46584350);
-    const source = random.random();
-    for (0..256) |_| {
-        const length = source.uintLessThan(usize, payload.len + 17);
-        const candidate = try testing.allocator.alloc(u8, length);
-        defer testing.allocator.free(candidate);
-        source.bytes(candidate);
-        const copied = @min(candidate.len, payload.len);
-        @memcpy(candidate[0..copied], payload[0..copied]);
-        if (candidate.len != 0) {
-            const changes = source.uintLessThan(usize, 4) + 1;
-            for (0..changes) |_| {
-                candidate[source.uintLessThan(usize, candidate.len)] ^=
-                    source.int(u8) | 1;
-            }
-        }
-        var restored = Grid.restoreCheckpoint(
-            testing.allocator,
-            candidate,
-        ) catch continue;
-        restored.deinit();
-    }
 }

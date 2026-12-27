@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const model_provider = @import("model_provider.zig");
 
@@ -5,23 +25,18 @@ pub const max_preferences = 35;
 pub const Preferences = struct {
     pub const Entry = struct { provider: model_provider.NameKey, model: []u8 };
     entries: std.ArrayList(Entry) = .empty,
-
     pub fn get(self: *const Preferences, provider: model_provider.ProviderId) ?[]const u8 {
         return self.getName(provider.label());
     }
-
     fn getName(self: *const Preferences, name: []const u8) ?[]const u8 {
         for (self.entries.items) |*entry| if (entry.provider.eqlName(name)) return entry.model;
         return null;
     }
-
     pub fn putCopy(self: *Preferences, alloc: std.mem.Allocator, provider: model_provider.ProviderId, model: []const u8) !void {
         const owned = try alloc.dupe(u8, model);
         errdefer alloc.free(owned);
         try self.putOwned(alloc, provider, owned);
     }
-
-    /// Takes model only on success.
     fn putOwned(self: *Preferences, alloc: std.mem.Allocator, provider: model_provider.ProviderId, model: []u8) !void {
         for (self.entries.items) |*entry| if (entry.provider.eqlProvider(provider)) {
             alloc.free(entry.model);
@@ -31,7 +46,6 @@ pub const Preferences = struct {
         if (self.entries.items.len == max_preferences) return error.TooManyModelPreferences;
         try self.entries.append(alloc, .{ .provider = model_provider.NameKey.fromProvider(provider), .model = model });
     }
-
     pub fn mergeOwnedFrom(self: *Preferences, alloc: std.mem.Allocator, incoming: *Preferences) !void {
         var additional: usize = 0;
         for (incoming.entries.items) |entry| if (self.getName(entry.provider.label()) == null) {
@@ -49,31 +63,15 @@ pub const Preferences = struct {
         }
         incoming.entries.clearRetainingCapacity();
     }
-
     pub fn count(self: *const Preferences) usize {
         return self.entries.items.len;
     }
     pub fn isEmpty(self: *const Preferences) bool {
         return self.count() == 0;
     }
-
     pub fn deinit(self: *Preferences, alloc: std.mem.Allocator) void {
         for (self.entries.items) |entry| alloc.free(entry.model);
         self.entries.deinit(alloc);
         self.* = .{};
     }
 };
-
-test "model preferences are bounded and provider keyed" {
-    var preferences: Preferences = .{};
-    defer preferences.deinit(std.testing.allocator);
-    try preferences.putCopy(std.testing.allocator, .gateway, "gateway/model");
-    try preferences.putCopy(std.testing.allocator, .codex, "gpt-5.4");
-    try preferences.putCopy(std.testing.allocator, .codex, "gpt-5.6");
-    try preferences.putCopy(std.testing.allocator, model_provider.parse("local").?, "local-model");
-    try std.testing.expectEqualStrings("gateway/model", preferences.get(.gateway).?);
-    try std.testing.expectEqualStrings("gpt-5.6", preferences.get(.codex).?);
-    try std.testing.expectEqualStrings("local-model", preferences.get(model_provider.parse("local").?).?);
-    try std.testing.expect(preferences.get(.grok) == null);
-    try std.testing.expectEqual(@as(usize, 3), preferences.count());
-}

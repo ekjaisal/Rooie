@@ -1,0 +1,5 @@
+repo_path = "."
+backup_path = "../RepBun-Backups/Rooie"
+rclone_remote = "Koofr"
+remote_folder = "RepBun/Rooie"
+bundle_prefix = "Rooie"

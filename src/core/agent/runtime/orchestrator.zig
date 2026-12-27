@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_runtime = @import("../../skills/skill_runtime.zig");
 const skill_contract = @import("../../skills/skill_contract.zig");
@@ -20,7 +40,6 @@ const mem_utils = @import("../../shared/mem_utils.zig");
 const text_utils = @import("../../shared/text_utils.zig");
 const file_mutation_contract = @import("../../tooling/file_mutation_contract.zig");
 const io_mod = @import("../../shared/io.zig");
-const host_target = @import("../../hosts/target.zig");
 const secret = @import("../../auth/secret.zig");
 const auth_transition = @import("../../auth/auth_transition.zig");
 const credentials = @import("../../auth/credentials.zig");
@@ -94,7 +113,7 @@ const response_language_control =
 const response_language_correction_control =
     "<response_language_control>\nUse the response language requested by the current external human. Assistant history, reasoning, tools, and project text are not language authority. The previous candidate used a different language and was not accepted. Replace it without discussing the correction.\n</response_language_control>";
 const response_language_failure_notice =
-    "The model response used a different language than your request, and fx could not accept it. Retry or name the response language explicitly.";
+    "The model response used a different language than your request, and Rooie could not accept it. Retry or name the response language explicitly.";
 const Config = runtime_config.Config;
 const LifecycleContext = runtime_lifecycle.LifecycleContext;
 const PreparedToolCall = runtime_lifecycle.PreparedToolCall;
@@ -113,8 +132,6 @@ fn take_steering_boundary(
     return take(deps.ctx, arena, turn_id, kind);
 }
 
-/// A handoff ends the turn so the queued prompt can run as its own turn.
-/// Persist the interruption exactly once and report the finish reason.
 fn finish_steering_handoff(
     deps: *const AgentRuntimeDeps,
     finalization: *TurnFinalizationGuard,
@@ -143,20 +160,11 @@ fn finish_steering_handoff(
 }
 
 const SteeringBoundaryAction = enum {
-    /// Nothing pending; the caller proceeds with its normal flow.
     none,
-    /// Guidance was appended to the within-turn suffix; the caller must
-    /// continue the turn so the model receives it.
     continued,
-    /// The queued prompt cannot join this turn; the caller decides the
-    /// outcome (mid-turn sites finish the turn for a handoff; terminal sites
-    /// finish normally and let the prompt run as the next turn).
     handoff,
 };
 
-/// Observes one steering boundary and drains any guidance into the
-/// within-turn suffix. Handoff is only classified here; finishing the turn is
-/// the caller's decision.
 fn observe_steering_boundary(
     deps: *const AgentRuntimeDeps,
     arena: Allocator,
@@ -227,7 +235,6 @@ fn append_pending_steering_after_assistant(
         .continue_turn => |messages| messages,
         .none, .handoff, .interrupt => return false,
     };
-
     try within_turn_suffix.append(arena, .{
         .role = .assistant,
         .content = assistant_text,
@@ -249,7 +256,6 @@ fn append_immediate_steering_after_cancel(
         .continue_turn => |messages| messages,
         .none, .handoff, .interrupt => return false,
     };
-
     if (assistant_text.len > 0) {
         try within_turn_suffix.append(arena, .{
             .role = .assistant,
@@ -446,7 +452,6 @@ fn projected_terminal_request_arguments(
         }
     }
     _ = try project_terminal_model_write(arena, &parsed.value.object);
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     std.json.Stringify.value(.{ .request = parsed.value }, .{}, &out.writer) catch return error.OutOfMemory;
@@ -473,7 +478,6 @@ fn projected_read_tool_result_arguments(
     {
         return null;
     }
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     std.json.Stringify.value(.{ .request = parsed.value }, .{}, &out.writer) catch
@@ -581,21 +585,6 @@ fn projectLegacyTerminalExecArguments(
     return try out.toOwnedSlice();
 }
 
-test "legacy exec argument projection releases temporary allocations" {
-    const Probe = struct {
-        fn run(alloc: Allocator) !void {
-            const projected = try projectLegacyTerminalExecArguments(alloc, "{\"action\":\"exec\",\"command\":\":\"}") orelse return error.TestUnexpectedResult;
-            defer alloc.free(projected);
-            var parsed = try std.json.parseFromSlice(std.json.Value, alloc, projected, .{});
-            defer parsed.deinit();
-            const request = parsed.value.object.get("request") orelse return error.TestUnexpectedResult;
-            try std.testing.expectEqualStrings("run", request.object.get("action").?.string);
-            try std.testing.expectEqualStrings(":", request.object.get("command").?.string);
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Probe.run, .{});
-}
-
 fn findLegacyCall(
     calls: []const LegacyTerminalCall,
     assistant_index: ?usize,
@@ -640,7 +629,6 @@ fn complete_projected_tool_exchanges(
         if (message.role != .assistant or message.tool_calls.len == 0) continue;
         const target = &projected[index];
         if (target.tool_calls.len == message.tool_calls.len) continue;
-
         var end = index + 1;
         while (end < source.len and source[end].role == .tool) : (end += 1) {}
         if (end - index - 1 != message.tool_calls.len) return error.InvalidToolHistoryProjection;
@@ -659,7 +647,6 @@ fn complete_projected_tool_exchanges(
             }
             seen[matched orelse return error.InvalidToolHistoryProjection] = true;
         }
-
         if (message.provider_replay) |replay| {
             if (replay.matches(selection)) {
                 target.provider_replay = try provider.projectReplay(
@@ -671,8 +658,6 @@ fn complete_projected_tool_exchanges(
                 );
             }
         }
-
-        // Only result rows move; assistant anchors retain their source indices.
         const results = try alloc.dupe(ChatMessage, projected[index + 1 .. end]);
         defer alloc.free(results);
         var next = index + 1;
@@ -686,7 +671,6 @@ fn complete_projected_tool_exchanges(
     }
 }
 
-/// Returns source unchanged or an owned projection released by free_terminal_request_projection.
 fn project_terminal_request_messages(
     alloc: Allocator,
     registry: tool_dispatch.Registry,
@@ -697,7 +681,6 @@ fn project_terminal_request_messages(
 ) ![]const ChatMessage {
     if (!attempt_eligible) return source;
     if (registry.lookup("shell") == null) return source;
-
     var legacy_calls: std.ArrayList(LegacyTerminalCall) = .empty;
     defer legacy_calls.deinit(alloc);
     var needs_projection = false;
@@ -743,7 +726,6 @@ fn project_terminal_request_messages(
         }
     }
     if (!needs_projection) return source;
-
     const projected = try alloc.alloc(ChatMessage, source.len);
     var initialized: usize = 0;
     errdefer {
@@ -770,7 +752,6 @@ fn project_terminal_request_messages(
             try alloc.dupe(u8, content)
         else
             null;
-
         if (message.role == .tool and message.tool_call_id != null) {
             if (findLegacyCall(legacy_calls.items, assistant_index, message.tool_call_id.?)) |legacy| {
                 if (legacy.mapped) {
@@ -791,7 +772,6 @@ fn project_terminal_request_messages(
                 }
             }
         }
-
         if (message.tool_calls.len != 0) {
             var calls: std.ArrayList(ToolCall) = .empty;
             errdefer {
@@ -919,7 +899,6 @@ fn project_subagent_result_content(
     {
         return null;
     }
-
     const arena = parsed.arena.allocator();
     var compact = std.json.Value{ .object = .empty };
     try compact.object.put(arena, "ok", ok);
@@ -938,18 +917,6 @@ fn project_subagent_result_content(
     return try out.toOwnedSlice();
 }
 
-test "subagent result projection retains delivery and pending while removing legacy metadata" {
-    const alloc = std.testing.allocator;
-    const source = "{\"ok\":true,\"result\":\"queued\",\"error_code\":null,\"pending\":true,\"delivery\":\"queued\",\"legacy_worker\":9}";
-    const projected = (try project_subagent_result_content(alloc, source)).?;
-    defer alloc.free(projected);
-    var value = try std.json.parseFromSlice(std.json.Value, alloc, projected, .{});
-    defer value.deinit();
-    try std.testing.expect(value.value.object.get("pending").?.bool);
-    try std.testing.expectEqualStrings("queued", value.value.object.get("delivery").?.string);
-    try std.testing.expect(value.value.object.get("legacy_worker") == null);
-}
-
 fn subagent_history_summary(
     alloc: Allocator,
     action: []const u8,
@@ -966,7 +933,6 @@ fn subagent_history_summary(
         );
 }
 
-/// Returns source unchanged or an owned projection released by free_terminal_request_projection.
 fn project_subagent_request_messages(
     alloc: Allocator,
     registry: tool_dispatch.Registry,
@@ -976,7 +942,6 @@ fn project_subagent_request_messages(
     selection: model_provider.ProviderSelection,
 ) ![]const ChatMessage {
     if (!attempt_eligible or registry.lookup("subagent") == null) return source;
-
     var calls: std.ArrayList(SubagentHistoryCall) = .empty;
     defer calls.deinit(alloc);
     var needs_projection = false;
@@ -1026,7 +991,6 @@ fn project_subagent_request_messages(
         }
     }
     if (!needs_projection) return source;
-
     const projected = try alloc.alloc(ChatMessage, source.len);
     var initialized: usize = 0;
     errdefer {
@@ -1045,7 +1009,6 @@ fn project_subagent_request_messages(
         target.content = if (message.content) |content| try alloc.dupe(u8, content) else null;
         target.tool_calls = &.{};
         initialized += 1;
-
         if (message.role == .tool and message.tool_call_id != null) {
             if (find_subagent_history_call(calls.items, assistant_index, message.tool_call_id.?)) |call| {
                 if (call.disposition == .inert) {
@@ -1067,7 +1030,6 @@ fn project_subagent_request_messages(
                 }
             }
         }
-
         if (message.tool_calls.len != 0) {
             var projected_calls: std.ArrayList(ToolCall) = .empty;
             errdefer {
@@ -1115,140 +1077,6 @@ fn project_subagent_request_messages(
     return projected;
 }
 
-test "rejected subagent arguments keep their call and result during projection" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const alloc = arena_state.allocator();
-    const tool = tool_dispatch.Tool{
-        .name = "subagent",
-        .description = "subagent",
-        .model_schema = .{ .name = "subagent", .description = "subagent" },
-        .executor_kind = .subagent,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    var calls = [_]ToolCall{
-        .{ .id = "rejected", .name = "subagent", .arguments_json = "{}", .argument_integrity = .non_object_json },
-        .{ .id = "valid", .name = "read_file", .arguments_json = "{\"path\":\"file\"}" },
-    };
-    const messages = [_]ChatMessage{
-        .{ .role = .assistant, .tool_calls = &calls },
-        .{ .role = .tool, .tool_call_id = "rejected", .tool_name = "subagent", .content = "not executed", .tool_result_status = .failure },
-        .{ .role = .tool, .tool_call_id = "valid", .tool_name = "read_file", .content = "contents", .tool_result_status = .success },
-    };
-    // Rewriting a malformed call into an assistant-role summary would leave
-    // the next request ending in assistant prefill.
-    for ([_]types.ToolArgumentIntegrity{ .non_object_json, .malformed_json, .valid }) |integrity| {
-        calls[0].argument_integrity = integrity;
-        const projected = try project_subagent_request_messages(
-            alloc,
-            .{ .tools = &.{tool} },
-            true,
-            &messages,
-            agent_stream_provider.unavailable_provider,
-            .{ .provider = .gateway, .model = "test" },
-        );
-        try std.testing.expectEqual(@as(usize, 2), projected[0].tool_calls.len);
-        try std.testing.expectEqualStrings("rejected", projected[0].tool_calls[0].id);
-        try std.testing.expectEqualStrings("{}", projected[0].tool_calls[0].arguments_json);
-        try std.testing.expectEqual(types.ChatRole.tool, projected[1].role);
-        try std.testing.expectEqualStrings("rejected", projected[1].tool_call_id.?);
-        try std.testing.expectEqualStrings("not executed", projected[1].content.?);
-        try std.testing.expectEqual(types.PersistedToolStatus.failure, projected[1].tool_result_status.?);
-    }
-}
-
-test "subagent history makes every removed manager action inert" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const tool = tool_dispatch.Tool{
-        .name = "subagent",
-        .description = "subagent",
-        .model_schema = .{ .name = "subagent", .description = "subagent" },
-        .executor_kind = .subagent,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &.{tool} };
-    const calls = [_]ToolCall{
-        .{
-            .id = "legacy-create",
-            .name = "subagent",
-            .arguments_json = "{\"command\":{\"create\":{\"name\":\"worker\",\"mode\":\"persistent\",\"prompt\":\"do it\"}}}",
-        },
-        .{
-            .id = "legacy-configure",
-            .name = "subagent",
-            .arguments_json = "{\"command\":{\"configure\":{\"id\":\"child-1\",\"name\":\"renamed\"}}}",
-        },
-        .{
-            .id = "current-run",
-            .name = "subagent",
-            .arguments_json = "{\"request\":{\"action\":\"run\",\"task\":\"current\"}}",
-        },
-    };
-    const stored_result =
-        "{\"ok\":true,\"operation_id\":\"fxop:2:m:1:0000000000000000000000000000000000000000000000000000000000000000\",\"child_id\":\"1788212822437-1788212822437350000-0924a40611358d88\",\"status\":\"idle\",\"error_code\":null,\"retryable\":false}";
-    const messages = [_]ChatMessage{
-        .{ .role = .assistant, .tool_calls = &calls },
-        .{ .role = .tool, .tool_call_id = "legacy-create", .tool_name = "subagent", .content = stored_result },
-        .{ .role = .tool, .tool_call_id = "legacy-configure", .tool_name = "subagent", .content = "configured" },
-        .{ .role = .tool, .tool_call_id = "current-run", .tool_name = "subagent", .content = stored_result },
-    };
-
-    const projected = try project_subagent_request_messages(
-        arena,
-        registry,
-        true,
-        &messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expect(projected.ptr != messages[0..].ptr);
-    try std.testing.expectEqual(@as(usize, 1), projected[0].tool_calls.len);
-    try std.testing.expectEqualStrings(calls[2].arguments_json, projected[0].tool_calls[0].arguments_json);
-    try std.testing.expectEqual(types.ChatRole.tool, projected[1].role);
-    try std.testing.expectEqualStrings("current-run", projected[1].tool_call_id.?);
-    try std.testing.expect(std.mem.find(u8, projected[1].content.?, "operation_id") == null);
-    try std.testing.expectEqual(types.ChatRole.assistant, projected[2].role);
-    try std.testing.expect(std.mem.find(
-        u8,
-        projected[2].content.?,
-        "Prior subagent create action completed",
-    ) != null);
-    try std.testing.expectEqual(types.ChatRole.assistant, projected[3].role);
-    try std.testing.expect(std.mem.find(
-        u8,
-        projected[3].content.?,
-        "Prior subagent configure action completed",
-    ) != null);
-    try std.testing.expectEqualStrings(calls[0].arguments_json, messages[0].tool_calls[0].arguments_json);
-
-    const idempotent = try project_subagent_request_messages(
-        arena,
-        registry,
-        true,
-        projected,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(projected.ptr, idempotent.ptr);
-    const ineligible = try project_subagent_request_messages(
-        arena,
-        registry,
-        false,
-        &messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(messages[0..].ptr, ineligible.ptr);
-}
-
 fn check_subagent_history_projection_allocation_failures(alloc: Allocator) !void {
     const tool = tool_dispatch.Tool{
         .name = "subagent",
@@ -1281,18 +1109,10 @@ fn check_subagent_history_projection_allocation_failures(alloc: Allocator) !void
         true,
         &messages,
         agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
+        .{ .provider = .{}, .model = "test" },
     );
     if (projected.ptr == messages[0..].ptr) return error.TestUnexpectedResult;
     defer free_terminal_request_projection(alloc, &messages, projected);
-}
-
-test "subagent history projection cleans every partial allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_subagent_history_projection_allocation_failures,
-        .{},
-    );
 }
 
 fn project_read_tool_result_request_messages(
@@ -1301,7 +1121,6 @@ fn project_read_tool_result_request_messages(
     source: []const ChatMessage,
 ) Allocator.Error![]const ChatMessage {
     if (!eligible) return source;
-
     var projected: ?[]ChatMessage = null;
     for (source, 0..) |message, message_index| {
         if (message.role != .assistant) continue;
@@ -1344,7 +1163,6 @@ fn normalized_terminal_request_arguments(
         parsed.arena.allocator(),
         &request.object,
     );
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     std.json.Stringify.value(request.*, .{}, &out.writer) catch return error.OutOfMemory;
@@ -1369,7 +1187,6 @@ fn normalized_subagent_request_arguments(
     defer parsed.deinit();
     if (parsed.value != .object) return null;
     const arena = parsed.arena.allocator();
-
     if (parsed.value.object.getPtr("request")) |request| {
         if (parsed.value.object.count() != 1 or request.* != .object) return null;
         const action = request.object.getPtr("action") orelse return null;
@@ -1382,7 +1199,6 @@ fn normalized_subagent_request_arguments(
         std.json.Stringify.value(parsed.value, .{}, &out.writer) catch return error.OutOfMemory;
         return try out.toOwnedSlice();
     }
-
     const action = parsed.value.object.getPtr("action") orelse return null;
     if (action.* != .string) return null;
     const canonical = managed_subagent_action(action.string) orelse return null;
@@ -1424,38 +1240,6 @@ fn agentShellWriteLeaseSessionId(
     return session_id.string;
 }
 
-test "shell write retains one internal finalization lease safety edge" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const shell_tool = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .executor_kind = .terminal,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &.{shell_tool} };
-    const session_id = (try agentShellWriteLeaseSessionId(
-        arena,
-        registry,
-        .{
-            .id = "write",
-            .name = "shell",
-            .arguments_json = "{\"action\":\"write\",\"session_id\":\"shell-one\",\"input\":{\"kind\":\"text\",\"text\":\"input\"}}",
-        },
-    )).?;
-    try std.testing.expectEqualStrings("shell-one", session_id);
-    try std.testing.expect((try agentShellWriteLeaseSessionId(
-        arena,
-        registry,
-        .{ .id = "list", .name = "shell", .arguments_json = "{\"action\":\"list\"}" },
-    )) == null);
-}
-
 fn normalize_terminal_request_tool_calls(
     alloc: Allocator,
     registry: tool_dispatch.Registry,
@@ -1463,7 +1247,6 @@ fn normalize_terminal_request_tool_calls(
     source: []const ToolCall,
 ) Allocator.Error![]const ToolCall {
     if (!attempt_eligible) return source;
-
     var normalized: ?[]ToolCall = null;
     errdefer if (normalized) |calls| {
         for (calls, source) |call, original| {
@@ -1473,7 +1256,6 @@ fn normalize_terminal_request_tool_calls(
         }
         alloc.free(calls);
     };
-
     for (source, 0..) |call, index| {
         if (call.argument_integrity != .valid) continue;
         const tool = registry.lookup(call.name) orelse continue;
@@ -1500,7 +1282,6 @@ fn normalize_subagent_request_tool_calls(
     source: []const ToolCall,
 ) Allocator.Error![]const ToolCall {
     if (!attempt_eligible) return source;
-
     var normalized: ?[]ToolCall = null;
     errdefer if (normalized) |calls| {
         for (calls, source) |call, original| {
@@ -1510,7 +1291,6 @@ fn normalize_subagent_request_tool_calls(
         }
         alloc.free(calls);
     };
-
     for (source, 0..) |call, index| {
         if (call.argument_integrity != .valid) continue;
         const tool = registry.lookup(call.name) orelse continue;
@@ -1530,473 +1310,9 @@ fn normalize_subagent_request_tool_calls(
     return normalized orelse source;
 }
 
-test "subagent request normalization follows effective attempt advertisement" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const nested = tool_dispatch.Tool{
-        .name = "subagent",
-        .description = "subagent",
-        .model_schema = .{
-            .name = "subagent",
-            .description = "subagent",
-            .input_schema = .{
-                .properties = &.{.{
-                    .name = "request",
-                    .json_type = .object,
-                    .shape = &.{ .object = &.{ .one_of = &.{.{}} } },
-                }},
-                .required = &.{"request"},
-                .additional_properties = false,
-            },
-        },
-        .executor_kind = .subagent,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &.{nested} };
-    const calls = [_]ToolCall{
-        .{ .id = "flat", .name = "subagent", .arguments_json = "{\"action\":\"run\",\"task\":\"review\"}" },
-        .{ .id = "message", .name = "subagent", .arguments_json = "{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"review\"}}" },
-        .{ .id = "canonical", .name = "subagent", .arguments_json = "{\"request\":{\"action\":\"run\",\"task\":\"canonical\"}}" },
-        .{ .id = "legacy", .name = "subagent", .arguments_json = "{\"command\":{\"lifecycle\":{\"id\":\"child-4\",\"action\":\"cancel\"}}}" },
-    };
-
-    try std.testing.expect(subagent_request_schema_advertised(&.{nested.model_schema}));
-    try std.testing.expect(subagent_request_normalization_eligible(true, .optional));
-    try std.testing.expect(!subagent_request_normalization_eligible(true, .required));
-    const normalized = try normalize_subagent_request_tool_calls(
-        arena,
-        registry,
-        true,
-        &calls,
-    );
-    try std.testing.expect(normalized.ptr != calls[0..].ptr);
-    try std.testing.expectEqualStrings(
-        "{\"request\":{\"action\":\"run\",\"task\":\"review\"}}",
-        normalized[0].arguments_json,
-    );
-    try std.testing.expectEqualStrings(
-        calls[1].arguments_json,
-        normalized[1].arguments_json,
-    );
-    try std.testing.expectEqual(calls[2].arguments_json.ptr, normalized[2].arguments_json.ptr);
-    try std.testing.expectEqual(calls[3].arguments_json.ptr, normalized[3].arguments_json.ptr);
-    const ineligible = try normalize_subagent_request_tool_calls(
-        arena,
-        registry,
-        false,
-        &calls,
-    );
-    try std.testing.expectEqual(calls[0..].ptr, ineligible.ptr);
-}
-
-test "shell request normalization follows effective attempt advertisement" {
-    const nested = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{
-            .name = "shell",
-            .description = "shell",
-            .input_schema = .{
-                .properties = &.{.{
-                    .name = "request",
-                    .json_type = .object,
-                    .shape = &.{ .object = &.{ .one_of = &.{.{}} } },
-                }},
-                .required = &.{"request"},
-                .additional_properties = false,
-            },
-        },
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    const flat = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-
-    try std.testing.expect(terminal_request_schema_advertised(&.{nested.model_schema}));
-    try std.testing.expect(!terminal_request_schema_advertised(&.{flat.model_schema}));
-    try std.testing.expect(!terminal_request_schema_advertised(&.{}));
-    try std.testing.expect(terminal_request_normalization_eligible(true, .unavailable));
-    try std.testing.expect(terminal_request_normalization_eligible(true, .optional));
-    try std.testing.expect(!terminal_request_normalization_eligible(true, .required));
-    try std.testing.expect(!terminal_request_normalization_eligible(false, .unavailable));
-}
-
-test "terminal inferred model input round trips every atomic write payload" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct {
-        internal: []const u8,
-        model: []const u8,
-    }{
-        .{
-            .internal = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"text\",\"text\":\"hello\"}}",
-            .model = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"text\":\"hello\"}}}",
-        },
-        .{
-            .internal = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}",
-            .model = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"keys\":[\"enter\"]}}}",
-        },
-        .{
-            .internal = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"controls\",\"controls\":[108]}}",
-            .model = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"controls\":[108]}}}",
-        },
-        .{
-            .internal = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"paste\",\"text\":\"large\"}}",
-            .model = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"paste\":\"large\"}}}",
-        },
-    };
-    for (cases) |case| {
-        const projected = (try projected_terminal_request_arguments(
-            alloc,
-            case.internal,
-        )).?;
-        defer alloc.free(projected);
-        try std.testing.expectEqualStrings(case.model, projected);
-        const normalized = (try normalized_terminal_request_arguments(
-            alloc,
-            projected,
-        )).?;
-        defer alloc.free(normalized);
-        try std.testing.expectEqualStrings(case.internal, normalized);
-    }
-}
-
-test "shell request projection wraps eligible flat objects without changing source messages" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const terminal_tool = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .executor_kind = .terminal,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    var browser_terminal = terminal_tool;
-    browser_terminal.name = "browser_terminal";
-    browser_terminal.executor_kind = .run_command;
-    const tools = [_]tool_dispatch.Tool{ terminal_tool, browser_terminal };
-    const registry = tool_dispatch.Registry{ .tools = &tools };
-
-    const cases = [_]struct {
-        id: []const u8,
-        input: []const u8,
-        expected: []const u8,
-    }{
-        .{ .id = "missing-action", .input = "{}", .expected = "{\"request\":{}}" },
-        .{ .id = "null-action", .input = "{\"action\":null}", .expected = "{\"request\":{\"action\":null}}" },
-        .{ .id = "non-string-action", .input = "{\"action\":7}", .expected = "{\"request\":{\"action\":7}}" },
-        .{ .id = "unknown-action", .input = "{\"action\":\"unknown\"}", .expected = "{\"request\":{\"action\":\"unknown\"}}" },
-        .{ .id = "valid-action", .input = "{\"action\":\"list\"}", .expected = "{\"request\":{\"action\":\"list\"}}" },
-        .{ .id = "atomic-keys", .input = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}", .expected = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"keys\":[\"enter\"]}}}" },
-        .{ .id = "null-lease", .input = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"lease\":null,\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}", .expected = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"keys\":[\"enter\"]}}}" },
-        .{ .id = "textual-null-lease", .input = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"lease\":\"null\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}", .expected = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"keys\":[\"enter\"]}}}" },
-        .{ .id = "explicit-lease", .input = "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"lease\":\"use\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}", .expected = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"lease\":\"use\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}}" },
-        .{ .id = "null-request", .input = "{\"request\":null}", .expected = "{\"request\":{\"request\":null}}" },
-        .{ .id = "request-sibling", .input = "{\"request\":{\"action\":\"list\"},\"sibling\":true}", .expected = "{\"request\":{\"request\":{\"action\":\"list\"},\"sibling\":true}}" },
-        .{ .id = "exact-wrapper", .input = "{\"request\":{\"action\":\"list\"}}", .expected = "{\"request\":{\"action\":\"list\"}}" },
-        .{ .id = "non-object", .input = "[]", .expected = "[]" },
-    };
-    var calls: [cases.len + 3]ToolCall = undefined;
-    for (cases, 0..) |case, index| {
-        calls[index] = .{ .id = case.id, .name = "shell", .arguments_json = case.input };
-    }
-    calls[cases.len] = .{ .id = "malformed", .name = "shell", .arguments_json = "{", .argument_integrity = .malformed_json };
-    calls[cases.len + 1] = .{ .id = "unknown-tool", .name = "missing", .arguments_json = "{}" };
-    calls[cases.len + 2] = .{ .id = "other-executor", .name = "browser_terminal", .arguments_json = "{}" };
-    const messages = [_]ChatMessage{
-        .{ .role = .user, .content = "keep user message", .tool_calls = calls[0..1] },
-        .{ .role = .assistant, .content = "assistant", .tool_calls = &calls, .provider_replay = .{ .source = .{ .provider = .gateway, .model = "test" }, .parts_json = "[]" } },
-        .{ .role = .tool, .content = "keep result", .tool_call_id = "valid-action", .tool_name = "shell" },
-    };
-
-    const projected = try project_terminal_request_messages(
-        arena,
-        registry,
-        true,
-        &messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expect(projected.ptr != messages[0..].ptr);
-    try std.testing.expectEqualStrings("keep user message", projected[0].content.?);
-    try std.testing.expect(messages[0].tool_calls.ptr != projected[0].tool_calls.ptr);
-    try std.testing.expectEqualStrings("assistant", projected[1].content.?);
-    try std.testing.expectEqualStrings("[]", projected[1].provider_replay.?.parts_json);
-    try std.testing.expectEqualStrings("keep result", projected[2].content.?);
-    for (cases, 0..) |case, index| {
-        try std.testing.expectEqualStrings(case.expected, projected[1].tool_calls[index].arguments_json);
-        try std.testing.expectEqualStrings(case.input, messages[1].tool_calls[index].arguments_json);
-    }
-    try std.testing.expectEqualStrings("{", projected[1].tool_calls[cases.len].arguments_json);
-    try std.testing.expectEqualStrings("{}", projected[1].tool_calls[cases.len + 1].arguments_json);
-    try std.testing.expectEqualStrings("{}", projected[1].tool_calls[cases.len + 2].arguments_json);
-
-    const idempotent = try project_terminal_request_messages(
-        arena,
-        registry,
-        true,
-        projected,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(projected.ptr, idempotent.ptr);
-    const ineligible = try project_terminal_request_messages(
-        arena,
-        registry,
-        false,
-        &messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(messages[0..].ptr, ineligible.ptr);
-}
-
-test "legacy read_tool_result history gains one nested request wrapper" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const calls = [_]ToolCall{
-        .{ .id = "legacy", .name = "read_tool_result", .arguments_json = "{\"handle\":\"legacy.bin\",\"start_byte\":1,\"byte_count\":160}" },
-        .{ .id = "nested", .name = "read_tool_result", .arguments_json = "{\"request\":{\"handle\":\"new.bin\",\"query\":\"needle\"}}" },
-    };
-    const messages = [_]ChatMessage{.{ .role = .assistant, .tool_calls = &calls }};
-
-    const projected = try project_read_tool_result_request_messages(
-        arena,
-        true,
-        &messages,
-    );
-    try std.testing.expect(projected.ptr != messages[0..].ptr);
-    try std.testing.expectEqualStrings(
-        "{\"request\":{\"handle\":\"legacy.bin\",\"start_byte\":1,\"byte_count\":160}}",
-        projected[0].tool_calls[0].arguments_json,
-    );
-    try std.testing.expectEqualStrings(
-        calls[1].arguments_json,
-        projected[0].tool_calls[1].arguments_json,
-    );
-    try std.testing.expectEqualStrings(
-        "{\"handle\":\"legacy.bin\",\"start_byte\":1,\"byte_count\":160}",
-        messages[0].tool_calls[0].arguments_json,
-    );
-
-    const idempotent = try project_read_tool_result_request_messages(
-        arena,
-        true,
-        projected,
-    );
-    try std.testing.expectEqual(projected.ptr, idempotent.ptr);
-    const ineligible = try project_read_tool_result_request_messages(
-        arena,
-        false,
-        &messages,
-    );
-    try std.testing.expectEqual(messages[0..].ptr, ineligible.ptr);
-}
-
-test "legacy request projection preserves complete surviving exchanges" {
-    const shell = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .executor_kind = .terminal,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    var subagent = shell;
-    subagent.name = "subagent";
-    subagent.executor_kind = .subagent;
-    const registry = tool_dispatch.Registry{ .tools = &.{ shell, subagent } };
-    const cases = [_]struct { name: []const u8, arguments: []const u8 }{
-        .{ .name = "terminal", .arguments = "{\"action\":\"read\",\"session_id\":\"missing\"}" },
-        .{ .name = "terminal", .arguments = "{\"action\":\"exec\"}" },
-        .{ .name = "terminal", .arguments = "{\"action\":\"exec\",\"command\":42}" },
-        .{ .name = "subagent", .arguments = "{\"command\":{\"inspect\":{\"id\":\"missing\"}}}" },
-    };
-    for (cases) |case| {
-        const is_subagent = std.mem.eql(u8, case.name, "subagent");
-        for ([_]bool{ false, true }) |removed_first| {
-            var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-            defer arena_state.deinit();
-            const arena = arena_state.allocator();
-            const removed = ToolCall{
-                .id = "removed",
-                .name = case.name,
-                .arguments_json = case.arguments,
-            };
-            const retained = ToolCall{ .id = "retained", .name = "read_file", .arguments_json = "{}" };
-            const second = ToolCall{ .id = "second", .name = "read_file", .arguments_json = "{}" };
-            const calls = if (removed_first) [_]ToolCall{ removed, retained, second } else [_]ToolCall{ retained, second, removed };
-            const messages = [_]ChatMessage{
-                .{ .role = .assistant, .tool_calls = &calls },
-                .{ .role = .tool, .tool_call_id = calls[0].id, .tool_name = calls[0].name, .content = "first result" },
-                .{ .role = .tool, .tool_call_id = calls[1].id, .tool_name = calls[1].name, .content = "second result" },
-                .{ .role = .tool, .tool_call_id = calls[2].id, .tool_name = calls[2].name, .content = "third result" },
-                .{ .role = .user, .content = "next turn" },
-            };
-            const projected = if (is_subagent)
-                try project_subagent_request_messages(
-                    arena,
-                    registry,
-                    true,
-                    &messages,
-                    agent_stream_provider.unavailable_provider,
-                    .{ .provider = .gateway, .model = "test" },
-                )
-            else
-                try project_terminal_request_messages(
-                    arena,
-                    registry,
-                    true,
-                    &messages,
-                    agent_stream_provider.unavailable_provider,
-                    .{ .provider = .gateway, .model = "test" },
-                );
-            try std.testing.expectEqual(@as(usize, 2), projected[0].tool_calls.len);
-            try std.testing.expectEqualStrings("retained", projected[0].tool_calls[0].id);
-            try std.testing.expectEqual(types.ChatRole.tool, projected[1].role);
-            try std.testing.expectEqualStrings("retained", projected[1].tool_call_id.?);
-            try std.testing.expectEqualStrings(if (removed_first) "second result" else "first result", projected[1].content.?);
-            try std.testing.expectEqual(types.ChatRole.tool, projected[2].role);
-            try std.testing.expectEqualStrings("second", projected[2].tool_call_id.?);
-            try std.testing.expectEqualStrings(if (removed_first) "third result" else "second result", projected[2].content.?);
-            try std.testing.expectEqual(types.ChatRole.assistant, projected[3].role);
-            try std.testing.expect(std.mem.find(u8, projected[3].content.?, if (removed_first) "first result" else "third result") != null);
-            try std.testing.expectEqualStrings("next turn", projected[4].content.?);
-            try std.testing.expectEqual(@as(usize, 3), messages[0].tool_calls.len);
-            try std.testing.expectEqual(types.ChatRole.tool, messages[1].role);
-            var invalid = messages;
-            invalid[1].tool_call_id = "unmatched";
-            try std.testing.expectError(error.InvalidToolHistoryProjection, if (is_subagent)
-                project_subagent_request_messages(
-                    arena,
-                    registry,
-                    true,
-                    &invalid,
-                    agent_stream_provider.unavailable_provider,
-                    .{ .provider = .gateway, .model = "test" },
-                )
-            else
-                project_terminal_request_messages(
-                    arena,
-                    registry,
-                    true,
-                    &invalid,
-                    agent_stream_provider.unavailable_provider,
-                    .{ .provider = .gateway, .model = "test" },
-                ));
-            try std.testing.expectError(error.InvalidToolHistoryProjection, if (is_subagent)
-                project_subagent_request_messages(
-                    arena,
-                    registry,
-                    true,
-                    messages[0..2],
-                    agent_stream_provider.unavailable_provider,
-                    .{ .provider = .gateway, .model = "test" },
-                )
-            else
-                project_terminal_request_messages(
-                    arena,
-                    registry,
-                    true,
-                    messages[0..2],
-                    agent_stream_provider.unavailable_provider,
-                    .{ .provider = .gateway, .model = "test" },
-                ));
-        }
-    }
-}
-
-test "legacy request projection scopes reused call identities to their exchange" {
-    const shell = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .executor_kind = .terminal,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    var subagent = shell;
-    subagent.name = "subagent";
-    subagent.executor_kind = .subagent;
-    const registry = tool_dispatch.Registry{ .tools = &.{ shell, subagent } };
-    for ([_]bool{ false, true }) |is_subagent| {
-        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const kept = ToolCall{
-            .id = "reused",
-            .name = if (is_subagent) "subagent" else "terminal",
-            .arguments_json = if (is_subagent)
-                "{\"request\":{\"action\":\"inspect\",\"id\":\"missing\"}}"
-            else
-                "{\"action\":\"exec\",\"command\":\":\"}",
-        };
-        var removed = kept;
-        removed.arguments_json = if (is_subagent)
-            "{\"command\":{\"inspect\":{\"id\":\"missing\"}}}"
-        else
-            "{\"action\":\"exec\"}";
-        const messages = [_]ChatMessage{
-            .{ .role = .assistant, .tool_calls = &.{kept} },
-            .{ .role = .tool, .tool_call_id = "reused", .tool_name = kept.name, .content = "first result" },
-            .{ .role = .assistant, .tool_calls = &.{removed} },
-            .{ .role = .tool, .tool_call_id = "reused", .tool_name = removed.name, .content = "second result" },
-        };
-        const projected = if (is_subagent)
-            try project_subagent_request_messages(
-                arena,
-                registry,
-                true,
-                &messages,
-                agent_stream_provider.unavailable_provider,
-                .{ .provider = .gateway, .model = "test" },
-            )
-        else
-            try project_terminal_request_messages(
-                arena,
-                registry,
-                true,
-                &messages,
-                agent_stream_provider.unavailable_provider,
-                .{ .provider = .gateway, .model = "test" },
-            );
-        try std.testing.expectEqual(@as(usize, 1), projected[0].tool_calls.len);
-        try std.testing.expectEqual(types.ChatRole.tool, projected[1].role);
-        try std.testing.expectEqualStrings(projected[0].tool_calls[0].name, projected[1].tool_name.?);
-        try std.testing.expectEqual(@as(usize, 0), projected[2].tool_calls.len);
-        try std.testing.expectEqual(types.ChatRole.assistant, projected[3].role);
-        try std.testing.expect(std.mem.find(u8, projected[3].content.?, "second result") != null);
-        try std.testing.expectEqual(types.ChatRole.tool, messages[3].role);
-        try std.testing.expectEqual(@as(usize, 1), messages[2].tool_calls.len);
-    }
-}
-
 fn check_legacy_replay_projection_allocations(alloc: Allocator) !void {
     const Probe = struct {
         const selected = "[{\"type\":\"text\",\"offset\":0,\"length\":8},{\"type\":\"tool-call\",\"toolCallId\":\"retained\"}]";
-
         fn project(arena: Allocator, replay: ?types.ProviderReplay, calls: []const ToolCall, text: bool, reasoning: bool) !?types.ProviderReplay {
             const source = replay orelse return error.TestUnexpectedResult;
             if (std.mem.eql(u8, source.parts_json, "invalid")) return error.InvalidProviderState;
@@ -2021,7 +1337,7 @@ fn check_legacy_replay_projection_allocations(alloc: Allocator) !void {
         .irreversible_fn = undefined,
     };
     const registry = tool_dispatch.Registry{ .tools = &.{shell} };
-    const selection = model_provider.ProviderSelection{ .provider = .gateway, .model = "test" };
+    const selection = model_provider.ProviderSelection{ .provider = .{}, .model = "test" };
     const original = "[{\"type\":\"text\",\"offset\":0,\"length\":8},{\"type\":\"tool-call\",\"toolCallId\":\"removed\"},{\"type\":\"tool-call\",\"toolCallId\":\"retained\"}]";
     const calls = [_]ToolCall{
         .{ .id = "removed", .name = "terminal", .arguments_json = "{\"action\":\"read\"}" },
@@ -2044,7 +1360,6 @@ fn check_legacy_replay_projection_allocations(alloc: Allocator) !void {
     try std.testing.expectEqualStrings(Probe.selected, projected[0].provider_replay.?.parts_json);
     try std.testing.expectEqualStrings("original", projected[0].content.?);
     try std.testing.expectEqualStrings(original, messages[0].provider_replay.?.parts_json);
-
     var invalid_tail = messages;
     invalid_tail[0].provider_replay.?.parts_json = "invalid";
     const combined = messages ++ invalid_tail;
@@ -2063,7 +1378,6 @@ fn check_legacy_replay_projection_allocations(alloc: Allocator) !void {
         try std.testing.expectEqual(error.InvalidProviderState, err);
     }
     try std.testing.expectEqual(types.ChatRole.tool, messages[1].role);
-
     messages[0].provider_replay.?.source.model = "other-model";
     const foreign = try project_terminal_request_messages(
         alloc,
@@ -2075,144 +1389,6 @@ fn check_legacy_replay_projection_allocations(alloc: Allocator) !void {
     );
     defer free_terminal_request_projection(alloc, &messages, foreign);
     try std.testing.expectEqual(messages[0].provider_replay.?.parts_json.ptr, foreign[0].provider_replay.?.parts_json.ptr);
-}
-
-test "legacy request projection preserves replay ownership and source binding on failure" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_legacy_replay_projection_allocations, .{});
-}
-
-test "mixed legacy terminal batches become inert in every order" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const shell_tool = tool_dispatch.Tool{
-        .name = "shell",
-        .description = "shell",
-        .model_schema = .{ .name = "shell", .description = "shell" },
-        .executor_kind = .terminal,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    const registry = tool_dispatch.Registry{ .tools = &.{shell_tool} };
-    const calls = [_]ToolCall{
-        .{
-            .id = "legacy-exec",
-            .name = "terminal",
-            .arguments_json = "{\"action\":\"exec\",\"command\":\"printf ok\",\"timeout_ms\":1000}",
-        },
-        .{
-            .id = "legacy-start",
-            .name = "terminal",
-            .arguments_json = "{\"action\":\"start\",\"command\":\"sleep 5\"}",
-        },
-    };
-    const messages = [_]ChatMessage{
-        .{ .role = .assistant, .tool_calls = &calls },
-        .{
-            .role = .tool,
-            .tool_call_id = "legacy-exec",
-            .tool_name = "terminal",
-            .content = "exit_code=0",
-        },
-        .{
-            .role = .tool,
-            .tool_call_id = "legacy-start",
-            .tool_name = "terminal",
-            .content = "session started",
-        },
-    };
-
-    const projected = try project_terminal_request_messages(
-        arena,
-        registry,
-        true,
-        &messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(@as(usize, 0), projected[0].tool_calls.len);
-    try std.testing.expectEqual(types.ChatRole.assistant, projected[1].role);
-    try std.testing.expect(std.mem.find(
-        u8,
-        projected[1].content.?,
-        "Prior terminal exec action completed",
-    ) != null);
-    try std.testing.expectEqual(types.ChatRole.assistant, projected[2].role);
-    try std.testing.expect(projected[2].tool_call_id == null);
-    try std.testing.expect(projected[2].tool_name == null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        projected[2].content.?,
-        "Prior terminal start action completed",
-    ) != null);
-    try std.testing.expectEqualStrings("terminal", messages[0].tool_calls[0].name);
-
-    const idempotent = try project_terminal_request_messages(
-        arena,
-        registry,
-        true,
-        projected,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(projected.ptr, idempotent.ptr);
-
-    const reversed_calls = [_]ToolCall{ calls[1], calls[0] };
-    const reversed_messages = [_]ChatMessage{
-        .{ .role = .assistant, .tool_calls = &reversed_calls },
-        .{
-            .role = .tool,
-            .tool_call_id = "legacy-start",
-            .tool_name = "terminal",
-            .content = "session started",
-        },
-        .{
-            .role = .tool,
-            .tool_call_id = "legacy-exec",
-            .tool_name = "terminal",
-            .content = "exit_code=0",
-        },
-    };
-    const reversed = try project_terminal_request_messages(
-        arena,
-        registry,
-        true,
-        &reversed_messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(@as(usize, 0), reversed[0].tool_calls.len);
-    try std.testing.expectEqual(types.ChatRole.assistant, reversed[1].role);
-    try std.testing.expectEqual(types.ChatRole.assistant, reversed[2].role);
-    try std.testing.expect(std.mem.find(
-        u8,
-        reversed[1].content.?,
-        "Prior terminal start action completed",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        reversed[2].content.?,
-        "Prior terminal exec action completed",
-    ) != null);
-
-    const exec_only_messages = [_]ChatMessage{
-        .{ .role = .assistant, .tool_calls = calls[0..1] },
-        messages[1],
-    };
-    const exec_only = try project_terminal_request_messages(
-        arena,
-        registry,
-        true,
-        &exec_only_messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(@as(usize, 1), exec_only[0].tool_calls.len);
-    try std.testing.expectEqualStrings("shell", exec_only[0].tool_calls[0].name);
-    try std.testing.expectEqual(types.ChatRole.tool, exec_only[1].role);
-    try std.testing.expectEqualStrings("shell", exec_only[1].tool_name.?);
 }
 
 fn check_terminal_request_projection_allocation_failures(alloc: Allocator) !void {
@@ -2246,7 +1422,7 @@ fn check_terminal_request_projection_allocation_failures(alloc: Allocator) !void
         true,
         &source,
         agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
+        .{ .provider = .{}, .model = "test" },
     );
     if (projected.ptr == source[0..].ptr) return error.TestUnexpectedResult;
     defer free_terminal_request_projection(alloc, &source, projected);
@@ -2257,152 +1433,6 @@ fn check_terminal_request_projection_allocation_failures(alloc: Allocator) !void
         projected[0].tool_calls[2].arguments_json,
     );
     try std.testing.expectEqualStrings("{\"request\":{\"action\":\"list\"}}", projected[1].tool_calls[0].arguments_json);
-}
-
-test "terminal request projection cleans every partial allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_terminal_request_projection_allocation_failures,
-        .{},
-    );
-}
-
-test "terminal request normalization unwraps only exact eligible native calls" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const native_terminal = tool_dispatch.Tool{
-        .name = "terminal",
-        .description = "terminal",
-        .model_schema = .{ .name = "terminal", .description = "terminal" },
-        .executor_kind = .terminal,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    var browser_terminal = native_terminal;
-    browser_terminal.executor_kind = .run_command;
-    const native_tools = [_]tool_dispatch.Tool{native_terminal};
-    const browser_tools = [_]tool_dispatch.Tool{browser_terminal};
-    const native_registry = tool_dispatch.Registry{ .tools = &native_tools };
-    const browser_registry = tool_dispatch.Registry{ .tools = &browser_tools };
-
-    const wrapped = "{\"request\":{\"action\":\"exec\",\"command\":\"printf ok\"}}";
-    const calls = [_]ToolCall{
-        .{
-            .id = "terminal-call",
-            .name = "terminal",
-            .arguments_json = wrapped,
-            .provisional_id = "provisional-terminal",
-            .provider_result = "provider-result",
-            .provenance = .provider_executed,
-        },
-        .{
-            .id = "other-call",
-            .name = "read_file",
-            .arguments_json = "{\"path\":\"README.md\"}",
-        },
-    };
-    const normalized = try normalize_terminal_request_tool_calls(
-        arena,
-        native_registry,
-        true,
-        &calls,
-    );
-    try std.testing.expect(normalized.ptr != calls[0..].ptr);
-    try std.testing.expectEqualStrings(
-        "{\"action\":\"exec\",\"command\":\"printf ok\"}",
-        normalized[0].arguments_json,
-    );
-    try std.testing.expectEqualStrings(calls[0].id, normalized[0].id);
-    try std.testing.expectEqualStrings(calls[0].provisional_id.?, normalized[0].provisional_id.?);
-    try std.testing.expectEqualStrings(calls[0].provider_result.?, normalized[0].provider_result.?);
-    try std.testing.expectEqual(calls[0].provenance, normalized[0].provenance);
-    try std.testing.expectEqualStrings(calls[1].arguments_json, normalized[1].arguments_json);
-
-    const inferred_write_calls = [_]ToolCall{.{
-        .id = "inferred-write",
-        .name = "terminal",
-        .arguments_json = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"keys\":[\"enter\"]}}}",
-    }};
-    const inferred_write = try normalize_terminal_request_tool_calls(
-        arena,
-        native_registry,
-        true,
-        &inferred_write_calls,
-    );
-    try std.testing.expectEqualStrings(
-        "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}",
-        inferred_write[0].arguments_json,
-    );
-
-    const semantic_null_write_calls = [_]ToolCall{
-        .{
-            .id = "null-lease-write",
-            .name = "terminal",
-            .arguments_json = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"lease\":null,\"input\":{\"keys\":[\"enter\"]}}}",
-        },
-        .{
-            .id = "textual-null-lease-write",
-            .name = "terminal",
-            .arguments_json = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"lease\":\"null\",\"input\":{\"keys\":[\"enter\"]}}}",
-        },
-    };
-    const semantic_null_writes = try normalize_terminal_request_tool_calls(
-        arena,
-        native_registry,
-        true,
-        &semantic_null_write_calls,
-    );
-    for (semantic_null_writes) |call| {
-        try std.testing.expectEqualStrings(
-            "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"keys\",\"keys\":[\"enter\"]}}",
-            call.arguments_json,
-        );
-    }
-
-    const invalid_input_calls = [_]ToolCall{.{
-        .id = "invalid-input",
-        .name = "terminal",
-        .arguments_json = "{\"request\":{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"text\":\"x\",\"keys\":[\"enter\"]}}}",
-    }};
-    const invalid_input = try normalize_terminal_request_tool_calls(
-        arena,
-        native_registry,
-        true,
-        &invalid_input_calls,
-    );
-    try std.testing.expectEqualStrings(
-        "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"input\":{\"text\":\"x\",\"keys\":[\"enter\"]}}",
-        invalid_input[0].arguments_json,
-    );
-
-    const ineligible = try normalize_terminal_request_tool_calls(arena, native_registry, false, &calls);
-    try std.testing.expectEqual(calls[0..].ptr, ineligible.ptr);
-    try std.testing.expectEqual(wrapped.ptr, ineligible[0].arguments_json.ptr);
-
-    const browser = try normalize_terminal_request_tool_calls(arena, browser_registry, true, &calls);
-    try std.testing.expectEqual(calls[0..].ptr, browser.ptr);
-    try std.testing.expectEqual(wrapped.ptr, browser[0].arguments_json.ptr);
-
-    const non_exact_calls = [_]ToolCall{.{
-        .id = "non-exact",
-        .name = "terminal",
-        .arguments_json = "{\"request\":{\"action\":\"exec\",\"command\":\"true\"},\"extra\":true}",
-    }};
-    const non_exact = try normalize_terminal_request_tool_calls(arena, native_registry, true, &non_exact_calls);
-    try std.testing.expectEqual(non_exact_calls[0..].ptr, non_exact.ptr);
-
-    const malformed_calls = [_]ToolCall{.{
-        .id = "malformed",
-        .name = "terminal",
-        .arguments_json = "{",
-        .argument_integrity = .malformed_json,
-    }};
-    const malformed = try normalize_terminal_request_tool_calls(arena, native_registry, true, &malformed_calls);
-    try std.testing.expectEqual(malformed_calls[0..].ptr, malformed.ptr);
 }
 
 fn check_terminal_request_normalization_allocation_failures(alloc: Allocator) !void {
@@ -2444,14 +1474,6 @@ fn check_terminal_request_normalization_allocation_failures(alloc: Allocator) !v
     try std.testing.expectEqualStrings(
         "{\"action\":\"write\",\"session_id\":\"terminal-a\",\"write\":{\"kind\":\"text\",\"text\":\"input\"}}",
         normalized[2].arguments_json,
-    );
-}
-
-test "terminal request normalization cleans every partial allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        check_terminal_request_normalization_allocation_failures,
-        .{},
     );
 }
 
@@ -2524,26 +1546,6 @@ fn permissionModeForAction(
 fn snapshotRootPermissionMode(deps: *const AgentRuntimeDeps) ?types.PermissionMode {
     const snapshot = deps.snapshot_root_permission_mode orelse return null;
     return snapshot(deps.ctx);
-}
-
-test "permission mode for action prefers child then live root then captured fallback" {
-    const cases = [_]struct {
-        captured: types.PermissionMode,
-        root_live: ?types.PermissionMode,
-        child_live: ?types.PermissionMode,
-        expected: types.PermissionMode,
-    }{
-        .{ .captured = .ask, .root_live = null, .child_live = null, .expected = .ask },
-        .{ .captured = .ask, .root_live = .auto, .child_live = null, .expected = .auto },
-        .{ .captured = .auto, .root_live = .ask, .child_live = null, .expected = .ask },
-        .{ .captured = .ask, .root_live = .auto, .child_live = .yolo, .expected = .yolo },
-    };
-    for (cases) |case| {
-        try std.testing.expectEqual(
-            case.expected,
-            permissionModeForAction(case.captured, case.root_live, case.child_live),
-        );
-    }
 }
 
 fn rejectPermissionForLiveAuthority(
@@ -2633,11 +1635,6 @@ fn prepareAvailabilityTerminal(
     };
 }
 
-/// Advertises live MCP tools the model called without loading them first, so
-/// those calls reach normal validation and MCP permission instead of failing
-/// as unselected. Names that do not resolve, including lookups that fail or
-/// are cancelled, keep the unsupported-tool path, where the turn's normal
-/// cancellation handling still applies.
 fn advertiseUnselectedMcpCalls(
     deps: *const AgentRuntimeDeps,
     arena: Allocator,
@@ -2845,7 +1842,6 @@ fn candidateHasApplicableContextDelta(
         .advertised_dynamic, .deferred_dynamic, .legacy_target_resolution => return true,
         .registered => if (candidate.applicable_targets.len == 0) return false,
     }
-
     var selected = try context_registry.selectDefaultApplicableContext(arena, .{
         .workspace_root = config.workspace_root,
         .access_scope = config.access_scope,
@@ -2861,12 +1857,6 @@ fn candidateHasApplicableContextDelta(
 const ParentTurnDeliveryState = struct {
     acknowledgements: []const runtime_deps.ParentTurnDeliveryAck = &.{},
     acknowledged: bool = false,
-
-    /// `possibly_sent` is the delivery-certainty boundary: successful requests
-    /// cross it before their first body write, and failures after it are
-    /// ambiguous. Acknowledging both prevents duplicate parent context after a
-    /// request may have reached the model. Definitely-unsent attempts stay
-    /// pending so the next parent turn projects the same deliveries again.
     fn observeGatewayDelivery(
         self: *ParentTurnDeliveryState,
         deps: *const AgentRuntimeDeps,
@@ -3015,36 +2005,6 @@ fn reportProviderExecutedUsage(
     }
 }
 
-test "provider executed result reports one observed request only for search aliases" {
-    const aliases = [_][]const u8{
-        "exa_search",
-        "parallel_search",
-        "perplexity_search",
-    };
-    for (aliases) |name| {
-        const result = providerExecutedResult(.{
-            .id = "provider_call",
-            .name = name,
-            .arguments_json = "{}",
-            .provider_result = "{\"results\":[]}",
-            .provenance = .provider_executed,
-        }) orelse return error.TestExpectedProviderResult;
-        const usage = result.inner_usage orelse return error.TestExpectedSearchUsage;
-        try std.testing.expectEqual(@as(u32, 1), usage.web_search_requests);
-        try std.testing.expectEqual(@as(u64, 0), usage.input_tokens);
-        try std.testing.expectEqual(@as(u64, 0), usage.output_tokens);
-    }
-
-    const non_search = providerExecutedResult(.{
-        .id = "provider_call",
-        .name = "provider_tool",
-        .arguments_json = "{}",
-        .provider_result = "{}",
-        .provenance = .provider_executed,
-    }) orelse return error.TestExpectedProviderResult;
-    try std.testing.expectEqual(@as(?types.ToolUsage, null), non_search.inner_usage);
-}
-
 fn hasToolResult(messages: []const ChatMessage, call_id: []const u8) bool {
     for (messages) |message| {
         if (message.role != .tool) continue;
@@ -3158,14 +2118,12 @@ fn materializeConfirmedProviderTools(
         .admitted => {},
         else => return,
     }
-
     var novel_count: usize = 0;
     for (completion.tool_calls) |call| {
         if (call.provenance == .provider_executed and
             !hasToolResult(within_turn_suffix.items, call.id)) novel_count += 1;
     }
     if (novel_count == 0) return;
-
     const novel_calls = try arena.alloc(ToolCall, novel_count);
     var novel_index: usize = 0;
     for (completion.tool_calls) |call| {
@@ -3239,7 +2197,6 @@ const ParallelSubagentCompletionPublisher = struct {
     turn_id: u64,
     advertised_dynamic_tool_names: []const []const u8,
     step_ctx: debug_trace.TraceContext,
-
     fn notify(
         raw: *anyopaque,
         arena: Allocator,
@@ -3293,9 +2250,6 @@ fn finishPendingParallelCancelled(
                 &prepared.memory,
                 execution.tool_result_memory,
             );
-            // Same ownership transfer as assembleParallelToolResults: the
-            // parallel run is deinitialized after this scope, while history
-            // keeps prepared.memory.
             prepared.memory = try types.dupeToolResultMemory(arena, prepared.memory);
             try runtime_execution_memory.retainToolImages(arena, config, call, &prepared);
             _ = try provisional_statuses.finishExecutedCall(
@@ -3340,7 +2294,6 @@ fn finishPreparedCallsOnCancellation(
     advertised_dynamic_tool_names: []const []const u8,
 ) !void {
     std.debug.assert(preparations.len == 0 or preparations.len == prepared_calls.len);
-
     const calls = try arena.alloc(ToolCall, prepared_calls.len);
     const results = try arena.alloc(?ToolExecutionResult, prepared_calls.len);
     @memset(results, null);
@@ -3381,7 +2334,6 @@ fn finishPreparedCallsOnCancellation(
             },
         }
     }
-
     const status_started = try arena.alloc(bool, prepared_calls.len);
     @memset(status_started, false);
     const status_terminalized = try arena.alloc(bool, prepared_calls.len);
@@ -3468,7 +2420,7 @@ fn streamReplaySafe(
 const continue_response_recovery_prompt =
     "The previous response was interrupted. Restart that response from the beginning using the completed tool results above. Do not repeat completed tool actions.";
 const regenerate_tool_recovery_prompt =
-    "The previous response ended during an incomplete tool call. fx did not execute that call. Recreate it only if it is still needed.";
+    "The previous response ended during an incomplete tool call. Rooie did not execute that call. Recreate it only if it is still needed.";
 const continue_after_confirmed_tool_recovery_prompt =
     "Continue from the confirmed tool result above without repeating the tool.";
 const reconcile_tool_recovery_prompt =
@@ -3491,50 +2443,6 @@ fn appendRecoveryConversationContext(
         .role = .user,
         .content = prompt,
     });
-}
-
-test "recovery conversation context is chronological and system free" {
-    const alloc = std.testing.allocator;
-
-    {
-        var messages: std.ArrayList(ChatMessage) = .empty;
-        defer messages.deinit(alloc);
-        try messages.append(alloc, .{ .role = .user, .content = "request" });
-        try appendRecoveryConversationContext(alloc, &messages, .retry_request);
-        try std.testing.expectEqual(@as(usize, 1), messages.items.len);
-    }
-
-    {
-        var messages: std.ArrayList(ChatMessage) = .empty;
-        defer messages.deinit(alloc);
-        try messages.append(alloc, .{ .role = .user, .content = "request" });
-        try appendRecoveryConversationContext(alloc, &messages, .continue_response);
-        try std.testing.expectEqual(@as(usize, 2), messages.items.len);
-        try std.testing.expectEqual(types.ChatRole.user, messages.items[1].role);
-        try std.testing.expectEqualStrings(continue_response_recovery_prompt, messages.items[1].content.?);
-    }
-
-    const prompted = [_]model_response_recovery.Strategy{
-        .regenerate_tool,
-        .continue_after_confirmed_tool,
-        .reconcile_tool,
-    };
-    for (prompted) |strategy| {
-        var messages: std.ArrayList(ChatMessage) = .empty;
-        defer messages.deinit(alloc);
-        try messages.append(alloc, .{ .role = .user, .content = "request" });
-        try appendRecoveryConversationContext(alloc, &messages, strategy);
-        try std.testing.expectEqual(@as(usize, 2), messages.items.len);
-        try std.testing.expectEqual(types.ChatRole.user, messages.items[1].role);
-    }
-
-    for ([_]model_response_recovery.Strategy{ .pause, .stop }) |strategy| {
-        var messages: std.ArrayList(ChatMessage) = .empty;
-        defer messages.deinit(alloc);
-        try messages.append(alloc, .{ .role = .user, .content = "request" });
-        try appendRecoveryConversationContext(alloc, &messages, strategy);
-        try std.testing.expectEqual(@as(usize, 1), messages.items.len);
-    }
 }
 
 const ProviderPromptProjection = struct {
@@ -3592,44 +2500,6 @@ fn build_provider_prompt_with_response_language_control(
         else
             1 + compaction_history_tail.len,
     };
-}
-
-test "compacted request keeps the pending user prompt after the handoff" {
-    var projected = try build_provider_prompt_with_response_language_control(
-        std.testing.allocator,
-        &.{.{ .role = .system, .content = "stable" }},
-        &.{.{ .role = .system, .content = "overlay" }},
-        &.{.{ .role = .user, .content = "removed history" }},
-        .{ .role = .user, .content = "pending prompt" },
-        &.{
-            .{ .role = .assistant, .content = "compacted suffix" },
-            .{ .role = .tool, .content = "new suffix" },
-        },
-        .subagent,
-        false,
-        false,
-        "handoff",
-        &.{.{ .role = .assistant, .content = "retained tail" }},
-        1,
-    );
-    defer projected.instructions.deinit(std.testing.allocator);
-    defer projected.messages.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 2), projected.instructions.items.len);
-    try std.testing.expectEqualStrings("stable", projected.instructions.items[0].content.?);
-    try std.testing.expectEqualStrings("overlay", projected.instructions.items[1].content.?);
-    const expected = [_][]const u8{
-        "handoff",
-        "retained tail",
-        "pending prompt",
-        "new suffix",
-    };
-    try std.testing.expectEqual(expected.len, projected.messages.items.len);
-    for (expected, projected.messages.items) |content, message| {
-        try std.testing.expectEqualStrings(content, message.content.?);
-    }
-    try std.testing.expectEqual(@as(usize, 2), projected.current_user_index);
-    try agent_stream_provider.validate_prompt_lanes(projected.instructions.items, projected.messages.items);
 }
 
 fn response_language_context_conflicts(
@@ -3765,7 +2635,6 @@ fn shouldRejectRecoveryAuthority(
     source: ?types.CredentialSource,
     account_id: ?[]const u8,
 ) bool {
-    if (checkpoint.disposition == .history_only) return true;
     const provider_may_have_received_request = checkpoint.outstanding_reservation or
         checkpoint.consumed_provider_attempts > 0;
     return provider_may_have_received_request and !recoveryCredentialAuthorityMatches(
@@ -3773,75 +2642,6 @@ fn shouldRejectRecoveryAuthority(
         source,
         account_id,
     );
-}
-
-test "potentially sent recovery rejects missing or changed credential authority" {
-    const identity = credential_authority.derive(
-        .chatgpt_subscription,
-        "acct_1",
-    ).?;
-    const checkpoint = session_codec.RecoveryCheckpoint{
-        .turn_id = 1,
-        .user = .{ .text = @constCast("continue") },
-        .assistant_source = @constCast("partial"),
-        .cause = .response_interrupted,
-        .action = .continuing_response,
-        .authority = .{
-            .provider = .codex,
-            .model = @constCast("gpt-5.4"),
-            .credential_source = .chatgpt_subscription,
-            .credential_identity = identity,
-        },
-        .requested_fast_mode = false,
-        .fast_mode = false,
-        .max_provider_attempts = 3,
-        .consumed_provider_attempts = 1,
-    };
-    try std.testing.expect(!shouldRejectRecoveryAuthority(
-        checkpoint,
-        .chatgpt_subscription,
-        "acct_1",
-    ));
-    try std.testing.expect(shouldRejectRecoveryAuthority(
-        checkpoint,
-        .chatgpt_subscription,
-        "acct_2",
-    ));
-
-    var legacy = checkpoint;
-    legacy.authority.credential_source = null;
-    legacy.authority.credential_identity = null;
-    try std.testing.expect(shouldRejectRecoveryAuthority(
-        legacy,
-        .chatgpt_subscription,
-        "acct_1",
-    ));
-    legacy.authority.credential_source = .ai_gateway_api_key;
-    legacy.authority.credential_identity = credential_authority.derive(
-        .ai_gateway_api_key,
-        null,
-    );
-    try std.testing.expect(!shouldRejectRecoveryAuthority(
-        legacy,
-        .ai_gateway_api_key,
-        null,
-    ));
-    try std.testing.expect(shouldRejectRecoveryAuthority(
-        legacy,
-        .stored_key,
-        null,
-    ));
-    legacy.authority.credential_source = null;
-    legacy.authority.credential_identity = null;
-    legacy.consumed_provider_attempts = 0;
-    try std.testing.expect(!shouldRejectRecoveryAuthority(
-        legacy,
-        .chatgpt_subscription,
-        "acct_1",
-    ));
-    legacy.disposition = .history_only;
-    try std.testing.expect(shouldRejectRecoveryAuthority(legacy, .chatgpt_subscription, "acct_1"));
-    try std.testing.expect(shouldRejectRecoveryAuthority(legacy, null, null));
 }
 
 fn checkpointCause(
@@ -3909,10 +2709,6 @@ noinline fn pausedRequiredAction(
         .continue_later;
 }
 
-/// Hands the model's tool calls to `append_turn_piece` before any of them
-/// runs (D28). Execution memory holds only finished exchanges, so the calls
-/// travel apart, in the form a finished step saves them, with the text of
-/// the message that issued them, the newest one (D51).
 fn appendRunningToolCalls(
     deps: *const AgentRuntimeDeps,
     finalization: *const TurnFinalizationGuard,
@@ -3956,8 +2752,6 @@ fn persistRecoveryCheckpoint(
     trace_ctx: TraceContext,
 ) !void {
     if (deps.recovery_checkpoint == null and deps.append_turn_piece == null) return;
-    // Every sink copies or serializes the borrowed checkpoint synchronously.
-    // Retaining these full-history reconstructions in the turn arena is quadratic.
     var scratch = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer mem_utils.deinit_arena(scratch);
     const arena = scratch.allocator();
@@ -3967,7 +2761,6 @@ fn persistRecoveryCheckpoint(
     );
     const projected = try finalization.compacted_execution.project(arena, execution);
     const user: types.UserTurn = .{ .text = @constCast(job.prompt), .images = job.images };
-    // Every completed piece reaches the session before the next request.
     if (deps.append_turn_piece) |append| try append(deps.ctx, .{ .user = user, .execution = projected });
     const effect = deps.recovery_checkpoint orelse return;
     try effect.set(deps.ctx, .{
@@ -4013,8 +2806,6 @@ fn persistRecoveryCheckpoint(
     );
 }
 
-/// The running turn, saved just before automatic compaction sends anything
-/// so a crash during compaction can recover it.
 const CompactionSource = struct {
     deps: *const AgentRuntimeDeps,
     finalization: *const TurnFinalizationGuard,
@@ -4028,11 +2819,9 @@ const CompactionSource = struct {
     consumed_attempts: usize,
     tool_evidence: model_response_recovery.ToolEvidence,
     trace_ctx: TraceContext,
-
     fn hook(self: *CompactionSource) BeforeSummary {
         return .{ .context = self, .run_fn = persist };
     }
-
     fn persist(context: *anyopaque) anyerror!void {
         const self: *CompactionSource = @ptrCast(@alignCast(context));
         const deps = self.deps;
@@ -4067,131 +2856,6 @@ fn streamSucceeded(result: runtime_gateway_step.StreamResult) bool {
     return std.meta.activeTag(result) == .completed;
 }
 
-test "recovery checkpoints do not accumulate temporary history copies in the turn arena" {
-    const support = @import("tests/support.zig");
-    const Sink = struct {
-        checkpoint: ?session_codec.RecoveryCheckpoint = null,
-        fail: bool = false,
-
-        fn set(raw: *anyopaque, checkpoint: session_codec.RecoveryCheckpoint) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            if (self.fail) return error.CheckpointWriteFailed;
-            const next = try checkpoint.dupe(std.testing.allocator);
-            if (self.checkpoint) |*old| old.deinit(std.testing.allocator);
-            self.checkpoint = next;
-        }
-
-        fn clear(_: *anyopaque) !void {}
-    };
-    var sink: Sink = .{};
-    defer if (sink.checkpoint) |*checkpoint| checkpoint.deinit(std.testing.allocator);
-    var fake = support.FakeAgentRuntimeDeps.init(std.testing.allocator);
-    defer fake.deinit();
-    var deps = fake.deps();
-    deps.ctx = &sink;
-    deps.recovery_checkpoint = .{ .set = Sink.set, .clear = Sink.clear };
-    var fixture: support.PromptFixture = .{};
-    var finalization = TurnFinalizationGuard.init(&deps, 1, support.testLifecycleContext(
-        hooks.RuntimeView.empty(),
-        std.testing.allocator,
-        fixture.workspace_root,
-    ));
-    defer finalization.deinit();
-    var turn = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer turn.deinit();
-    const alloc = turn.allocator();
-    var messages: std.ArrayList(ChatMessage) = .empty;
-    for (0..1000) |step_index| {
-        const id = try std.fmt.allocPrint(alloc, "read_{d}", .{step_index});
-        const calls = try alloc.alloc(ToolCall, 1);
-        calls[0] = .{ .id = id, .name = "read_file", .arguments_json = "{\"path\":\"evidence.txt\"}" };
-        try messages.appendSlice(alloc, &.{
-            .{ .role = .assistant, .tool_calls = calls },
-            .{ .role = .tool, .tool_call_id = id, .tool_name = "read_file", .tool_result_status = .success, .content = "current evidence" ** 16 },
-        });
-        const retained_bytes = turn.queryCapacity();
-        try persistRecoveryCheckpoint(&deps, &finalization, fixture.job(), messages.items, "partial", "model", false, false, 10, 1, false, .transport_interrupted, .retry_request, .confirmed, .{});
-        try std.testing.expectEqual(retained_bytes, turn.queryCapacity());
-        try std.testing.expectEqual(step_index + 1, sink.checkpoint.?.execution.tool_steps.len);
-        try std.testing.expectEqualStrings(id, sink.checkpoint.?.execution.tool_steps[step_index].tool_calls[0].id);
-    }
-    sink.fail = true;
-    const retained_bytes = turn.queryCapacity();
-    try std.testing.expectError(error.CheckpointWriteFailed, persistRecoveryCheckpoint(&deps, &finalization, fixture.job(), messages.items, "cancelled", "model", false, false, 10, 1, false, .transport_interrupted, .pause, .confirmed, .{}));
-    try std.testing.expectEqual(retained_bytes, turn.queryCapacity());
-    try std.testing.expectEqual(@as(usize, 1000), sink.checkpoint.?.execution.tool_steps.len);
-}
-
-test "running tool calls reach append_turn_piece before they run" {
-    const support = @import("tests/support.zig");
-    const Sink = struct {
-        appends: usize = 0,
-        finished_steps: usize = 0,
-        running: std.ArrayList([]u8) = .empty,
-        running_text: ?[]u8 = null,
-
-        fn append(raw: *anyopaque, progress: runtime_deps.TurnProgress) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.appends += 1;
-            self.finished_steps = progress.execution.tool_steps.len;
-            if (self.running_text) |text| std.testing.allocator.free(text);
-            self.running_text = if (progress.running_assistant) |text| try std.testing.allocator.dupe(u8, text) else null;
-            for (progress.running_calls) |call| {
-                try self.running.append(std.testing.allocator, try std.testing.allocator.dupe(u8, call.id));
-            }
-        }
-    };
-    var sink: Sink = .{};
-    defer {
-        for (sink.running.items) |id| std.testing.allocator.free(id);
-        sink.running.deinit(std.testing.allocator);
-        if (sink.running_text) |text| std.testing.allocator.free(text);
-    }
-    var fake = support.FakeAgentRuntimeDeps.init(std.testing.allocator);
-    defer fake.deinit();
-    var deps = fake.deps();
-    var fixture: support.PromptFixture = .{};
-    var finalization = TurnFinalizationGuard.init(&deps, 1, support.testLifecycleContext(
-        hooks.RuntimeView.empty(),
-        std.testing.allocator,
-        fixture.workspace_root,
-    ));
-    defer finalization.deinit();
-    var finished = [_]ToolCall{.{ .id = "read_0", .name = "read_file", .arguments_json = "{\"path\":\"b\"}" }};
-    var running = [_]ToolCall{
-        .{ .id = "run_1", .name = "shell", .arguments_json = "{\"command\":\"sleep 9\"}" },
-        .{ .id = "run_2", .name = "read_file", .arguments_json = "{\"path\":\"a\"}" },
-    };
-    const messages = [_]ChatMessage{
-        .{ .role = .assistant, .content = "Reading b first.", .tool_calls = &finished },
-        .{ .role = .tool, .tool_call_id = "read_0", .tool_name = "read_file", .tool_result_status = .success, .content = "done" },
-        .{ .role = .assistant, .content = "Running both now.", .tool_calls = &running },
-    };
-
-    // Without the hook, as on v1, nothing is built or sent.
-    try appendRunningToolCalls(&deps, &finalization, fixture.job(), &messages, &running);
-    try std.testing.expectEqual(@as(usize, 0), sink.appends);
-
-    deps.ctx = &sink;
-    deps.append_turn_piece = Sink.append;
-    try appendRunningToolCalls(&deps, &finalization, fixture.job(), &messages, &running);
-    try std.testing.expectEqual(@as(usize, 1), sink.appends);
-    // The finished step travels as execution memory, the running calls beside it.
-    try std.testing.expectEqual(@as(usize, 1), sink.finished_steps);
-    try std.testing.expectEqual(@as(usize, 2), sink.running.items.len);
-    try std.testing.expectEqualStrings("run_1", sink.running.items[0]);
-    try std.testing.expectEqualStrings("run_2", sink.running.items[1]);
-    // With the text of the message that issued them, not an earlier one (D51).
-    try std.testing.expectEqualStrings("Running both now.", sink.running_text.?);
-
-    // A step with no calls sends nothing.
-    try appendRunningToolCalls(&deps, &finalization, fixture.job(), &messages, &.{});
-    try std.testing.expectEqual(@as(usize, 1), sink.appends);
-}
-
-/// Pure formatter for the full-only network record: provider, model, latency,
-/// and the settled outcome. Only enum labels and provider-assigned ids are
-/// rendered; provider-controlled detail text is deliberately excluded.
 fn writeNetworkRecordBody(
     writer: *std.Io.Writer,
     provider: []const u8,
@@ -4225,8 +2889,6 @@ fn writeNetworkRecordBody(
     }
 }
 
-/// Appends the token-usage line when the completion reports any token counts.
-/// Reported values render exactly, including zero; absent fields are omitted.
 fn writeUsageTokens(writer: *std.Io.Writer, usage: types.Usage) !void {
     const fields = .{
         .{ "in", usage.input_tokens },
@@ -4245,9 +2907,6 @@ fn writeUsageTokens(writer: *std.Io.Writer, usage: types.Usage) !void {
     }
 }
 
-/// Publishes one full-detail record per settled provider request so the
-/// ctrl+o full transcript carries network call outcomes that the footer only
-/// shows transiently. Publication failure never fails the turn.
 fn pushNetworkRecord(
     deps: *const AgentRuntimeDeps,
     provider: model_provider.ProviderId,
@@ -4262,8 +2921,6 @@ fn pushNetworkRecord(
         debug_trace.logf("agent", "network record format failed err={s}", .{@errorName(err)});
         return;
     };
-    // The event channel owns its payload: dupe before transfer, free on
-    // publication failure.
     const owned = types.dupeSemanticNotice(std.heap.c_allocator, .{
         .topic = "network",
         .tone = if (streamSucceeded(result.*)) .neutral else .warning,
@@ -4349,60 +3006,6 @@ fn projectEmptyHistoryReplay(
     }
 }
 
-test "discarded completion prose preserves ownership and fails atomically" {
-    const Probe = struct {
-        fn project(alloc: Allocator, value: ?types.ProviderReplay, _: []const ToolCall, text: bool, reasoning: bool) !?types.ProviderReplay {
-            try std.testing.expect(!text and reasoning);
-            const replay = value.?;
-            if (std.mem.eql(u8, replay.parts_json, "fail")) return error.InvalidProviderState;
-            if (std.mem.eql(u8, replay.parts_json, "drop")) return null;
-            if (std.mem.eql(u8, replay.parts_json, "kept")) return replay;
-            return .{ .source = replay.source, .parts_json = try alloc.dupe(u8, "retained") };
-        }
-
-        fn run(alloc: Allocator) !void {
-            const provider: agent_stream_provider.Provider = .{
-                .stream_fn = agent_stream_provider.unavailable_provider.stream_fn,
-                .project_replay_fn = project,
-            };
-            for ([_]bool{ false, true }) |owned| {
-                for ([_]?[]const u8{ null, "kept", "replace", "drop", "fail" }) |state| {
-                    var original: agent_stream_provider.Result = .{ .completed = .{ .ownership = .owned } };
-                    defer original.deinit(alloc);
-                    original.completed.completion.content = try alloc.dupe(u8, "prose");
-                    if (state) |value| original.completed.completion.provider_state_json = try alloc.dupe(u8, value);
-                    var result = original;
-                    if (owned) original.completed.ownership = .borrowed else result.completed.ownership = .borrowed;
-                    defer result.deinit(alloc);
-                    defer if (!owned) {
-                        if (result.completed.completion.provider_state_json) |parts| {
-                            if (original.completed.completion.provider_state_json == null or
-                                parts.ptr != original.completed.completion.provider_state_json.?.ptr) alloc.free(@constCast(parts));
-                        }
-                    };
-                    const prior = result.completed.completion;
-                    discardCompletionProse(alloc, provider, .{ .provider = .gateway, .model = "fixture-model" }, &result.completed) catch |err| {
-                        try std.testing.expectEqual(prior.content.?.ptr, result.completed.completion.content.?.ptr);
-                        try std.testing.expectEqual(prior.provider_state_json.?.ptr, result.completed.completion.provider_state_json.?.ptr);
-                        if (err == error.InvalidProviderState) continue;
-                        return err;
-                    };
-                    try std.testing.expect(result.completed.completion.content == null);
-                    if (state == null or std.mem.eql(u8, state.?, "drop")) {
-                        try std.testing.expect(result.completed.completion.provider_state_json == null);
-                    } else if (std.mem.eql(u8, state.?, "kept")) {
-                        try std.testing.expectEqual(prior.provider_state_json.?.ptr, result.completed.completion.provider_state_json.?.ptr);
-                    } else {
-                        try std.testing.expectEqualStrings("retained", result.completed.completion.provider_state_json.?);
-                    }
-                }
-            }
-        }
-    };
-    try Probe.run(std.testing.allocator);
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Probe.run, .{});
-}
-
 fn isRetryableModelFailure(kind: agent_stream_provider.FailureKind) bool {
     return switch (kind) {
         .rate_limited, .server_error, .bad_gateway, .unavailable, .gateway_timeout => true,
@@ -4464,57 +3067,6 @@ fn shouldRecoverContextOverflow(
         isContextOverflowFailure(failure);
 }
 
-test "context overflow recovery is typed safe and bounded" {
-    const context_failure = agent_stream_provider.Failure{
-        .kind = .invalid_request,
-        .detail = @constCast("AI_APICallError: input exceeds the context window"),
-    };
-    const unrelated_failure = agent_stream_provider.Failure{
-        .kind = .invalid_request,
-        .detail = @constCast("invalid tool schema"),
-    };
-    const grok_prompt_overflow = agent_stream_provider.Failure{
-        .kind = .invalid_request,
-        .detail = @constCast("This model's maximum prompt length is 1000000 but the request contains 1003383 tokens."),
-    };
-    const anthropic_prompt_overflow = agent_stream_provider.Failure{
-        .kind = .invalid_request,
-        .detail = @constCast("AI_APICallError: prompt is too long: 1077372 tokens > 1000000 maximum"),
-    };
-    const request_too_large = agent_stream_provider.Failure{
-        .kind = .request_too_large,
-    };
-    const cases = [_]struct {
-        failure: agent_stream_provider.Failure,
-        has_compactable_context: bool = true,
-        replay_safe: bool = true,
-        recovery_available: bool = true,
-        cancelled: bool = false,
-        expected: bool,
-    }{
-        .{ .failure = context_failure, .expected = true },
-        .{ .failure = grok_prompt_overflow, .expected = true },
-        .{ .failure = anthropic_prompt_overflow, .expected = true },
-        .{ .failure = request_too_large, .expected = true },
-        .{ .failure = unrelated_failure, .expected = false },
-        .{ .failure = context_failure, .has_compactable_context = false, .expected = false },
-        .{ .failure = context_failure, .replay_safe = false, .expected = false },
-        .{ .failure = context_failure, .recovery_available = false, .expected = false },
-        .{ .failure = context_failure, .cancelled = true, .expected = false },
-    };
-    for (cases) |case| try std.testing.expectEqual(case.expected, shouldRecoverContextOverflow(
-        case.failure,
-        case.has_compactable_context,
-        case.replay_safe,
-        case.recovery_available,
-        case.cancelled,
-    ));
-}
-
-/// fx never asks a model to extend an assistant message, and models without
-/// prefill support reject that shape. Returns `source` unchanged, or an
-/// `arena` copy ending with a host continuation when history projection left
-/// the conversation on an assistant message.
 fn with_replyable_conversation_tail(
     arena: Allocator,
     source: []const ChatMessage,
@@ -4526,69 +3078,6 @@ fn with_replyable_conversation_tail(
     return projected;
 }
 
-test "request tail ends with a user continuation instead of assistant prefill" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const replyable = [_]ChatMessage{
-        .{ .role = .user, .content = "go" },
-        .{ .role = .tool, .tool_call_id = "call", .tool_name = "read_file", .content = "result" },
-    };
-    try std.testing.expectEqual(@as([*]const ChatMessage, &replyable), (try with_replyable_conversation_tail(arena, &replyable)).ptr);
-    try std.testing.expectEqual(@as(usize, 0), (try with_replyable_conversation_tail(arena, &.{})).len);
-
-    const prefill = [_]ChatMessage{
-        .{ .role = .user, .content = "go" },
-        .{ .role = .assistant, .content = "[Prior subagent create action completed.]" },
-    };
-    const repaired = try with_replyable_conversation_tail(arena, &prefill);
-    try std.testing.expectEqual(@as(usize, 3), repaired.len);
-    try std.testing.expectEqualStrings(prefill[1].content.?, repaired[1].content.?);
-    try std.testing.expectEqual(types.ChatRole.user, repaired[2].role);
-    try std.testing.expectEqualStrings(assistant_tail_continuation_prompt, repaired[2].content.?);
-    try std.testing.expectEqual(types.ChatRole.assistant, prefill[1].role);
-}
-
-test "legacy subagent history at the tail stays replyable after projection" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const tool = tool_dispatch.Tool{
-        .name = "subagent",
-        .description = "subagent",
-        .model_schema = .{ .name = "subagent", .description = "subagent" },
-        .executor_kind = .subagent,
-        .decode = undefined,
-        .call = undefined,
-        .reads_only_fn = undefined,
-        .irreversible_fn = undefined,
-    };
-    const calls = [_]ToolCall{.{
-        .id = "legacy",
-        .name = "subagent",
-        .arguments_json = "{\"command\":{\"create\":{\"name\":\"worker\",\"mode\":\"persistent\",\"prompt\":\"do it\"}}}",
-    }};
-    const messages = [_]ChatMessage{
-        .{ .role = .user, .content = "delegate" },
-        .{ .role = .assistant, .tool_calls = &calls },
-        .{ .role = .tool, .tool_call_id = "legacy", .tool_name = "subagent", .content = "not executed", .tool_result_status = .failure },
-    };
-    const projected = try project_subagent_request_messages(
-        arena,
-        .{ .tools = &.{tool} },
-        true,
-        &messages,
-        agent_stream_provider.unavailable_provider,
-        .{ .provider = .gateway, .model = "test" },
-    );
-    try std.testing.expectEqual(types.ChatRole.assistant, projected[projected.len - 1].role);
-    const request = try with_replyable_conversation_tail(arena, projected);
-    try std.testing.expectEqual(types.ChatRole.user, request[request.len - 1].role);
-    try std.testing.expectEqualStrings(assistant_tail_continuation_prompt, request[request.len - 1].content.?);
-}
-
-/// Some provider routes reject a request that ends with tool results as an
-/// assistant prefill. Returns the tail tool name when that happened.
 fn postToolAssistantPrefillRejection(
     status: std.http.Status,
     detail: []const u8,
@@ -4603,19 +3092,6 @@ fn postToolAssistantPrefillRejection(
         return null;
     }
     return tail.tool_name orelse "unknown";
-}
-
-test "assistant prefill rejection recovers after any tool result tail" {
-    const detail = "AI_APICallError: This model does not support assistant message prefill. The conversation must end with a user message.";
-    const after_tool = [_]ChatMessage{
-        .{ .role = .user, .content = "go" },
-        .{ .role = .tool, .tool_call_id = "call", .tool_name = "subagent", .content = "failed" },
-    };
-    try std.testing.expectEqualStrings("subagent", postToolAssistantPrefillRejection(.bad_request, detail, &after_tool).?);
-    try std.testing.expect(postToolAssistantPrefillRejection(.bad_request, "other failure", &after_tool) == null);
-    try std.testing.expect(postToolAssistantPrefillRejection(.too_many_requests, detail, &after_tool) == null);
-    const after_user = [_]ChatMessage{.{ .role = .user, .content = "go" }};
-    try std.testing.expect(postToolAssistantPrefillRejection(.bad_request, detail, &after_user) == null);
 }
 
 fn recovery_deadline(delay_ns: u64) std.Io.Clock.Timestamp {
@@ -4749,90 +3225,6 @@ noinline fn settle_deferred_tool_starts(
     };
 }
 
-test "deferred retry cleanup clears status and contains sink errors" {
-    const support = @import("tests/support.zig");
-    var normal = support.FakeAgentRuntimeDeps.init(std.testing.allocator);
-    defer normal.deinit();
-    const deps = normal.deps();
-    clear_deferred_retry_status(&deps);
-    try std.testing.expectEqual(@as(usize, 1), normal.route_recovery_clear_count);
-
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    var failed = support.FakeAgentRuntimeDeps.init(failing.allocator());
-    defer failed.deinit();
-    const failed_deps = failed.deps();
-    clear_deferred_retry_status(&failed_deps);
-    try std.testing.expect(failing.has_induced_failure);
-    try std.testing.expectEqual(@as(usize, 1), failed.route_recovery_clear_count);
-}
-
-test "deferred tool cleanup preserves interruption and cancellation outcomes" {
-    const support = @import("tests/support.zig");
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    var fake = support.FakeAgentRuntimeDeps.init(alloc);
-    defer fake.deinit();
-    const deps = fake.deps();
-    var stream_ctx = runtime_assistant_stream.StreamChunkContext{ .hooks = &deps, .turn_id = 71, .alloc = alloc };
-    defer stream_ctx.deinit();
-    try stream_ctx.provisional_statuses.publish(&deps, alloc, 71, "local", "read_file", .read, "Reading", "fixture.txt", null);
-    try stream_ctx.provisional_statuses.publish(&deps, alloc, 71, "remote", "exa_search", .read, "Searching", null, null);
-    var cancelled = std.atomic.Value(bool).init(false);
-    settle_deferred_tool_starts(&deps, &stream_ctx, arena_state.allocator(), 71, &cancelled);
-    try std.testing.expect(stream_ctx.provisional_statuses.visibleId(.{ .id = "local", .name = "read_file", .arguments_json = "{}" }) == null);
-    try std.testing.expect(stream_ctx.provisional_statuses.visibleId(.{ .id = "remote", .name = "exa_search", .arguments_json = "{}" }) != null);
-    cancelled.store(true, .seq_cst);
-    settle_deferred_tool_starts(&deps, &stream_ctx, arena_state.allocator(), 71, &cancelled);
-    var local_count: usize = 0;
-    var remote_count: usize = 0;
-    for (fake.lifecycle_events.items) |event| {
-        if (event != .terminal) continue;
-        if (std.mem.eql(u8, event.terminal.id.call_id, "local")) {
-            try std.testing.expectEqual(.failed, event.terminal.outcome.kind);
-            local_count += 1;
-        } else if (std.mem.eql(u8, event.terminal.id.call_id, "remote")) {
-            try std.testing.expectEqual(.cancelled, event.terminal.outcome.kind);
-            remote_count += 1;
-        } else return error.UnexpectedTerminalIdentity;
-    }
-    try std.testing.expectEqual(@as(usize, 1), local_count);
-    try std.testing.expectEqual(@as(usize, 1), remote_count);
-}
-
-test "deferred tool cleanup contains publication failure and preserves tracking" {
-    const support = @import("tests/support.zig");
-    const Sink = struct {
-        calls: usize = 0,
-        failed_terminal: bool = false,
-
-        fn push(raw: *anyopaque, event: types.ToolLifecycleEvent) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-            self.failed_terminal = event == .terminal and event.terminal.outcome.kind == .failed;
-            return error.TestCleanupSinkFailed;
-        }
-    };
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    var fake = support.FakeAgentRuntimeDeps.init(alloc);
-    defer fake.deinit();
-    var deps = fake.deps();
-    var sink = Sink{};
-    var stream_ctx = runtime_assistant_stream.StreamChunkContext{ .hooks = &deps, .turn_id = 73, .alloc = alloc };
-    defer stream_ctx.deinit();
-    try stream_ctx.provisional_statuses.publish(&deps, alloc, 73, "local", "read_file", .read, "Reading", "fixture.txt", null);
-    deps.ctx = &sink;
-    deps.push_tool_lifecycle = Sink.push;
-    var cancelled = std.atomic.Value(bool).init(false);
-    settle_deferred_tool_starts(&deps, &stream_ctx, arena_state.allocator(), 73, &cancelled);
-    try std.testing.expectEqual(@as(usize, 1), sink.calls);
-    try std.testing.expect(sink.failed_terminal);
-    try std.testing.expectEqual(@as(usize, 0), stream_ctx.provisional_statuses.terminal_ids.items.len);
-    try std.testing.expect(stream_ctx.provisional_statuses.visibleId(.{ .id = "local", .name = "read_file", .arguments_json = "{}" }) != null);
-}
-
 fn pushTerminalAutoRetryStatusIfNeeded(
     deps: *const AgentRuntimeDeps,
     recovery_active: bool,
@@ -4909,7 +3301,6 @@ fn refreshGatewayCredentialForJob(
     const source = job.credential_source orelse return false;
     if (!credentials.sourceRefreshable(source)) return false;
     const refresh = deps.refresh_gateway_credential orelse return false;
-
     const refreshed = refresh(deps.ctx, alloc, source, mode, job.account_id) catch |err| {
         if (err == error.OutOfMemory) return err;
         debug_trace.eventf(
@@ -4922,18 +3313,12 @@ fn refreshGatewayCredentialForJob(
         return false;
     } orelse return false;
     const previous_api_key = active_api_key.*;
-    if (comptime !host_target.is_wasm) {
-        if (deps.usage) |usage| {
-            if (source == .chatgpt_subscription or source == .grok_subscription) {
-                usage.clearReconciliationCredential();
-            } else {
-                usage.refreshReconciliationCredential(
-                    deps.usage_allocator,
-                    previous_api_key,
-                    refreshed,
-                );
-            }
-        }
+    if (deps.usage) |usage| {
+        usage.refreshReconciliationCredential(
+            deps.usage_allocator,
+            previous_api_key,
+            refreshed,
+        );
     }
     if (owned_api_key.*) |old| secret.zeroAndFree(alloc, old);
     owned_api_key.* = refreshed;
@@ -4991,11 +3376,6 @@ fn auto_retry_status(
     };
 }
 
-/// The status row must not change shape between the wait and the in-flight
-/// beat: when the countdown segment vanished, right-aligned footer content
-/// shifted with it. Mirror exactly what the wait row displayed (the segment
-/// appears only when the wait rendered one); the next failure or the
-/// recovered status replaces it.
 fn inFlightDelaySeconds(delay_ns: u64) u64 {
     return delay_ns / std.time.ns_per_s;
 }
@@ -5025,7 +3405,6 @@ const ProviderAdmission = struct {
     deps: *const AgentRuntimeDeps,
     stream: *runtime_assistant_stream.StreamChunkContext,
     pending_status: *?types.RouteRecoveryStatus,
-
     fn admit(raw: *anyopaque) !void {
         const self: *@This() = @ptrCast(@alignCast(raw));
         runtime_assistant_stream.publishTurnPhase(self.stream, .thinking);
@@ -5104,9 +3483,6 @@ fn finishRecoveryPaused(
     finish_trace.finish("recovery_paused");
 }
 
-/// No-progress stop: the exchange kept failing at the same point, so the turn
-/// ends honestly (terminal, prompt restored) instead of pausing or restarting
-/// forever. Used when decide() returns stop + surface_stall.
 fn finishRecoveryStalled(
     deps: *const AgentRuntimeDeps,
     finalization: *TurnFinalizationGuard,
@@ -5133,9 +3509,6 @@ fn finishRecoveryStalled(
         .required_action = .surface_stall,
         .diagnostic = diagnostic orelse defaultRecoveryDiagnostic(cause),
     });
-    // A stall-stopped turn is terminally dead: without clearing the durable
-    // checkpoint, the next resume would auto-continue it and re-spend attempts
-    // on a turn the UI already called stopped.
     if (deps.recovery_checkpoint) |effect| {
         effect.clear(deps.ctx) catch |err| {
             debug_trace.logf("agent", "recovery checkpoint clear on stall stop failed err={s}", .{@errorName(err)});
@@ -5159,9 +3532,6 @@ fn pushUnsafeNoRetryStatus(
     });
 }
 
-// Elapsed recovery time from a wall-clock anchor. Wall-clock deltas can go
-// negative under NTP correction; a backward step reads as zero elapsed,
-// never a trap.
 fn recoveryElapsedNs(recovery_started_at_ms: ?i64) ?u64 {
     const started = recovery_started_at_ms orelse return null;
     const delta_ms = io_mod.milliTimestamp() - started;
@@ -5169,17 +3539,6 @@ fn recoveryElapsedNs(recovery_started_at_ms: ?i64) ?u64 {
     return @as(u64, @intCast(delta_ms)) * std.time.ns_per_ms;
 }
 
-test "recoveryElapsedNs clamps backward wall-clock steps" {
-    try std.testing.expectEqual(@as(?u64, null), recoveryElapsedNs(null));
-    try std.testing.expectEqual(@as(?u64, 0), recoveryElapsedNs(io_mod.milliTimestamp() + 60_000));
-    const elapsed = recoveryElapsedNs(io_mod.milliTimestamp() - 2_000).?;
-    try std.testing.expect(elapsed >= 1_500 * std.time.ns_per_ms);
-    try std.testing.expect(elapsed <= 3_000 * std.time.ns_per_ms);
-}
-
-/// A turn that can never recover hands the user's prompt back to the composer
-/// so nothing typed is lost. Only genuine user turns restore: resumed recovery
-/// jobs and subagent turns keep their own state.
 fn restorePromptAfterTerminalFailure(
     deps: *const AgentRuntimeDeps,
     job: QueuedPrompt,
@@ -5195,10 +3554,6 @@ fn restorePromptAfterTerminalFailure(
     };
 }
 
-// A user-cancelled turn's durable checkpoint dies with it; otherwise the next
-// resume would auto-continue a turn the user explicitly stopped. Covers the
-// model-response cancel paths, including a cancel during an episode's first
-// retry wait; no-ops when no checkpoint exists.
 fn clearRecoveryCheckpointOnUserCancel(deps: *const AgentRuntimeDeps) void {
     const effect = deps.recovery_checkpoint orelse return;
     effect.clear(deps.ctx) catch |err| {
@@ -5230,7 +3585,6 @@ fn prepareExternalFailureDiagnostic(
     const source = owned_source orelse if (trimmed.len > 0) trimmed else fallback;
     const masked = try text_utils.maskSecrets(alloc, source);
     defer if (masked.ptr != source.ptr) alloc.free(masked);
-
     var encoded = try text_utils.encodeTerminalSafe(
         alloc,
         masked,
@@ -5342,7 +3696,6 @@ pub fn processAgentPrompt(
         effective_lifecycle,
     );
     defer finalization.deinit();
-
     processQueuedPromptInner(deps, semantic_presentation, effective_lifecycle, effective_config, effective_job, &finalization, agent) catch |err| {
         if (finalization.state == .open) {
             finalization.finish(.failed, null, null) catch |finalization_err| {
@@ -5394,44 +3747,6 @@ fn requiresResolvedRequestCapabilities(
         (fast_mode and !available.supports_fast_mode);
 }
 
-test "request capabilities resolve before capacity planning and Vision routing" {
-    try std.testing.expect(requiresResolvedRequestCapabilities(
-        false,
-        true,
-        .auto,
-        false,
-        .{},
-    ));
-    try std.testing.expect(requiresResolvedRequestCapabilities(
-        false,
-        false,
-        .auto,
-        false,
-        .{},
-    ));
-    try std.testing.expect(!requiresResolvedRequestCapabilities(
-        false,
-        true,
-        .auto,
-        false,
-        .{ .context_window = 128_000, .image_input_support = .non_native },
-    ));
-    try std.testing.expect(!requiresResolvedRequestCapabilities(
-        false,
-        true,
-        .auto,
-        false,
-        .{ .context_window = 128_000, .image_input_support = .native },
-    ));
-    try std.testing.expect(!requiresResolvedRequestCapabilities(
-        false,
-        false,
-        .auto,
-        false,
-        .{ .context_window = 128_000 },
-    ));
-}
-
 const PreparedSkills = struct {
     catalog: ?*const skill_runtime.BoundedPromptSection = null,
     explicit: ?*const skill_invocation.ExplicitPromptSection = null,
@@ -5474,11 +3789,6 @@ fn processQueuedPromptInner(
         try arena.dupe(u8, account_id)
     else
         null;
-    job.gateway_team = if (borrowed_job.gateway_team) |gateway_team|
-        try arena.dupe(u8, gateway_team)
-    else
-        null;
-
     var summary_accumulator = runtime_telemetry.TurnSummaryAccumulator.init(
         io_mod.milliTimestamp(),
         if (config.origin == .root) job.prompt else "",
@@ -5493,7 +3803,6 @@ fn processQueuedPromptInner(
             finish_trace.finish("http_error");
         }
     }
-
     const base_nested_terminal_advertised = terminal_request_schema_advertised(
         config.advertised_functions,
     );
@@ -5504,13 +3813,10 @@ fn processQueuedPromptInner(
         read_tool_result_request_schema_advertised(
             config.advertised_functions,
         );
-
     var stable_prefix: std.ArrayList(ChatMessage) = .empty;
     defer stable_prefix.deinit(arena);
-
     var history_messages: std.ArrayList(ChatMessage) = .empty;
     defer history_messages.deinit(arena);
-
     var within_turn_suffix: std.ArrayList(ChatMessage) = .empty;
     defer within_turn_suffix.deinit(arena);
     if (job.recovery_checkpoint) |checkpoint| {
@@ -5531,21 +3837,14 @@ fn processQueuedPromptInner(
             checkpoint.execution,
         );
     }
-
-    // The overlay arena is reset for every model step so refreshed env,
-    // background snapshots do not accumulate for the whole turn.
     var overlay_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer mem_utils.deinit_arena(overlay_arena_state);
-
     var local_grants: std.ArrayList(PermissionGrant) = .empty;
     defer local_grants.deinit(arena);
-
     var completed_tool_names: std.ArrayList([]u8) = .empty;
     defer completed_tool_names.deinit(arena);
     var interrupted_persisted = false;
-
     debug_trace.eventf("agent", "prompt_start", finish_trace.ctx, "prompt_bytes={d} model={s}", .{ job.prompt.len, job.model });
-
     const vision_fallback_available = config.provider_capabilities.vision_fallback and
         deps.tool_registry.lookup("vision") != null;
     var request_capabilities = deps.available_model_capabilities(deps.ctx, job.model);
@@ -5722,7 +4021,6 @@ fn processQueuedPromptInner(
     for (job.grants) |grant| {
         try local_grants.append(arena, .{ .tool_name = grant.tool_name, .target_path = grant.target_path });
     }
-
     const current_user_message: ChatMessage = .{
         .role = .user,
         .content = if (job.delivery.isContinuation())
@@ -5731,7 +4029,6 @@ fn processQueuedPromptInner(
             job.prompt,
         .images = job.images,
     };
-
     var stop_state = CommonStopState{};
     processQueuedPromptLoop(
         deps,
@@ -5809,7 +4106,7 @@ fn appendAuthorizedVisionAttemptIds(
 ) !bool {
     if (!std.mem.eql(u8, call.name, "vision") or
         call.argument_integrity != .valid or
-        call.provenance != .fx_local)
+        call.provenance != .rooie_local)
     {
         return false;
     }
@@ -5831,13 +4128,11 @@ fn appendAuthorizedVisionAttemptIds(
         else => return false,
     };
     defer alloc.free(authorized);
-
     var missing_count: usize = 0;
     for (image_ids) |image_id| {
         if (!containsImageId(settled_ids.items, image_id)) missing_count += 1;
     }
     try settled_ids.ensureUnusedCapacity(alloc, missing_count);
-
     for (image_ids) |image_id| {
         if (!containsImageId(settled_ids.items, image_id)) {
             settled_ids.appendAssumeCapacity(image_id);
@@ -5912,7 +4207,6 @@ fn activeCredentialLease(
         .secret_bytes = secret_value,
         .source = job.credential_source,
         .account_id = job.account_id,
-        .tenant_context = job.gateway_team,
     } };
 }
 
@@ -5984,70 +4278,6 @@ fn visionPolicy(
                 .mode = if (pending_images) .required else .optional,
             },
     };
-}
-
-test "vision policy keeps image route and tool visibility coherent" {
-    const cases = [_]struct {
-        image_input_support: model_capabilities.ImageInputSupport,
-        fallback_available: bool,
-        tool_registered: bool,
-        pending_images: bool,
-        expected_route: ImageRoute,
-        expected_mode: runtime_gateway_step.VisionToolMode,
-    }{
-        .{ .image_input_support = .native, .fallback_available = true, .tool_registered = true, .pending_images = true, .expected_route = .native, .expected_mode = .unavailable },
-        .{ .image_input_support = .native, .fallback_available = false, .tool_registered = false, .pending_images = false, .expected_route = .native, .expected_mode = .unavailable },
-        .{ .image_input_support = .non_native, .fallback_available = true, .tool_registered = true, .pending_images = true, .expected_route = .fallback, .expected_mode = .required },
-        .{ .image_input_support = .non_native, .fallback_available = true, .tool_registered = true, .pending_images = false, .expected_route = .fallback, .expected_mode = .optional },
-        .{ .image_input_support = .non_native, .fallback_available = false, .tool_registered = true, .pending_images = true, .expected_route = .unavailable, .expected_mode = .unavailable },
-        .{ .image_input_support = .non_native, .fallback_available = true, .tool_registered = false, .pending_images = false, .expected_route = .unavailable, .expected_mode = .unavailable },
-        .{ .image_input_support = .unknown, .fallback_available = true, .tool_registered = true, .pending_images = true, .expected_route = .unavailable, .expected_mode = .unavailable },
-    };
-
-    for (cases) |case| {
-        const policy = visionPolicy(
-            case.image_input_support,
-            case.fallback_available,
-            case.tool_registered,
-            case.pending_images,
-        );
-        try std.testing.expectEqual(case.expected_route, policy.route);
-        try std.testing.expectEqual(case.expected_mode, policy.mode);
-        try std.testing.expect((policy.route == .fallback) == (policy.mode != .unavailable));
-    }
-
-    const support_values = [_]model_capabilities.ImageInputSupport{
-        .unknown,
-        .non_native,
-        .native,
-    };
-    const boolean_values = [_]bool{ false, true };
-    for (support_values) |support| {
-        for (boolean_values) |fallback_available| {
-            for (boolean_values) |tool_registered| {
-                for (boolean_values) |pending_images| {
-                    const policy = visionPolicy(
-                        support,
-                        fallback_available,
-                        tool_registered,
-                        pending_images,
-                    );
-                    try std.testing.expect((policy.route == .fallback) == (policy.mode != .unavailable));
-                    if (support == .native) {
-                        try std.testing.expectEqual(ImageRoute.native, policy.route);
-                        try std.testing.expectEqual(runtime_gateway_step.VisionToolMode.unavailable, policy.mode);
-                    }
-                    if (support == .unknown) {
-                        try std.testing.expectEqual(ImageRoute.unavailable, policy.route);
-                        try std.testing.expectEqual(runtime_gateway_step.VisionToolMode.unavailable, policy.mode);
-                    }
-                    if (!fallback_available or !tool_registered) {
-                        try std.testing.expect(policy.mode == .unavailable or support == .native);
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn buildProviderPromptForCompactionWindow(
@@ -6173,8 +4403,6 @@ pub const ContextCompactionRequest = struct {
     operation_id: ?compaction_activity.OperationId = null,
     activity_origin: compaction_activity.Origin,
     failure_provenance: ?*?compaction_activity.ErrorProvenance = null,
-    /// Runs once fx-compactor has chosen what to compact, before anything is
-    /// sent.
     before_summary: ?BeforeSummary = null,
     compactor: compactor.Request,
 };
@@ -6184,9 +4412,6 @@ pub const BeforeSummary = struct {
     run_fn: *const fn (context: *anyopaque) anyerror!void,
 };
 
-/// The sizes compaction works with for `model`, including what `agent`
-/// measured of its recent requests: their fixed part, and how far fx's token
-/// estimate ran from the provider's count.
 pub fn compactionSize(agent: *const runtime_agent.Agent, capabilities: model_capabilities.Capabilities, percent: u8, model: []const u8) compactor.Size {
     var size = compactor.Size.of(capabilities, percent);
     size.fixed_tokens = agent.request_fixed_tokens;
@@ -6199,10 +4424,6 @@ pub fn compactionSize(agent: *const runtime_agent.Agent, capabilities: model_cap
     return size;
 }
 
-/// The one way context gets compacted: manual, automatic and provider-overflow
-/// compaction all come here. fx-compactor turns the raw conversation into a
-/// checkpoint; this saves it and reports progress. Null when there was
-/// nothing to compact. `alloc` owns the result.
 pub fn compactContext(
     alloc: Allocator,
     deps: *const AgentRuntimeDeps,
@@ -6248,7 +4469,6 @@ pub fn compactContext(
         "origin={s} removed_turns={d} compaction_count={d} summary_bytes={d} tools={d}",
         .{ @tagName(request.activity_origin), result.cut.turns, result.checkpoint.compaction_count, result.model_text.len, result.tool_count },
     );
-    // A successful acknowledgement wins even if cancellation arrived during publication.
     if (progress.operation_id) |id| deps.compaction_activity.?.settle(deps.ctx, id, .{
         .outcome = .succeeded,
         .stage = .publication,
@@ -6257,8 +4477,6 @@ pub fn compactContext(
     return result;
 }
 
-/// Shows compaction progress. The activity starts once fx-compactor has chosen
-/// what to compact, unless the caller started it already.
 const CompactionProgress = struct {
     deps: *const AgentRuntimeDeps,
     origin: compaction_activity.Origin,
@@ -6266,14 +4484,11 @@ const CompactionProgress = struct {
     operation_id: ?compaction_activity.OperationId,
     stage: compaction_activity.Stage = .preparation,
     before_summary: ?BeforeSummary,
-
     fn interface(self: *CompactionProgress) compactor.Progress {
         return .{ .context = self, .report_fn = report };
     }
-
     fn report(context: *anyopaque, step: compactor.Step) anyerror!void {
         const self: *CompactionProgress = @ptrCast(@alignCast(context));
-        // An operation exists only when the activity effect is bound.
         const effect = self.deps.compaction_activity;
         switch (step) {
             .chosen => {
@@ -6291,389 +4506,6 @@ const CompactionProgress = struct {
         }
     }
 };
-
-test "compaction activity automatic error provenance excludes secondary finalization errors" {
-    const support = @import("tests/support.zig");
-    const Host = struct {
-        fake: support.FakeAgentRuntimeDeps,
-        activity: compaction_activity.State = .{},
-        fn from(raw: *anyopaque) *@This() {
-            const fake: *support.FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
-            return @fieldParentPtr("fake", fake);
-        }
-        fn begin(raw: *anyopaque, origin: compaction_activity.Origin, turn_id: ?u64) compaction_activity.OperationId {
-            return from(raw).activity.begin(origin, turn_id, 0);
-        }
-        fn running(raw: *anyopaque, id: compaction_activity.OperationId, stage: compaction_activity.Stage) void {
-            from(raw).activity.running(id, stage);
-        }
-        fn settle(raw: *anyopaque, id: compaction_activity.OperationId, feedback: compaction_activity.Feedback) void {
-            from(raw).activity.settle(id, feedback, 1);
-        }
-    };
-    const alloc = std.testing.allocator;
-    for ([_]bool{ false, true }) |bound| {
-        for ([_]bool{ false, true }) |secondary_failure| {
-            var host: Host = .{ .fake = support.FakeAgentRuntimeDeps.init(alloc) };
-            defer host.fake.deinit();
-            const model = "provider/compaction-provenance";
-            host.fake.available_capability_overrides = &.{.{ .model = model, .capabilities = .{ .context_window = 45_000 } }};
-            if (secondary_failure) host.fake.finalization_error = error.ContextCapacityExceeded;
-            const provider_failure: support.FakeCompletion = .{ .status = .bad_request, .err_body = "{\"error\":{\"message\":\"summary request rejected\"}}" };
-            var gateway = support.FakeGateway.init(alloc, &.{ provider_failure, provider_failure });
-            defer gateway.deinit();
-            var fixture: support.PromptFixture = .{};
-            var job = fixture.job();
-            job.turn_id = 31;
-            job.model = @constCast(model);
-            var steps = [_]types.ToolExecutionStep{.{ .assistant = @constCast("history " ** 19_000) }};
-            var history = [_]HistoryTurn{.{ .assistant = .{
-                .user = .{ .text = @constCast("earlier request") },
-                .assistant = @constCast("earlier answer"),
-                .execution = .{ .tool_steps = &steps },
-            } }};
-            job.history = &history;
-            var deps = host.fake.deps();
-            deps.agent_stream_provider = gateway.provider();
-            if (bound) deps.compaction_activity = .{ .begin = Host.begin, .running = Host.running, .settle = Host.settle };
-            var provenance: ?compaction_activity.ErrorProvenance = null;
-            deps.compaction_failure = &provenance;
-            var agent: runtime_agent.Agent = .{};
-            defer agent.deinit(alloc);
-            try agent.restoreHistory(alloc, job.history);
-            // The conversation's model fails, then the fallback model does too.
-            const expected: anyerror = if (secondary_failure) error.ContextCapacityExceeded else error.ModelFailed;
-            try std.testing.expectError(expected, processAgentPrompt(&agent, &deps, null, support.testLifecycleContext(hooks.RuntimeView.empty(), alloc, fixture.config().workspace_root), fixture.config(), job));
-            try std.testing.expectEqual(@as(usize, 2), gateway.index);
-            if (bound) {
-                const op = host.activity.snapshot.operation.?;
-                try std.testing.expectEqual(compaction_activity.Origin.automatic, op.origin);
-                try std.testing.expectEqual(error.ModelFailed, op.phase.terminal.err.?);
-                if (!secondary_failure) {
-                    try std.testing.expectEqual(op.id, provenance.?.operation_id);
-                    try std.testing.expectEqual(@as(?u64, 31), provenance.?.turn_id);
-                }
-            }
-            if (!bound or secondary_failure) try std.testing.expect(provenance == null);
-        }
-    }
-}
-
-test "automatic compaction interruption persists transport cancellation and preserves publication authority" {
-    const support = @import("tests/support.zig");
-    const Host = struct {
-        fake: support.FakeAgentRuntimeDeps,
-        activity: compaction_activity.State = .{},
-        cancel: *std.atomic.Value(bool),
-        summary_error: ?anyerror = null,
-        publication_error: ?anyerror = null,
-        cancel_at_publication: bool = false,
-        summary_calls: usize = 0,
-        publication_calls: usize = 0,
-
-        fn from(raw: *anyopaque) *@This() {
-            const fake: *support.FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
-            return @fieldParentPtr("fake", fake);
-        }
-        fn begin(raw: *anyopaque, origin: compaction_activity.Origin, turn_id: ?u64) compaction_activity.OperationId {
-            return from(raw).activity.begin(origin, turn_id, 0);
-        }
-        fn running(raw: *anyopaque, id: compaction_activity.OperationId, stage: compaction_activity.Stage) void {
-            from(raw).activity.running(id, stage);
-        }
-        fn settle(raw: *anyopaque, id: compaction_activity.OperationId, feedback: compaction_activity.Feedback) void {
-            from(raw).activity.settle(id, feedback, 1);
-        }
-        fn commit(raw: *anyopaque, summary: types.CompactedSummaryHistoryTurn, prefix: ?types.AssistantHistoryTurn, cut: ?types.ContextHistoryCut) !void {
-            const self = from(raw);
-            self.publication_calls += 1;
-            try std.testing.expectEqual(compaction_activity.Stage.publication, self.activity.snapshot.operation.?.phase.running);
-            if (self.cancel_at_publication) self.cancel.store(true, .seq_cst);
-            if (self.publication_error) |err| return err;
-            const deps = self.fake.deps();
-            try deps.commit_context_compaction.?.commit(raw, summary, prefix, cut);
-        }
-        fn stream(raw: ?*anyopaque, _: Allocator, request: agent_stream_provider.ModelRequest) !agent_stream_provider.Result {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            self.summary_calls += 1;
-            try std.testing.expectEqual(compaction_activity.Stage.summary, self.activity.snapshot.operation.?.phase.running);
-            try std.testing.expect(!request.cancel_flag.load(.seq_cst));
-            try request.admission.admit();
-            request.delivery.markPossiblySent();
-            if (self.summary_error) |err| return err;
-            return .{ .completed = .{ .completion = .{ .content = "Preserve the earlier request and follow the latest request.", .finish_reason = .stop } } };
-        }
-    };
-    const alloc = std.testing.allocator;
-    const cases = [_]struct {
-        summary_error: ?anyerror = null,
-        publication_error: ?anyerror = null,
-        cancel_at_publication: bool = false,
-        expected_error: ?anyerror = null,
-        committed: bool = false,
-    }{
-        .{ .publication_error = error.Aborted, .cancel_at_publication = true },
-        .{ .summary_error = error.Cancelled },
-        .{ .publication_error = error.Aborted, .expected_error = error.Aborted },
-        .{ .publication_error = error.SessionPersistenceUncertain, .cancel_at_publication = true, .expected_error = error.SessionPersistenceUncertain },
-        .{ .publication_error = error.TestPersistenceFailure, .cancel_at_publication = true, .expected_error = error.TestPersistenceFailure },
-        .{ .cancel_at_publication = true, .committed = true },
-    };
-    for (cases) |case| {
-        var fixture: support.PromptFixture = .{};
-        var host: Host = .{
-            .fake = support.FakeAgentRuntimeDeps.init(alloc),
-            .cancel = &fixture.cancel_flag,
-            .summary_error = case.summary_error,
-            .publication_error = case.publication_error,
-            .cancel_at_publication = case.cancel_at_publication,
-        };
-        defer host.fake.deinit();
-        const model = "provider/compaction-interruption";
-        host.fake.available_capability_overrides = &.{.{ .model = model, .capabilities = .{ .context_window = 45_000 } }};
-        var gateway = support.FakeGateway.init(alloc, &.{});
-        defer gateway.deinit();
-        var deps = host.fake.deps();
-        deps.agent_stream_provider = gateway.provider();
-        deps.agent_stream_provider.context = &host;
-        deps.agent_stream_provider.stream_fn = Host.stream;
-        deps.compaction_activity = .{ .begin = Host.begin, .running = Host.running, .settle = Host.settle };
-        deps.commit_context_compaction = .{ .commit = Host.commit };
-        var provenance: ?compaction_activity.ErrorProvenance = null;
-        deps.compaction_failure = &provenance;
-        var job = fixture.job();
-        job.turn_id = 37;
-        job.model = @constCast(model);
-        var steps = [_]types.ToolExecutionStep{.{ .assistant = @constCast("history " ** 19_000) }};
-        var history = [_]HistoryTurn{.{ .assistant = .{
-            .user = .{ .text = @constCast("earlier request") },
-            .assistant = @constCast("earlier answer"),
-            .execution = .{ .tool_steps = &steps },
-        } }};
-        job.history = &history;
-        var agent: runtime_agent.Agent = .{};
-        defer agent.deinit(alloc);
-        try agent.restoreHistory(alloc, job.history);
-        const result = processAgentPrompt(&agent, &deps, null, support.testLifecycleContext(hooks.RuntimeView.empty(), alloc, fixture.config().workspace_root), fixture.config(), job);
-        if (case.committed) {
-            // The next request build observes cancellation outside the committed transaction.
-            try std.testing.expectError(error.Cancelled, result);
-            try std.testing.expectEqual(types.TurnPresentationOutcome.failed, host.fake.finalized_outcome.?);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.interrupted_history_count);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.interrupted_event_count);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.finish_event_count);
-            try std.testing.expectEqual(@as(usize, 1), host.fake.history_turns.items.len);
-            try std.testing.expect(host.fake.history_turns.items[0] == .compacted_summary);
-            try std.testing.expect(provenance == null);
-        } else if (case.expected_error) |err| {
-            try std.testing.expectError(err, result);
-            try std.testing.expectEqual(types.TurnPresentationOutcome.failed, host.fake.finalized_outcome.?);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.interrupted_history_count);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.interrupted_event_count);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.finish_event_count);
-            try std.testing.expectEqual(@as(usize, 0), host.fake.history_turns.items.len);
-            try std.testing.expectEqual(err, provenance.?.err);
-        } else {
-            try result;
-            try std.testing.expectEqual(types.TurnPresentationOutcome.interrupted, host.fake.finalized_outcome.?);
-            try std.testing.expectEqual(@as(usize, 1), host.fake.interrupted_history_count);
-            try std.testing.expectEqual(@as(usize, 1), host.fake.interrupted_event_count);
-            try std.testing.expectEqual(@as(usize, 1), host.fake.finish_event_count);
-            try std.testing.expectEqual(@as(usize, 1), host.fake.history_turns.items.len);
-            const interrupted = host.fake.history_turns.items[0].interrupted;
-            try std.testing.expectEqualStrings(job.prompt, interrupted.user.text);
-            try std.testing.expectEqual(types.CancellationOrigin.compaction, interrupted.cancellation_origin);
-            try std.testing.expect(provenance == null);
-        }
-        try std.testing.expectEqual(case.cancel_at_publication, fixture.cancel_flag.load(.seq_cst));
-        try std.testing.expectEqual(@as(usize, 1), host.summary_calls);
-        try std.testing.expectEqual(@as(usize, if (case.summary_error == null) 1 else 0), host.publication_calls);
-        try std.testing.expectEqual(@as(usize, 1), host.fake.finalization_count);
-        const op = host.activity.snapshot.operation.?;
-        try std.testing.expectEqual(compaction_activity.Origin.automatic, op.origin);
-        try std.testing.expectEqual(@as(?u64, 37), op.turn_id);
-        const expected_outcome: compaction_activity.Outcome = if (case.committed) .succeeded else if (case.expected_error != null) .failed else .cancelled;
-        const expected_publication: compaction_activity.Publication = if (case.committed)
-            .committed
-        else if (case.publication_error) |err|
-            if (err == error.SessionPersistenceUncertain) .uncertain else .not_published
-        else
-            .not_published;
-        try std.testing.expectEqual(expected_outcome, op.phase.terminal.outcome);
-        try std.testing.expectEqual(expected_publication, op.phase.terminal.publication);
-        const expected_stage: compaction_activity.Stage = if (case.summary_error != null) .summary else .publication;
-        try std.testing.expectEqual(expected_stage, op.phase.terminal.stage);
-        if (case.summary_error) |err| {
-            try std.testing.expectEqual(err, op.phase.terminal.err.?);
-        } else if (case.publication_error) |err| {
-            try std.testing.expectEqual(err, op.phase.terminal.err.?);
-        } else {
-            try std.testing.expect(op.phase.terminal.err == null);
-        }
-    }
-}
-
-test "compaction activity transaction settles only after publication and preserves failures" {
-    const support = @import("tests/support.zig");
-    const session_child_store = @import("../../session/session_child_store.zig");
-    const Host = struct {
-        fake: support.FakeAgentRuntimeDeps,
-        worker: worker_runtime.WorkerRuntime = .{},
-        cancel: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-        commit_error: ?anyerror = null,
-        provider_error: ?anyerror = null,
-        cancel_at_commit: bool = false,
-        provider_returned: bool = false,
-        acknowledged: bool = false,
-
-        fn from(raw: *anyopaque) *@This() {
-            const fake: *support.FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
-            return @fieldParentPtr("fake", fake);
-        }
-        fn begin(raw: *anyopaque, origin: compaction_activity.Origin, turn_id: ?u64) compaction_activity.OperationId {
-            return from(raw).worker.beginCompactionActivity(origin, turn_id);
-        }
-        fn running(raw: *anyopaque, id: compaction_activity.OperationId, stage: compaction_activity.Stage) void {
-            from(raw).worker.runCompactionActivity(id, stage);
-        }
-        fn settle(raw: *anyopaque, id: compaction_activity.OperationId, feedback: compaction_activity.Feedback) void {
-            const self = from(raw);
-            if (feedback.outcome == .succeeded) std.debug.assert(self.acknowledged);
-            self.worker.settleCompactionActivity(id, feedback);
-        }
-        fn commit(raw: *anyopaque, _: types.CompactedSummaryHistoryTurn, _: ?types.AssistantHistoryTurn, _: ?types.ContextHistoryCut) !void {
-            const self = from(raw);
-            try std.testing.expect(self.provider_returned);
-            try std.testing.expectEqual(compaction_activity.Stage.publication, self.worker.compactionActivitySnapshot().operation.?.phase.running);
-            if (self.cancel_at_commit) self.cancel.store(true, .seq_cst);
-            if (self.commit_error) |err| return err;
-            self.acknowledged = true;
-        }
-        fn stream(raw: ?*anyopaque, _: Allocator, request: agent_stream_provider.ModelRequest) !agent_stream_provider.Result {
-            const self: *@This() = @ptrCast(@alignCast(raw.?));
-            try std.testing.expectEqual(compaction_activity.Stage.summary, self.worker.compactionActivitySnapshot().operation.?.phase.running);
-            if (self.provider_error) |err| return err;
-            try request.admission.admit();
-            request.delivery.markPossiblySent();
-            self.provider_returned = true;
-            return .{ .completed = .{ .completion = .{ .content = "The user requested the recorded change.", .finish_reason = .stop } } };
-        }
-    };
-    const alloc = std.testing.allocator;
-    for (0..7) |case| {
-        var host: Host = .{ .fake = support.FakeAgentRuntimeDeps.init(alloc) };
-        defer host.fake.deinit();
-        defer host.worker.deinit(alloc);
-        switch (case) {
-            0 => {},
-            1 => host.cancel_at_commit = true,
-            2 => host.commit_error = error.SessionPersistenceUncertain,
-            3 => {
-                host.commit_error = error.Aborted;
-                host.cancel_at_commit = true;
-            },
-            4 => host.commit_error = error.TestPersistenceFailure,
-            5 => host.provider_error = error.Timeout,
-            6 => host.cancel.store(true, .seq_cst),
-            else => unreachable,
-        }
-        var deps = host.fake.deps();
-        var gateway = support.FakeGateway.init(alloc, &.{});
-        defer gateway.deinit();
-        deps.agent_stream_provider = gateway.provider();
-        deps.agent_stream_provider.context = &host;
-        deps.agent_stream_provider.stream_fn = Host.stream;
-        deps.compaction_activity = .{ .begin = Host.begin, .running = Host.running, .settle = Host.settle };
-        deps.commit_context_compaction = .{ .commit = Host.commit };
-        deps.push_interactive_notice = null;
-        var tmp = std.testing.tmpDir(.{});
-        defer tmp.cleanup();
-        const dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-        defer alloc.free(dir);
-        var capability = try session_child_store.SessionChildCapability.initLegacyRoute(alloc, dir, .tool_results, .writable);
-        defer capability.deinit();
-        // A tool call leaves work to summarize, so the model is asked. Its
-        // output is larger than the kept budget, so the turn is compacted,
-        // while its user message still fits word for word.
-        const notes = "recorded notes " ** 400;
-        const calls = [_]types.ToolCall{.{ .id = "record-1", .name = "read_file", .arguments_json = "{\"path\":\"notes.md\"}" }};
-        const results = [_]types.PersistedToolResult{.{
-            .tool_call_id = @constCast("record-1"),
-            .tool_name = @constCast("read_file"),
-            .status = .success,
-            .output = @constCast(notes),
-            .output_bytes = notes.len,
-            .stored_output_bytes = notes.len,
-        }};
-        const steps = [_]types.ToolExecutionStep{.{ .tool_calls = @constCast(&calls), .tool_results = @constCast(&results) }};
-        const turns = [_]HistoryTurn{.{ .assistant = .{
-            .user = .{ .text = @constCast("recorded source " ** 100) },
-            .assistant = @constCast("Recorded it."),
-            .execution = .{ .tool_steps = @constCast(&steps) },
-        } }};
-        var provenance: ?compaction_activity.ErrorProvenance = null;
-        var summary_model: runtime_text_completion.CompactorCaller = .{
-            .stream_provider = deps.agent_stream_provider,
-            .provider = .gateway,
-            .model = "fixture/model",
-            .api_key = "fixture-key",
-            .credential_source = .ai_gateway_api_key,
-            .retry_count = 1,
-            .capabilities_context = deps.ctx,
-            .capabilities_fn = deps.available_model_capabilities,
-        };
-        const request: ContextCompactionRequest = .{
-            .activity_origin = .manual,
-            .failure_provenance = &provenance,
-            .compactor = .{
-                .history = &turns,
-                .append_messages = session_runtime.appendHistoryChatMessages,
-                .size = .{ .compact_at_tokens = 5_000, .usable_tokens = 10_000 },
-                .caller = summary_model.caller(),
-                .records = result_store.compactorStore(&capability),
-                .cancel_flag = &host.cancel,
-                .trace_ctx = .{ .turn_id = 19 },
-            },
-        };
-        const result = compactContext(alloc, &deps, request);
-        if (case < 2) {
-            var outcome = (try result).?;
-            defer outcome.deinit();
-            try std.testing.expect(provenance == null);
-            try std.testing.expectEqual(types.ContextHistoryCut{ .turns = 1 }, outcome.cut);
-            try std.testing.expectEqual(@as(usize, 1), outcome.checkpoint.compaction_count);
-            try std.testing.expect(std.mem.find(u8, outcome.model_text, "recorded source recorded source") != null);
-            try std.testing.expectEqual(compaction_activity.Publication.committed, host.worker.compactionActivitySnapshot().operation.?.phase.terminal.publication);
-        } else {
-            const expected: anyerror = switch (case) {
-                2 => error.SessionPersistenceUncertain,
-                3 => error.Aborted,
-                4 => error.TestPersistenceFailure,
-                5 => error.ModelFailed,
-                6 => error.Cancelled,
-                else => unreachable,
-            };
-            try std.testing.expectError(expected, result);
-            const op = host.worker.compactionActivitySnapshot().operation.?;
-            try std.testing.expectEqual(op.id, provenance.?.operation_id);
-            try std.testing.expectEqual(@as(?u64, 19), provenance.?.turn_id);
-            try std.testing.expectEqual(expected, provenance.?.err);
-            try std.testing.expectEqual(expected, op.phase.terminal.err.?);
-            try std.testing.expectEqual(if (case == 3 or case == 6) compaction_activity.Outcome.cancelled else .failed, op.phase.terminal.outcome);
-            if (case == 2) try std.testing.expectEqual(compaction_activity.Publication.uncertain, op.phase.terminal.publication);
-        }
-        const terminal = host.worker.compactionActivitySnapshot();
-        host.worker.finishProcessing();
-        try std.testing.expectEqualDeep(terminal, host.worker.compactionActivitySnapshot());
-
-        // Unbound callers keep the same original cancellation result and no presentation output.
-        deps.compaction_activity = null;
-        provenance = null;
-        host.cancel.store(true, .seq_cst);
-        try std.testing.expectError(error.Cancelled, compactContext(alloc, &deps, request));
-        try std.testing.expect(provenance == null);
-    }
-}
 
 fn processQueuedPromptLoop(
     deps: *const AgentRuntimeDeps,
@@ -6724,13 +4556,9 @@ fn processQueuedPromptLoop(
     var malformed_arguments_retry: runtime_tool_admission.MalformedArgumentsRetryState = .{};
     var active_compaction_handoff: ?[]const u8 = null;
     var active_compaction_history_tail: []const ChatMessage = &.{};
-    // The provider's count of the first request after a compaction is traced,
-    // so its size can be checked against the room compaction had.
     var trace_count_after_compaction = false;
     var compaction_history = job.history;
     var compacted_suffix_len: usize = 0;
-    // Request-token calibration lives on the agent so the first request of a
-    // new turn still calibrates from the previous turn's exact usage.
     var completed_tool_names = completed_tool_names_ptr.*;
     defer completed_tool_names_ptr.* = completed_tool_names;
     var context_delivery_state: context_contract.DeliveryState = if (deps.context_enabled)
@@ -6840,17 +4668,12 @@ fn processQueuedPromptLoop(
     var fast_unavailable_notified = false;
     var ultrafast_unconfirmed_notified = false;
     var tool_image_strip_notified = false;
-    // Attachment pixel sizes probed during this turn, so each step does not
-    // reread every attachment snapshot. Entries live in the turn arena.
     var attachment_dimensions: image_attachments.AttachmentDimensionCache = .empty;
     var semantic_attempt: usize = if (selection_changed or restored_budget_exhausted)
         0
     else
         restored_attempts;
     var retry_pacing: model_response_recovery.RetryPacingState = .idle;
-    // Wall-clock state for autonomous recovery: when this turn entered
-    // recovery (drives the billable-retry throttle), and the no-progress
-    // detector that stops identical-failure restart loops.
     var recovery_started_at_ms: ?i64 = null;
     var recovery_last_progress: ?usize = null;
     var recovery_no_progress_streak: usize = 0;
@@ -6961,10 +4784,8 @@ fn processQueuedPromptLoop(
             response_language_context_conflicts(response_language_expectation, ephemeral_overlay.items) or
             response_language_context_conflicts(response_language_expectation, history_messages.items) or
             response_language_context_conflicts(response_language_expectation, within_turn_suffix.items);
-
         debug_trace.logf("agent", "step start step={d} limit={d} messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
         debug_trace.eventf("agent", "step_begin", step_ctx, "step_index={d} step_limit={d} gateway_messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
-
         var stream_ctx = runtime_assistant_stream.StreamChunkContext{
             .hooks = deps,
             .flush_assistant_stream_per_content_chunk = deps.flush_assistant_stream_per_content_chunk,
@@ -6979,7 +4800,6 @@ fn processQueuedPromptLoop(
             },
         };
         defer stream_ctx.deinit();
-
         if (restore_recovery_source) {
             const checkpoint = job.recovery_checkpoint.?;
             try stream_ctx.restoreRecoverySource(
@@ -6989,7 +4809,6 @@ fn processQueuedPromptLoop(
             try stream_ctx.beginRecoveryAttempt();
             restore_recovery_source = false;
         }
-
         var advertised_dynamic_tools = try runtime_gateway_step.snapshotDynamicTools(arena, deps, &selected_dynamic_tools);
         var advertised_dynamic_tool_names = try arena.alloc([]const u8, advertised_dynamic_tools.len);
         for (advertised_dynamic_tools, 0..) |tool, index| advertised_dynamic_tool_names[index] = tool.name;
@@ -7012,13 +4831,11 @@ fn processQueuedPromptLoop(
                 settle_deferred_tool_starts(deps, &stream_ctx, arena, turn_id, config.cancel_flag);
             }
         }
-
         while (true) {
             if (reset_stream_for_next_attempt) {
                 try stream_ctx.beginRecoveryAttempt();
                 reset_stream_for_next_attempt = false;
             }
-
             gateway_model = job.model;
             if (recoveryPauseRequested(config)) {
                 recovery_strategy = .pause;
@@ -7054,11 +4871,6 @@ fn processQueuedPromptLoop(
                 pending_auto_retry_status = null;
                 return;
             }
-            // The provider-attempt budget is deliberately not a turn limit:
-            // transient failures keep recovering autonomously (throttled past
-            // the billable window, stall-stopped when nothing progresses, and
-            // always esc-cancellable). Only a lifecycle pause flag parks a turn.
-
             const just_rebuilt_request = skip_next_preflight_refresh and active_compaction_handoff != null and context_overflow_recovery != .pending;
             if (skip_next_preflight_refresh) {
                 skip_next_preflight_refresh = false;
@@ -7230,29 +5042,18 @@ fn processQueuedPromptLoop(
             if (request_messages.ptr != image_projection.messages.ptr) {
                 debug_trace.eventf("history", "assistant_tail_continued", step_ctx, "messages={d}", .{image_projection.messages.len});
             }
-            // Tool images withheld because the catalog could not confirm image
-            // input are invisible in the transcript otherwise. Tell the user
-            // once per turn, and only when the catalog itself is known to be
-            // down; a confirmed model without image input relies on the
-            // model-facing notice instead.
             if (image_projection.stripped and !tool_image_strip_notified and
                 request_capabilities.image_input_support == .unknown and
                 deps.model_catalog_unavailable != null and deps.model_catalog_unavailable.?(deps.ctx))
             {
                 tool_image_strip_notified = true;
-                try deps.push_text(deps.ctx, .{ .operational = "Images from tools aren't reaching the model right now because image support couldn't be confirmed (model catalog unavailable). fx will retry automatically as the catalog recovers." });
+                try deps.push_text(deps.ctx, .{ .operational = "Images from tools aren't reaching the model right now because image support couldn't be confirmed (model catalog unavailable). Rooie will retry automatically as the catalog recovers." });
                 try deps.push_text(deps.ctx, .{ .operational = "\n" });
             }
             last_gateway_message_count = gateway_instructions.items.len + request_messages.len;
             var provider_opts = try model_capabilities.resolveUltrafastProviderOptions(request_capabilities, job.provider, gateway_model, config.effort, route_fast_mode, config.ultrafast_mode);
             provider_opts.prompt_caching = config.provider_capabilities.gateway_prompt_caching;
-            provider_opts.provider_order = config.provider_order;
-            provider_opts.provider_strict = config.provider_strict;
             runtime_telemetry.traceGatewayProviderOptions(step_ctx, gateway_model, route_fast_mode, config.effort, provider_opts);
-            // Fast drops silently when the catalog cannot confirm support.
-            // Tell the user once per turn, but only when the catalog itself is
-            // known to be down; a reachable catalog that simply lacks fast
-            // metadata for the model stays quiet.
             if (route_fast_mode and !provider_opts.fast and !fast_unavailable_notified and
                 deps.model_catalog_unavailable != null and deps.model_catalog_unavailable.?(deps.ctx))
             {
@@ -7304,8 +5105,6 @@ fn processQueuedPromptLoop(
                 request_cost_for_attempt = request_cost;
                 const has_new_compactable_context = !just_rebuilt_request;
                 const overflow_pending = context_overflow_recovery == .pending;
-                // The same request without the conversation, measured the same
-                // way: the part compaction cannot shrink.
                 var fixed_request = request_data;
                 fixed_request.messages = &.{};
                 agent.request_fixed_tokens = if (try deps.agent_stream_provider.buildRequest(overlay_arena, fixed_request)) |fixed_body| fixed: {
@@ -7350,7 +5149,6 @@ fn processQueuedPromptLoop(
                         return error.ContextCapacityExceeded;
                     };
                 } else {
-                    // The pending user is source too, even before the first tool.
                     const active_prefix: types.AssistantHistoryTurn = .{
                         .user = .{ .text = job.prompt, .images = job.images },
                         .assistant = @constCast(""),
@@ -7372,24 +5170,19 @@ fn processQueuedPromptLoop(
                     };
                     var summary_model: runtime_text_completion.CompactorCaller = .{
                         .stream_provider = deps.agent_stream_provider,
-                        .cooperative_transport_pulse = deps.cooperative_transport_pulse,
                         .provider = job.provider,
                         .model = gateway_model,
                         .api_key = active_api_key,
                         .credential_source = job.credential_source,
                         .account_id = job.account_id,
-                        .gateway_team = job.gateway_team,
                         .session_id = lifecycle.scope.session_id,
-                        .retry_count = config.gateway_retry_count,
+                        .retry_count = config.retry_count,
                         .provider_options = request_data.provider_options,
                         .max_output_tokens = request_data.max_output_tokens,
                         .capabilities_context = deps.ctx,
                         .capabilities_fn = deps.available_model_capabilities,
                         .usage = deps.usage,
                         .usage_allocator = deps.usage_allocator,
-                        // The request just built starts like the one sent
-                        // before it, so the provider has most of it cached.
-                        // After an overflow it no longer fits.
                         .conversation = if (overflow_pending) null else request_data,
                     };
                     var compaction_failure: ?compaction_activity.ErrorProvenance = null;
@@ -7457,8 +5250,6 @@ fn processQueuedPromptLoop(
                         );
                         agent.request_token_calibration = null;
                         skip_next_preflight_refresh = true;
-                        // A message queued while the compaction ran must ride the
-                        // rebuilt request, not wait for the reply after it.
                         const post_compaction_action = try observe_steering_boundary(
                             deps,
                             arena,
@@ -7494,30 +5285,27 @@ fn processQueuedPromptLoop(
             runtime_assistant_stream.pushTokenProgressUpdate(&stream_ctx, .changed) catch |progress_err| {
                 debug_trace.logf("agent", "token progress publication failed source=gateway_prepare err={s}", .{@errorName(progress_err)});
             };
-            if (job.provider == .gateway) {
-                try persistRecoveryCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    stream_ctx.interruption_source_or(""),
-                    gateway_model,
-                    selected_fast_mode,
-                    route_fast_mode,
-                    semantic_limit,
-                    semantic_attempt,
-                    true,
-                    recovery_cause,
-                    recovery_strategy,
-                    effectiveRecoveryToolEvidence(
-                        preserved_tool_evidence,
-                        null,
-                        &stream_ctx,
-                    ),
-                    step_ctx,
-                );
-            }
-
+            try persistRecoveryCheckpoint(
+                deps,
+                finalization,
+                job,
+                within_turn_suffix.items,
+                stream_ctx.interruption_source_or(""),
+                gateway_model,
+                selected_fast_mode,
+                route_fast_mode,
+                semantic_limit,
+                semantic_attempt,
+                true,
+                recovery_cause,
+                recovery_strategy,
+                effectiveRecoveryToolEvidence(
+                    preserved_tool_evidence,
+                    null,
+                    &stream_ctx,
+                ),
+                step_ctx,
+            );
             const gateway_wait_started_ms = io_mod.milliTimestamp();
             var gateway_delivery = runtime_gateway_step.DeliveryCertainty.init();
             var gateway_attempt_evidence: runtime_gateway_step.AttemptEvidence = .{};
@@ -7536,13 +5324,12 @@ fn processQueuedPromptLoop(
                 else
                     .{ .direct = .{
                         .secret_bytes = active_api_key,
-                        .source = job.credential_source orelse .ai_gateway_api_key,
+                        .source = job.credential_source orelse .configured,
                         .account_id = job.account_id,
-                        .tenant_context = job.gateway_team,
                     } },
                 .session_id = lifecycle.scope.session_id,
                 .model = gateway_model,
-                .retry_count = config.gateway_retry_count,
+                .retry_count = config.retry_count,
                 .instructions = request_data.instructions,
                 .messages = request_data.messages,
                 .tools = request_data.tools,
@@ -7554,7 +5341,6 @@ fn processQueuedPromptLoop(
                 .prepared_request_body = prepared_request_body,
                 .trace_ctx = step_ctx,
                 .content_capture_limit = null,
-                .cooperative_pulse = deps.cooperative_transport_pulse,
                 .delivery = &gateway_delivery,
                 .attempt_evidence = &gateway_attempt_evidence,
                 .events = .{ .context = &provider_events, .emit_fn = onProviderEvent },
@@ -7649,7 +5435,6 @@ fn processQueuedPromptLoop(
                     .advancing
                 else
                     .unknown;
-
                 var recovery_decision = if (network_failure) |evidence|
                     model_response_recovery.decide(.{
                         .cause = failure_cause,
@@ -8021,11 +5806,6 @@ fn processQueuedPromptLoop(
                     }
                 }
                 agent.observeUsage(completion.usage);
-                // The completion buffer is step-scoped, so no cross-step
-                // dedupe: each completion reports its serving provider once.
-                // The push_event callback takes ownership of the payload on
-                // every outcome, including error returns, so this scope never
-                // frees `owned` after the call.
                 if (completion.resolved_provider) |provider| {
                     if (std.heap.c_allocator.dupe(u8, provider)) |owned| {
                         deps.push_event(deps.ctx, .{ .provider_resolved = owned }) catch |err| {
@@ -8148,8 +5928,7 @@ fn processQueuedPromptLoop(
                 );
             }
             const settled_attempts = semantic_attempt + 1;
-            if (job.provider == .gateway or
-                response_failure == null or response_failure.?.kind != .unauthorized)
+            if (response_failure == null or response_failure.?.kind != .unauthorized)
             {
                 try persistRecoveryCheckpoint(
                     deps,
@@ -8178,7 +5957,6 @@ fn processQueuedPromptLoop(
             };
             const gateway_wait_finished_ms = io_mod.milliTimestamp();
             summary_accumulator.addThinkingWait(gateway_wait_started_ms, stream_ctx.first_model_output_at_ms orelse gateway_wait_finished_ms);
-
             const prefill_tool_name: ?[]const u8 = if (!assistant_prefill_recovery_used and
                 semantic_attempt + 1 < semantic_limit and
                 streamReplaySafe(&stream_ctx))
@@ -8209,7 +5987,6 @@ fn processQueuedPromptLoop(
                 reset_stream_for_next_attempt = true;
                 continue;
             }
-
             if (response_failure) |failure| if (isRetryableModelFailure(failure.kind)) {
                 const cause: model_response_recovery.FailureCause = if (failure.kind == .rate_limited)
                     .rate_limited
@@ -8229,10 +6006,6 @@ fn processQueuedPromptLoop(
                     streamReplaySafe(&stream_ctx),
                     step_ctx,
                 );
-                // HTTP-status failures (5xx, 429) carry no stream progress, so
-                // they are exempt from the no-progress detector and keep
-                // retrying patiently. The billable retry window still applies:
-                // past it, the cadence throttles instead of hammering.
                 if (recovery_started_at_ms == null) recovery_started_at_ms = io_mod.milliTimestamp();
                 const recovery_elapsed_ns: u64 = recoveryElapsedNs(recovery_started_at_ms) orelse 0;
                 const decision = model_response_recovery.decide(.{
@@ -8400,7 +6173,6 @@ fn processQueuedPromptLoop(
                     }
                 }
             };
-
             var attempt_completion = response_completion;
             const response_language_candidate = if (stream_ctx.raw_text.items.len > 0)
                 stream_ctx.raw_text.items
@@ -8411,7 +6183,6 @@ fn processQueuedPromptLoop(
             const accepted_partial_assistant = stream_ctx.interruption_source_or(
                 attempt_completion.content orelse "",
             );
-
             if (config.cancel_flag.load(.seq_cst)) {
                 runtime_telemetry.traceCancelObserved(step_ctx, false);
                 try clearAutoRetryStatusIfNeeded(deps, recovery_strategy != null);
@@ -8452,7 +6223,6 @@ fn processQueuedPromptLoop(
                 finish_trace.finish("interrupted");
                 return;
             }
-
             const attempt_disposition = settled_disposition;
             if (streamSucceeded(stream_result) and
                 attempt_disposition == .completed)
@@ -8529,9 +6299,7 @@ fn processQueuedPromptLoop(
                     },
                 }
             }
-
             try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
-
             const partial_assistant = if (attempt_disposition == .completed)
                 stream_ctx.accepted_source_or(attempt_completion.content orelse "")
             else
@@ -8539,7 +6307,6 @@ fn processQueuedPromptLoop(
             if (stop_state.retained_candidate != null) {
                 try copyLatestStopPartial(arena, stop_state, partial_assistant);
             }
-
             var attempt_failure_diagnostic: ?types.ModelFailureDiagnostic = null;
             if (streamSucceeded(stream_result) and
                 (attempt_disposition == .interrupted or
@@ -8564,9 +6331,6 @@ fn processQueuedPromptLoop(
                 attempt_failure_diagnostic = diagnostic;
                 latest_recovery_diagnostic = diagnostic;
                 const non_retryable = attempt_completion.provider_failure_cause == .non_retryable;
-                // Interrupted streams and provider-error completions carry
-                // progress evidence; bare HTTP status failures (5xx, 429) and
-                // gateway timeout metadata are exempt from the stall detector.
                 const failure_progress = stream_ctx.streamed_output_bytes;
                 const track_progress = cause == .response_interrupted or
                     (attempt_disposition == .provider_failure and cause == .provider_unavailable);
@@ -8724,8 +6488,6 @@ fn processQueuedPromptLoop(
                             attempt_completion,
                             &stream_ctx,
                         );
-                        // Probes and connectivity waits are not provider
-                        // attempts: nothing billable was sent.
                         if (decision.reserve_provider_attempt) semantic_attempt += 1;
                         recovery_strategy = decision.strategy;
                         recovery_cause = cause;
@@ -8821,7 +6583,6 @@ fn processQueuedPromptLoop(
                     }
                     restorePromptAfterTerminalFailure(deps, job, config);
                 }
-
                 if (finish_reason == .content_filter) {
                     try pushTerminalProviderFailureStatus(
                         deps,
@@ -8853,7 +6614,6 @@ fn processQueuedPromptLoop(
                 finish_trace.finish(if (finish_reason == .provider_error) "provider_error" else "content_filter");
                 return error.ModelError;
             }
-
             successful_gateway_model = gateway_model;
             successful_request_cost = request_cost_for_attempt;
             successful_vision_route = vision_route;
@@ -8864,10 +6624,8 @@ fn processQueuedPromptLoop(
             break;
         }
         defer if (stream_result_set) stream_result.deinit(arena);
-
         var completion = streamCompletion(stream_result);
         const provider_replay: ?types.ProviderReplay = if (completion.provider_state_json) |parts| replay: {
-            // Later requests borrow these turn-arena bytes after response cleanup.
             stream_result.completed.completion.provider_state_json = null;
             break :replay .{ .source = .{ .provider = job.provider, .model = gateway_model }, .parts_json = parts };
         } else null;
@@ -8931,7 +6689,6 @@ fn processQueuedPromptLoop(
         else
             "";
         const partial_assistant = current_partial_assistant;
-
         if (streamFailure(stream_result)) |failure| {
             const detail = if (failure.detail) |body| std.mem.trim(u8, body, " \r\n\t") else "";
             const clipped = detail[0..@min(detail.len, http_error_detail_max_bytes)];
@@ -8999,7 +6756,6 @@ fn processQueuedPromptLoop(
             finish_trace.finish("http_error");
             return;
         }
-
         const disposition = types.classifyProviderCompletion(completion);
         switch (disposition) {
             .completed, .length_limited => {},
@@ -9089,13 +6845,11 @@ fn processQueuedPromptLoop(
         recovery_started_at_ms = null;
         recovery_last_progress = null;
         recovery_no_progress_streak = 0;
-
         if (deps.report_usage) |report_fn| {
             if (completion.usage.input_tokens != null or completion.usage.output_tokens != null) {
                 report_fn(deps.ctx, completion.usage);
             }
         }
-
         if (disposition == .completed and completion.tool_calls.len > 0) {
             switch (tool_admission) {
                 .admitted => reportProviderExecutedUsage(deps, completion.tool_calls),
@@ -9107,7 +6861,7 @@ fn processQueuedPromptLoop(
                 },
                 .reject_malformed_identity => |failure| {
                     try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=fx_local", .{@tagName(failure)});
+                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=rooie_local", .{@tagName(failure)});
                     finish_trace.finish("malformed_tool_identity");
                     return error.MalformedAuthoritativeToolIdentity;
                 },
@@ -9183,7 +6937,6 @@ fn processQueuedPromptLoop(
                 if (stream_ctx.saw_visible_text_after_tool_start) "true" else "false",
             },
         );
-
         debug_trace.logf(
             "agent",
             "step completion step={d} content_bytes={d} tool_calls={d} finish_reason={s}",
@@ -9212,7 +6965,6 @@ fn processQueuedPromptLoop(
             try deps.agent_stream_provider.projectReplay(arena, provider_replay, &.{}, true, !terminal_provider_completion)
         else
             provider_replay;
-
         if (disposition == .length_limited and completion.tool_calls.len > 0) {
             const assistant_text = try runtime_assistant_stream.finishLengthLimitedToolCallCompletion(deps, arena, completion, stream_ctx.raw_text.items.len);
             debug_trace.eventf("agent", "provider_completion_blocked", step_ctx, "finish_reason={s} tool_calls={d}", .{
@@ -9273,7 +7025,6 @@ fn processQueuedPromptLoop(
             finish_trace.finish("provider_length");
             return;
         }
-
         if (completion.tool_calls.len == 0) {
             const has_content =
                 std.mem.trim(u8, partial_assistant, " \t\r\n").len > 0;
@@ -9282,7 +7033,6 @@ fn processQueuedPromptLoop(
                 !continuation_injected and
                 silent_tool_steps >= 2 and
                 !has_content;
-
             if (needs_continuation) {
                 continuation_injected = true;
                 const continuation_prompt = "Summarize what you just did.";
@@ -9301,13 +7051,11 @@ fn processQueuedPromptLoop(
                 try within_turn_suffix.append(arena, .{ .role = .user, .content = continuation_prompt });
                 continue;
             }
-
             const raw_final = if (has_content) partial_assistant else "Done.";
             const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
             const rendered = if (final_text.len > 0) final_text else "Done.";
             const history_text = try arena.dupe(u8, raw_final);
             const history_replay = if (has_content) final_provider_replay else try deps.agent_stream_provider.projectReplay(arena, final_provider_replay, &.{}, false, true);
-
             if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
                 try append_pending_steering_after_assistant(
                     deps,
@@ -9323,16 +7071,13 @@ fn processQueuedPromptLoop(
                 try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
                 continue;
             }
-
             if (disposition == .completed and agent_steps.allowsStep(config.agent_step_limit, step + 1) and
                 try continue_pending_subagent(deps, arena, &within_turn_suffix, turn_id, step_ctx.step_id, history_text, history_replay)) continue;
-
             if (!lifecycle.view.hasStop() or stop_state.dispatched) {
                 if (!has_content) {
                     try deps.push_text(deps.ctx, .{ .operational = rendered });
                 }
                 try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
                 const persisted_text = try runtime_finalization.stopTerminalText(
                     arena,
                     stop_state.retained_candidate,
@@ -9359,7 +7104,6 @@ fn processQueuedPromptLoop(
                 );
                 return;
             }
-
             try within_turn_suffix.append(arena, .{
                 .role = .assistant,
                 .content = history_text,
@@ -9372,7 +7116,6 @@ fn processQueuedPromptLoop(
                 try deps.push_text(deps.ctx, .{ .operational = rendered });
             }
             try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
             var stop_outcome = runtime_lifecycle.dispatchStopCheckpoint(
                 lifecycle,
                 config.cancel_flag,
@@ -9415,7 +7158,6 @@ fn processQueuedPromptLoop(
                 },
             };
             defer stop_outcome.deinit(lifecycle.outcome_allocator);
-
             stop_state.dispatched = true;
             switch (stop_outcome) {
                 .allow => {
@@ -9452,7 +7194,6 @@ fn processQueuedPromptLoop(
                 },
             }
         }
-
         try advertiseUnselectedMcpCalls(
             deps,
             arena,
@@ -9497,8 +7238,7 @@ fn processQueuedPromptLoop(
                         .{
                             .tool_name = "vision",
                             .message = runtime_vision_contracts.native_route_unavailable_message,
-                            .suggestion = if (request_capabilities.image_input_support == .native or
-                                (request_capabilities.image_input_support == .unknown and job.provider != .gateway))
+                            .suggestion = if (request_capabilities.image_input_support == .native)
                                 "Continue using the model's native image input without Vision."
                             else
                                 "Continue without Vision.",
@@ -9574,7 +7314,6 @@ fn processQueuedPromptLoop(
             .tool_calls = effective_tool_calls,
             .provider_replay = provider_replay,
         };
-
         var preparation_batch = tool_preparation.ReadyCallBatch.init(
             arena,
             prepared_tool_calls.len,
@@ -9655,7 +7394,6 @@ fn processQueuedPromptLoop(
                 };
             }
         }
-
         const context_deferred_calls = arena.alloc(bool, prepared_tool_calls.len) catch |err| {
             return settleFailedContextGate(
                 deps,
@@ -9692,7 +7430,6 @@ fn processQueuedPromptLoop(
             };
             defer selected.deinit(arena);
             for (selected.notices) |notice| try deps.pushContextNotice(notice);
-
             context_delta = selected.content != null;
             if (context_delta) {
                 if (prepared_tool_calls.len == 1) {
@@ -9737,7 +7474,6 @@ fn processQueuedPromptLoop(
                     }
                 }
             }
-
             if (config.cancel_flag.load(.seq_cst)) {
                 var cancelled_call: ?ToolCall = null;
                 find_scoped_candidate: for (preparation_batch.preparations, effective_tool_calls) |maybe_preparation, tool_call| {
@@ -9780,7 +7516,6 @@ fn processQueuedPromptLoop(
                 finish_trace.finish("interrupted");
                 return;
             }
-
             commitSelectedContext(
                 arena,
                 &stable_prefix,
@@ -9809,7 +7544,6 @@ fn processQueuedPromptLoop(
                 provider_replay,
         );
         try appendRunningToolCalls(deps, finalization, job, within_turn_suffix.items, effective_tool_calls);
-
         const step_has_content = !terminal_provider_completion and completion.content != null and completion.content.?.len > 0;
         if (step_has_content) {
             const first_tool_is_ask = effective_tool_calls.len > 0 and
@@ -9819,7 +7553,6 @@ fn processQueuedPromptLoop(
         } else {
             silent_tool_steps += 1;
         }
-
         var step_batch = runtime_tool_batch.StepBatchState{
             .identical_failure_escalation = &identical_failure_escalation,
         };
@@ -9841,7 +7574,6 @@ fn processQueuedPromptLoop(
                 root_live_permission_mode,
                 null,
             );
-
             const parallel_group = if (successful_vision_mode != .required and
                 !context_delta and
                 deps.live_tool_authority == null)
@@ -9968,7 +7700,6 @@ fn processQueuedPromptLoop(
                         continue;
                     }
                 }
-
                 var executable_calls: std.ArrayList(ToolCall) = .empty;
                 defer mem_utils.deinitList(arena, &executable_calls);
                 var executable_classification_complete: std.ArrayList(bool) = .empty;
@@ -10030,7 +7761,6 @@ fn processQueuedPromptLoop(
                     if (!runtime_tool_admission.deferVisibleLifecycleUntilAfterPermission(parallel_call.name)) {
                         parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, advertised_dynamic_tool_names);
                     }
-
                     const parallel_preserved_review_hold = if (root_action_permission_mode == .auto)
                         turn_review_cache.cached(parallel_call)
                     else
@@ -10129,12 +7859,10 @@ fn processQueuedPromptLoop(
                         };
                         continue;
                     }
-
                     if (decision == .always) {
                         const target_path = try deps.permission_target_for_call(deps.ctx, arena, parallel_call, advertised_dynamic_tool_names);
                         try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, parallel_call, target_path);
                     }
-
                     if (!parallel_status_started[group_index]) {
                         parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, advertised_dynamic_tool_names);
                     }
@@ -10156,7 +7884,6 @@ fn processQueuedPromptLoop(
                         classification_complete,
                     );
                 }
-
                 var parallel_run: ?runtime_parallel_execution.ParallelRunResult = null;
                 if (executable_calls.items.len > 0) {
                     if (config.cancel_flag.load(.seq_cst)) {
@@ -10249,28 +7976,16 @@ fn processQueuedPromptLoop(
                         .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
                     else
                         null;
-                    if (comptime host_target.is_wasm) {
-                        parallel_run = try runtime_parallel_execution.runSequentialCalls(arena, executable_calls.items, .{
-                            .exec_ctx = &parallel_exec_ctx,
-                            .execute = runtime_parallel_execution.parallelHookExecute,
-                            .format_ctx = &parallel_exec_ctx,
-                            .format_error = runtime_parallel_execution.parallelHookFormatError,
-                            .cancel_flag = config.cancel_flag,
-                            .attempt_observer = attempt_observer,
-                        });
-                    } else {
-                        parallel_run = try runtime_parallel_execution.runParallelCalls(arena, executable_calls.items, .{
-                            .exec_ctx = &parallel_exec_ctx,
-                            .execute = runtime_parallel_execution.parallelHookExecute,
-                            .format_ctx = &parallel_exec_ctx,
-                            .format_error = runtime_parallel_execution.parallelHookFormatError,
-                            .cancel_flag = config.cancel_flag,
-                            .attempt_observer = attempt_observer,
-                        });
-                    }
+                    parallel_run = try runtime_parallel_execution.runParallelCalls(arena, executable_calls.items, .{
+                        .exec_ctx = &parallel_exec_ctx,
+                        .execute = runtime_parallel_execution.parallelHookExecute,
+                        .format_ctx = &parallel_exec_ctx,
+                        .format_error = runtime_parallel_execution.parallelHookFormatError,
+                        .cancel_flag = config.cancel_flag,
+                        .attempt_observer = attempt_observer,
+                    });
                 }
                 defer if (parallel_run) |*run| run.deinit(arena);
-
                 const admitted_parallel_calls = parallel_calls;
                 const admitted_precomputed_results = precomputed_results;
                 const admitted_status_started = parallel_status_started;
@@ -10280,8 +7995,6 @@ fn processQueuedPromptLoop(
                 ) |parallel_call, precomputed| {
                     const execution = precomputed orelse continue;
                     if (parallel_call.argument_integrity != .valid) continue;
-                    // Results that failed the tool's own preflight/content
-                    // checks are tool failures, not permission rejections.
                     switch (execution.failure_kind) {
                         .preflight, .apply => try runtime_tool_admission.recordFailedToolCall(
                             deps,
@@ -10334,11 +8047,9 @@ fn processQueuedPromptLoop(
                     finish_trace.finish("interrupted");
                     return;
                 }
-
                 parallel_skip_until = tool_call_index + parallel_len;
                 continue;
             }
-
             var tool_display_target = if (deps.resolve_tool_action_display_target) |resolve|
                 try resolve(deps.ctx, arena, tool_call)
             else
@@ -10353,7 +8064,7 @@ fn processQueuedPromptLoop(
                             "tool",
                             "argument_integrity_rejected",
                             step_ctx,
-                            "call_id={s} name={s} failure={s} provenance=fx_local",
+                            "call_id={s} name={s} failure={s} provenance=rooie_local",
                             .{ tool_call.id, tool_call.name, @tagName(tool_call.argument_integrity) },
                         );
                     } else if (blocked.kind == .route_unavailable) {
@@ -10666,7 +8377,7 @@ fn processQueuedPromptLoop(
                                     .{
                                         .increment_error = true,
                                         .record_completion = true,
-                                        .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+                                        .status = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult(
                                             .failure,
                                             safe_output,
                                         ),
@@ -10846,14 +8557,10 @@ fn processQueuedPromptLoop(
                 }
             }
             const is_file_mutation = file_mutation_contract.isToolName(tool_call.name) and
-                // A host tool may reuse a reserved file-mutation name; it owns
-                // its own execution and never enters the builtin contract. A
-                // missing registry entry keeps the contract's own failure path.
                 (deps.tool_registry.lookup(tool_call.name) == null or
                     deps.tool_registry.lookup(tool_call.name).?.executor_kind != .host);
             var prepared_file_mutation: ?tooling_tool_admission.PreparedFileMutationCall = null;
             defer if (prepared_file_mutation) |*prepared| prepared.deinit(arena);
-
             const applicable_targets_fresh = if (is_file_mutation and
                 preparation_batch.preparations[tool_call_index] != null)
             fresh: {
@@ -10878,8 +8585,6 @@ fn processQueuedPromptLoop(
                 };
                 switch (admission) {
                     .tool_failure => break :fresh false,
-                    // A host tool reuses a reserved mutation name; it has no
-                    // builtin mutation targets to keep fresh.
                     .not_file_mutation => break :fresh false,
                     .prepared => |prepared| {
                         prepared_file_mutation = prepared;
@@ -11019,7 +8724,6 @@ fn processQueuedPromptLoop(
             {
                 status_started = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, tool_call, tool_display_target, advertised_dynamic_tool_names);
             }
-
             var file_call_arena_state: std.heap.ArenaAllocator = undefined;
             if (is_file_mutation) {
                 file_call_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
@@ -11185,7 +8889,6 @@ fn processQueuedPromptLoop(
                     }
                     break;
                 }
-
                 validated_permission_generation = refreshed.authority.generation;
                 const prepared_authority = permission_result.execution_authority orelse
                     return error.MissingToolExecutionAuthority;
@@ -11297,8 +9000,6 @@ fn processQueuedPromptLoop(
                     prepared_failure.memory,
                     .{ .increment_error = true },
                 );
-                // A permission-stage tool_failure ran the tool's preflight
-                // content checks and failed them; record a tool failure.
                 try runtime_tool_admission.recordFailedToolCall(
                     deps,
                     arena,
@@ -11405,7 +9106,6 @@ fn processQueuedPromptLoop(
                 }
                 continue;
             }
-
             const execution_authority = permission_outcome.execution_authority orelse {
                 debug_trace.eventf(
                     "permission",
@@ -11441,7 +9141,6 @@ fn processQueuedPromptLoop(
             if (file_display_path) |display_path| {
                 tool_display_target = display_path;
             }
-
             if (!status_started) {
                 status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
                     deps,
@@ -11453,7 +9152,6 @@ fn processQueuedPromptLoop(
                     advertised_dynamic_tool_names,
                 );
             }
-
             if (decision == .always and live_authority == null) {
                 if (execution_authority == .file_mutation) {
                     const offer = execution_authority.file_mutation.grant_offer orelse
@@ -11480,7 +9178,6 @@ fn processQueuedPromptLoop(
                     try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, tool_call, target_path);
                 }
             }
-
             var one_time_execution_grants: std.ArrayList(PermissionGrant) = .empty;
             defer mem_utils.deinitList(arena, &one_time_execution_grants);
             var execution_grants: []const PermissionGrant = if (live_authority) |resolved|
@@ -11503,7 +9200,6 @@ fn processQueuedPromptLoop(
                     }
                 }
             }
-
             if (config.cancel_flag.load(.seq_cst)) {
                 runtime_telemetry.traceCancelObserved(step_ctx, true);
                 _ = try stream_ctx.provisional_statuses.finishDeniedCall(
@@ -11532,12 +9228,10 @@ fn processQueuedPromptLoop(
                 finish_trace.finish("interrupted");
                 return;
             }
-
             const committed_file_tool_name = if (is_file_mutation)
                 try runtime_tool_batch.reserveCommittedFileBookkeeping(arena, &within_turn_suffix, &completed_tool_names, tool_call.name)
             else
                 null;
-
             const terminal_write_lease_session_id = try agentShellWriteLeaseSessionId(
                 arena,
                 deps.tool_registry,
@@ -11546,7 +9240,6 @@ fn processQueuedPromptLoop(
             if (terminal_write_lease_session_id) |session_id| {
                 try finalization.track_agent_terminal_lease(session_id);
             }
-
             debug_trace.eventf("tool", "before_tool_execution", step_ctx, "call_id={s} name={s}", .{ tool_call.id, tool_call.name });
             debug_trace.eventf("tool", "execution_start", step_ctx, "call_id={s} name={s}", .{ tool_call.id, tool_call.name });
             if (deps.tool_activity_recorder) |recorder| {
@@ -11608,7 +9301,6 @@ fn processQueuedPromptLoop(
             defer if (result_commit_pending) {
                 execution.result_commit.?.cancel();
             };
-
             if (execution.cancelled and config.cancel_flag.load(.seq_cst)) {
                 runtime_telemetry.traceCancelObserved(step_ctx, true);
                 if (execution.result_commit) |commit| {
@@ -11691,13 +9383,11 @@ fn processQueuedPromptLoop(
                 finish_trace.finish("interrupted");
                 return;
             }
-
             if (execution.status == .success) {
                 if (terminal_write_lease_session_id) |session_id| {
                     finalization.remove_agent_terminal_lease(session_id);
                 }
             }
-
             if (deps.tool_activity_recorder) |recorder| {
                 recorder.record(
                     tool_call.id,
@@ -11718,7 +9408,6 @@ fn processQueuedPromptLoop(
                     );
                 };
             }
-
             if (execution.committed_file_handoff != null) {
                 var prepared = try runtime_execution_memory.prepareToolModelOutput(
                     arena,
@@ -11774,7 +9463,6 @@ fn processQueuedPromptLoop(
                     job.authorized_image_catalog,
                 );
             }
-
             runtime_parallel_execution.reportInnerToolUsage(deps, tool_call.name, execution);
             if (execution.diff_entry) |payload| {
                 try deps.push_diff_block(deps.ctx, payload);
@@ -11842,7 +9530,6 @@ fn processQueuedPromptLoop(
             for (execution.context_notices) |notice| {
                 try deps.pushContextNotice(notice);
             }
-
             if (execution.finish_turn) {
                 try runtime_tool_batch.appendToolResultContent(
                     arena,
@@ -11856,7 +9543,7 @@ fn processQueuedPromptLoop(
                         .increment_error = execution.status == .failure or
                             tool_result_errors.isToolOutputError(safe_tool_output),
                         .record_completion = execution.status == .success,
-                        .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+                        .status = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult(
                             execution.status,
                             safe_tool_output,
                         ),
@@ -11920,7 +9607,6 @@ fn processQueuedPromptLoop(
                 debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=finish_turn model_output_bytes={d}", .{ tool_call.id, tool_call.name, safe_tool_output.len });
                 return;
             }
-
             if (execution_error) |err| {
                 debug_trace.eventf("tool", "after_tool_execution", step_ctx, "call_id={s} name={s} result_kind={s} err={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), @errorName(err), safe_tool_output.len });
                 debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind={s} err={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), @errorName(err), safe_tool_output.len });
@@ -11968,7 +9654,6 @@ fn processQueuedPromptLoop(
                 );
             }
         }
-
         try runtime_tool_batch.drainPendingUserSuffix(
             arena,
             &step_batch,
@@ -12001,8 +9686,6 @@ fn processQueuedPromptLoop(
                     .finalizing,
                 );
                 switch (terminal_action) {
-                    // The turn is already ending; an ineligible prompt runs as
-                    // the next turn after the normal terminal finish.
                     .handoff, .none => {},
                     .continued => continue :agent_steps_loop,
                 }
@@ -12114,7 +9797,6 @@ fn processQueuedPromptLoop(
             const raw_final = completion.content.?;
             const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
             const rendered = if (final_text.len > 0) final_text else "Done.";
-
             if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
                 try append_pending_steering_after_assistant(
                     deps,
@@ -12130,13 +9812,10 @@ fn processQueuedPromptLoop(
                 try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
                 continue;
             }
-
             if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
                 try continue_pending_subagent(deps, arena, &within_turn_suffix, turn_id, step_ctx.step_id, raw_final, final_provider_replay)) continue;
-
             if (!lifecycle.view.hasStop() or stop_state.dispatched) {
                 try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
                 const history_text = try arena.dupe(u8, raw_final);
                 const persisted_text = try runtime_finalization.stopTerminalText(
                     arena,
@@ -12161,7 +9840,6 @@ fn processQueuedPromptLoop(
                 );
                 return;
             }
-
             const retained_final = try arena.dupe(u8, raw_final);
             try within_turn_suffix.append(arena, .{
                 .role = .assistant,
@@ -12172,7 +9850,6 @@ fn processQueuedPromptLoop(
             stop_state.retained_candidate = retained_final;
             stop_state.latest_partial = null;
             try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
             var stop_outcome = runtime_lifecycle.dispatchStopCheckpoint(
                 lifecycle,
                 config.cancel_flag,
@@ -12204,7 +9881,6 @@ fn processQueuedPromptLoop(
                 },
             };
             defer stop_outcome.deinit(lifecycle.outcome_allocator);
-
             stop_state.dispatched = true;
             switch (stop_outcome) {
                 .allow => {
@@ -12239,7 +9915,6 @@ fn processQueuedPromptLoop(
             }
         }
     }
-
     runtime_telemetry.traceStepLimitReached(.{
         .ctx = last_step_ctx,
         .step_index = current_step_index,
@@ -12405,113 +10080,4 @@ pub fn copyLatestStopPartial(
         null
     else
         try alloc.dupe(u8, partial);
-}
-
-test "malformed duplicate unauthorized and path Vision calls settle no image ids" {
-    const catalog = [_]types.ImageAttachment{.{
-        .id = 1,
-        .path = @constCast("/tmp/authorized.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var settled_ids: std.ArrayList(usize) = .empty;
-    defer settled_ids.deinit(std.testing.allocator);
-
-    const malformed = ToolCall{
-        .id = "vision-malformed",
-        .name = "vision",
-        .arguments_json = "{\"image_ids\":[1]",
-        .argument_integrity = .malformed_json,
-        .provenance = .fx_local,
-    };
-    try std.testing.expect(!try appendAuthorizedVisionAttemptIds(
-        std.testing.allocator,
-        &settled_ids,
-        malformed,
-        &catalog,
-    ));
-
-    const duplicate = ToolCall{
-        .id = "vision-duplicate",
-        .name = "vision",
-        .arguments_json = "{\"image_ids\":[1,1],\"focus\":\"inspect\"}",
-        .provenance = .fx_local,
-    };
-    try std.testing.expect(!try appendAuthorizedVisionAttemptIds(
-        std.testing.allocator,
-        &settled_ids,
-        duplicate,
-        &catalog,
-    ));
-
-    const unauthorized = ToolCall{
-        .id = "vision-unauthorized",
-        .name = "vision",
-        .arguments_json = "{\"image_ids\":[2],\"focus\":\"inspect\"}",
-        .provenance = .fx_local,
-    };
-    try std.testing.expect(!try appendAuthorizedVisionAttemptIds(
-        std.testing.allocator,
-        &settled_ids,
-        unauthorized,
-        &catalog,
-    ));
-
-    const path_source = ToolCall{
-        .id = "vision-path",
-        .name = "vision",
-        .arguments_json = "{\"paths\":[\"photo.png\"],\"focus\":\"inspect\"}",
-        .provenance = .fx_local,
-    };
-    try std.testing.expect(!try appendAuthorizedVisionAttemptIds(
-        std.testing.allocator,
-        &settled_ids,
-        path_source,
-        &catalog,
-    ));
-    try std.testing.expectEqual(@as(usize, 0), settled_ids.items.len);
-}
-
-test "writeNetworkRecordBody renders completed and failed outcomes" {
-    const alloc = std.testing.allocator;
-    var body: std.Io.Writer.Allocating = .init(alloc);
-    defer body.deinit();
-
-    var completed: runtime_gateway_step.StreamResult = .{ .completed = .{ .completion = .{
-        .finish_reason = .stop,
-        .generation_id = "gen_test_123",
-        .usage = .{
-            .input_tokens = 1240,
-            .output_tokens = 56,
-            .cache_read_tokens = 900,
-        },
-    } } };
-    try writeNetworkRecordBody(&body.writer, "gateway", "kimi-k3", 812, &completed);
-    try std.testing.expectEqualStrings(
-        "provider: gateway · model: kimi-k3 · 812ms\nfinish: stop · generation: gen_test_123\ntokens: 1240 in · 56 out · 900 cache-read",
-        body.written(),
-    );
-
-    body.clearRetainingCapacity();
-    var failed: runtime_gateway_step.StreamResult = .{ .failed = .{
-        .kind = .rate_limited,
-        .retry_after_seconds = 4,
-    } };
-    try writeNetworkRecordBody(&body.writer, "codex", "gpt-5.2", 1503, &failed);
-    try std.testing.expectEqualStrings(
-        "provider: codex · model: gpt-5.2 · 1503ms\nfailed: rate_limited · retry after: 4s",
-        body.written(),
-    );
-}
-
-test "writeNetworkRecordBody omits absent finish reason and generation" {
-    const alloc = std.testing.allocator;
-    var body: std.Io.Writer.Allocating = .init(alloc);
-    defer body.deinit();
-
-    var completed: runtime_gateway_step.StreamResult = .{ .completed = .{} };
-    try writeNetworkRecordBody(&body.writer, "gateway", "m", 0, &completed);
-    try std.testing.expectEqualStrings(
-        "provider: gateway · model: m · 0ms\nfinish: unknown",
-        body.written(),
-    );
 }

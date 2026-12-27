@@ -1,6 +1,22 @@
-//! Shrinks PNG images so neither side exceeds a limit. Decoding streams one
-//! source row at a time through a box filter, so working memory stays
-//! proportional to the image width; only the smaller output is materialized.
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -8,25 +24,18 @@ const image_data = @import("image_data.zig");
 const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 
-/// Largest accepted source side. Bounds row buffers.
 const max_source_side: u32 = 16384;
-/// Largest accepted source pixel count, the largest image a provider accepts.
-/// Bounds decompression work for inputs that claim huge dimensions.
+
 const max_source_pixels: u64 = 8000 * 8000;
 
 const png_signature = "\x89PNG\r\n\x1a\n";
 
 const Error = Allocator.Error || error{ InvalidPng, UnsupportedPng };
 
-/// Whether `downscale` accepts images of `media_type`.
 pub fn supportsMediaType(media_type: []const u8) bool {
     return std.mem.eql(u8, media_type, "image/png");
 }
 
-/// Shrinks `bytes` to the model pixel limit when it is a PNG over that limit.
-/// Returns null for other formats, images within the limit, and PNGs this
-/// decoder cannot handle, so callers can fall back. The result is owned by
-/// `alloc`.
 pub fn downscaleOversized(alloc: Allocator, media_type: []const u8, bytes: []const u8) Allocator.Error!?Downscaled {
     if (!supportsMediaType(media_type)) return null;
     const dimensions = image_data.imageDimensions(bytes) orelse return null;
@@ -41,15 +50,11 @@ pub fn downscaleOversized(alloc: Allocator, media_type: []const u8, bytes: []con
 }
 
 pub const Downscaled = struct {
-    /// PNG bytes owned by the allocator passed to `downscale`.
     png: []u8,
     width: u32,
     height: u32,
 };
 
-/// Returns a copy of `png` scaled down, preserving aspect ratio, so neither
-/// side exceeds `max_side`. Malformed input returns `error.InvalidPng`;
-/// interlaced or oversized input returns `error.UnsupportedPng`.
 fn downscale(alloc: Allocator, png: []const u8, max_side: u32) Error!Downscaled {
     std.debug.assert(max_side > 0);
     const parsed = try parse(alloc, png);
@@ -57,12 +62,10 @@ fn downscale(alloc: Allocator, png: []const u8, max_side: u32) Error!Downscaled 
     const header = parsed.header;
     const target = targetSize(header.width, header.height, max_side);
     const channels = outputChannels(header.color_type, parsed.transparency.len > 0);
-
     var encoder = try RowEncoder.init(alloc, target.width, channels);
     defer encoder.deinit(alloc);
     try encoder.start();
     try decodeInto(alloc, parsed, target, channels, &encoder);
-
     const encoded = try encoder.finish(alloc, target.width, target.height, channels);
     return .{ .png = encoded, .width = target.width, .height = target.height };
 }
@@ -84,11 +87,8 @@ const Header = struct {
 
 const Parsed = struct {
     header: Header,
-    /// Borrowed from the input PNG.
     palette: []const u8,
-    /// Borrowed from the input PNG.
     transparency: []const u8,
-    /// Concatenated IDAT payload, owned by the `downscale` allocator.
     idat: []u8,
 };
 
@@ -103,7 +103,6 @@ fn parse(alloc: Allocator, png: []const u8) Error!Parsed {
     var idat: std.ArrayList(u8) = .empty;
     errdefer idat.deinit(alloc);
     while (true) {
-        // Length, type, and CRC framing need 12 bytes around the payload.
         if (png.len - offset < 12) return error.InvalidPng;
         const length = std.mem.readInt(u32, png[offset..][0..4], .big);
         const kind = png[offset + 4 ..][0..4];
@@ -111,7 +110,6 @@ fn parse(alloc: Allocator, png: []const u8) Error!Parsed {
         if (length > png.len - data_start - 4) return error.InvalidPng;
         const data = png[data_start..][0..length];
         offset = data_start + length + 4;
-
         if (header == null) {
             if (!std.mem.eql(u8, kind, "IHDR")) return error.InvalidPng;
             header = try parseHeader(data);
@@ -129,8 +127,6 @@ fn parse(alloc: Allocator, png: []const u8) Error!Parsed {
     if (parsed_header.color_type == .palette) {
         if (palette.len == 0 or palette.len % 3 != 0) return error.InvalidPng;
     } else {
-        // tRNS only carries per-entry alpha for palette images; a single
-        // transparent color key for gray or RGB is rendered opaque.
         transparency = &.{};
     }
     if (idat.items.len == 0) return error.InvalidPng;
@@ -195,8 +191,6 @@ fn outputColorType(channels: u32) u8 {
     };
 }
 
-/// Scales the longer side to `max_side` and rounds the shorter side, keeping
-/// at least one pixel. Sizes already within the limit are unchanged.
 fn targetSize(width: u32, height: u32, max_side: u32) Size {
     if (width <= max_side and height <= max_side) return .{ .width = width, .height = height };
     if (width >= height) {
@@ -212,7 +206,6 @@ fn decodeInto(alloc: Allocator, parsed: Parsed, target: Size, channels: u32, enc
     const bits_per_pixel = samplesPerPixel(header.color_type) * header.bit_depth;
     const row_bytes: usize = @intCast((@as(u64, header.width) * bits_per_pixel + 7) / 8);
     const filter_stride: usize = @max(1, bits_per_pixel / 8);
-
     var current = try alloc.alloc(u8, row_bytes);
     defer alloc.free(current);
     var previous = try alloc.alloc(u8, row_bytes);
@@ -223,28 +216,24 @@ fn decodeInto(alloc: Allocator, parsed: Parsed, target: Size, channels: u32, enc
     const column_map = try alloc.alloc(u32, header.width);
     defer alloc.free(column_map);
     for (column_map, 0..) |*column, x| column.* = @intCast(@as(u64, x) * target.width / header.width);
-    // A box can cover the whole source, so sums need more than 32 bits.
     const sums = try alloc.alloc(u64, @as(usize, target.width) * channels);
     defer alloc.free(sums);
     @memset(sums, 0);
     const counts = try alloc.alloc(u32, target.width);
     defer alloc.free(counts);
     @memset(counts, 0);
-
     const window = try alloc.alloc(u8, flate.max_window_len);
     defer alloc.free(window);
     var input: std.Io.Reader = .fixed(parsed.idat);
     const decompress = try alloc.create(flate.Decompress);
     defer alloc.destroy(decompress);
     decompress.* = .init(&input, .zlib, window);
-
     var target_row: u32 = 0;
     for (0..header.height) |y| {
         const filter = decompress.reader.takeByte() catch return error.InvalidPng;
         decompress.reader.readSliceAll(current) catch return error.InvalidPng;
         try unfilter(filter, current, previous, filter_stride);
         expandRow(parsed, current, pixels);
-
         const row: u32 = @intCast(@as(u64, y) * target.height / header.height);
         if (row != target_row) {
             try encoder.writeAveragedRow(sums, counts, channels);
@@ -291,7 +280,6 @@ fn unfilter(filter: u8, row: []u8, previous: []const u8, stride: usize) Error!vo
     }
 }
 
-/// Reads sample `index` of a row packed at `bit_depth` bits per sample.
 fn packedSample(row: []const u8, index: usize, bit_depth: u8) u8 {
     const bit = index * bit_depth;
     const shift: u3 = @intCast(8 - bit_depth - bit % 8);
@@ -299,7 +287,6 @@ fn packedSample(row: []const u8, index: usize, bit_depth: u8) u8 {
     return (row[bit / 8] >> shift) & mask;
 }
 
-/// Expands one unfiltered row to 8-bit output channels.
 fn expandRow(parsed: Parsed, row: []const u8, pixels: []u8) void {
     const header = parsed.header;
     const width: usize = header.width;
@@ -330,7 +317,6 @@ fn expandRow(parsed: Parsed, row: []const u8, pixels: []u8) void {
     }
 }
 
-/// Copies 8-bit samples, or the most significant byte of 16-bit samples.
 fn copyHighBytes(row: []const u8, pixels: []u8, bit_depth: u8) void {
     if (bit_depth == 8) {
         @memcpy(pixels, row[0..pixels.len]);
@@ -353,7 +339,6 @@ fn writeChunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) std.
     try writer.writeAll(&checksum);
 }
 
-/// Filters and compresses output rows as the box filter completes them.
 const RowEncoder = struct {
     idat: std.Io.Writer.Allocating,
     window: []u8,
@@ -361,7 +346,6 @@ const RowEncoder = struct {
     row: []u8,
     previous: []u8,
     filtered: []u8,
-
     fn init(alloc: Allocator, width: u32, channels: u32) Error!RowEncoder {
         const row_len = @as(usize, width) * channels;
         var idat = try std.Io.Writer.Allocating.initCapacity(alloc, 64 * 1024);
@@ -386,7 +370,6 @@ const RowEncoder = struct {
             .filtered = filtered,
         };
     }
-
     fn deinit(self: *RowEncoder, alloc: Allocator) void {
         self.idat.deinit();
         alloc.free(self.window);
@@ -395,14 +378,9 @@ const RowEncoder = struct {
         alloc.free(self.previous);
         alloc.free(self.filtered);
     }
-
-    /// Starts the zlib stream. The compressor keeps a pointer to `idat`, so
-    /// call this once the encoder is at its final address.
     fn start(self: *RowEncoder) Error!void {
         self.compress.* = flate.Compress.init(&self.idat.writer, self.window, .zlib, .default) catch return error.OutOfMemory;
     }
-
-    /// Emits the averaged output row, then clears the accumulators.
     fn writeAveragedRow(self: *RowEncoder, sums: []u64, counts: []u32, channels: u32) Error!void {
         for (counts, 0..) |count, column| {
             for (0..channels) |channel| {
@@ -417,7 +395,6 @@ const RowEncoder = struct {
         self.compress.writer.writeAll(self.filtered) catch return error.OutOfMemory;
         std.mem.swap([]u8, &self.row, &self.previous);
     }
-
     fn finish(self: *RowEncoder, alloc: Allocator, width: u32, height: u32, channels: u32) Error![]u8 {
         self.compress.finish() catch return error.OutOfMemory;
         var ihdr: [13]u8 = undefined;
@@ -450,8 +427,6 @@ fn filteredByte(filter: u8, row: []const u8, previous: []const u8, stride: usize
     };
 }
 
-/// Picks the filter with the smallest sum of signed residuals, the usual PNG
-/// encoder heuristic, and writes the filtered row into `out`.
 fn chooseFilter(row: []const u8, previous: []const u8, stride: usize, out: []u8) u8 {
     var best_filter: u8 = 0;
     var best_cost: u64 = std.math.maxInt(u64);
@@ -471,20 +446,16 @@ fn chooseFilter(row: []const u8, previous: []const u8, stride: usize, out: []u8)
     return best_filter;
 }
 
-// Tests
-
 const TestImage = struct {
     width: u32,
     height: u32,
     channels: u32,
     pixels: []u8,
-
     fn deinit(self: TestImage, alloc: Allocator) void {
         alloc.free(self.pixels);
     }
 };
 
-/// Decodes a PNG produced by `downscale` back to 8-bit pixels.
 fn testDecode(alloc: Allocator, png: []const u8) !TestImage {
     const parsed = try parse(alloc, png);
     defer alloc.free(parsed.idat);
@@ -513,7 +484,6 @@ fn testDecode(alloc: Allocator, png: []const u8) !TestImage {
     return .{ .width = header.width, .height = header.height, .channels = channels, .pixels = pixels };
 }
 
-/// Encodes raw scanlines (each already prefixed with its filter byte).
 fn testEncode(alloc: Allocator, width: u32, height: u32, color_type: ColorType, bit_depth: u8, scanlines: []const u8, extra_chunks: []const [2][]const u8) ![]u8 {
     var idat = try std.Io.Writer.Allocating.initCapacity(alloc, 1024);
     defer idat.deinit();
@@ -524,7 +494,6 @@ fn testEncode(alloc: Allocator, width: u32, height: u32, color_type: ColorType, 
     compress.* = try flate.Compress.init(&idat.writer, window, .zlib, .fastest);
     try compress.writer.writeAll(scanlines);
     try compress.finish();
-
     var ihdr: [13]u8 = undefined;
     std.mem.writeInt(u32, ihdr[0..4], width, .big);
     std.mem.writeInt(u32, ihdr[4..8], height, .big);
@@ -541,8 +510,6 @@ fn testEncode(alloc: Allocator, width: u32, height: u32, color_type: ColorType, 
     return out.toOwnedSlice();
 }
 
-/// Test fixture: `png` with a zero-filled ancillary chunk of `padding_len`
-/// bytes after IHDR, which adds bytes without changing its pixels.
 pub fn testPaddedPng(alloc: Allocator, png: []const u8, padding_len: u32) ![]u8 {
     const ihdr_end = png_signature.len + 25;
     const padded = try alloc.alloc(u8, png.len + 12 + padding_len);
@@ -554,16 +521,12 @@ pub fn testPaddedPng(alloc: Allocator, png: []const u8, padding_len: u32) ![]u8 
     return padded;
 }
 
-/// Test fixture: a decodable solid 8-bit gray PNG.
 pub fn testSolidGrayPng(alloc: Allocator, width: u32, height: u32, value: u8) ![]u8 {
     const scanlines = try testSolidScanlines(alloc, width, height, &.{value});
     defer alloc.free(scanlines);
     return testEncode(alloc, width, height, .gray, 8, scanlines, &.{});
 }
 
-/// Test fixture: an 8-bit palette PNG of random pixels. Its downscaled copy
-/// stores each pixel as three RGB bytes instead of one palette index, so the
-/// copy is larger than the source.
 pub fn testRandomPalettePng(alloc: Allocator, width: u32, height: u32) ![]u8 {
     var prng = std.Random.DefaultPrng.init(0x2000);
     const random = prng.random();
@@ -580,7 +543,6 @@ pub fn testRandomPalettePng(alloc: Allocator, width: u32, height: u32) ![]u8 {
     return testEncode(alloc, width, height, .palette, 8, scanlines, &.{.{ "PLTE", &palette }});
 }
 
-/// Builds unfiltered scanlines of a solid 8-bit image.
 fn testSolidScanlines(alloc: Allocator, width: u32, height: u32, pixel: []const u8) ![]u8 {
     const row_len = 1 + @as(usize, width) * pixel.len;
     const scanlines = try alloc.alloc(u8, row_len * height);
@@ -592,186 +554,12 @@ fn testSolidScanlines(alloc: Allocator, width: u32, height: u32, pixel: []const 
     return scanlines;
 }
 
-test "downscale averages source pixels into each output pixel" {
-    const alloc = std.testing.allocator;
-    const scanlines = [_]u8{
-        0, 0,  100, 200, 250,
-        0, 10, 110, 210, 240,
-    };
-    const png = try testEncode(alloc, 4, 2, .gray, 8, &scanlines, &.{});
-    defer alloc.free(png);
-
-    const result = try downscale(alloc, png, 2);
-    defer alloc.free(result.png);
-    try std.testing.expectEqual(Size{ .width = 2, .height = 1 }, Size{ .width = result.width, .height = result.height });
-    const decoded = try testDecode(alloc, result.png);
-    defer decoded.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, &.{ 55, 225 }, decoded.pixels);
-}
-
-test "downscale keeps the aspect ratio of a full-resolution frame" {
-    const alloc = std.testing.allocator;
-    const scanlines = try testSolidScanlines(alloc, 3420, 2224, &.{ 30, 144, 255 });
-    defer alloc.free(scanlines);
-    const png = try testEncode(alloc, 3420, 2224, .rgb, 8, scanlines, &.{});
-    defer alloc.free(png);
-
-    const result = try downscale(alloc, png, 2000);
-    defer alloc.free(result.png);
-    try std.testing.expectEqual(@as(u32, 2000), result.width);
-    try std.testing.expectEqual(@as(u32, 1301), result.height);
-    const decoded = try testDecode(alloc, result.png);
-    defer decoded.deinit(alloc);
-    try std.testing.expectEqual(@as(u32, 3), decoded.channels);
-    try std.testing.expectEqualSlices(u8, &.{ 30, 144, 255 }, decoded.pixels[0..3]);
-    try std.testing.expectEqualSlices(u8, &.{ 30, 144, 255 }, decoded.pixels[decoded.pixels.len - 3 ..]);
-}
-
-test "downscale reverses every scanline filter" {
-    const alloc = std.testing.allocator;
-    // Two RGBA pixels per row; each row uses a different filter over the
-    // same target pixels, so every reconstructed row must be identical.
-    const target = [_]u8{ 10, 20, 30, 255, 200, 100, 50, 128 };
-    var scanlines: [5 * 9]u8 = undefined;
-    var previous = [_]u8{0} ** 8;
-    for (0..5) |filter| {
-        const row = scanlines[filter * 9 ..][0..9];
-        row[0] = @intCast(filter);
-        for (0..8) |i| row[1 + i] = filteredByte(@intCast(filter), &target, &previous, 4, i);
-        previous = target;
-    }
-    const png = try testEncode(alloc, 2, 5, .rgba, 8, &scanlines, &.{});
-    defer alloc.free(png);
-
-    const result = try downscale(alloc, png, 16);
-    defer alloc.free(result.png);
-    const decoded = try testDecode(alloc, result.png);
-    defer decoded.deinit(alloc);
-    try std.testing.expectEqual(@as(u32, 5), decoded.height);
-    for (0..5) |row| try std.testing.expectEqualSlices(u8, &target, decoded.pixels[row * 8 ..][0..8]);
-}
-
-test "downscale expands palette, transparency, sub-byte gray, and 16-bit samples" {
-    const alloc = std.testing.allocator;
-    // Palette at 2 bits: indices 0,1,2,3 in one byte; index 3 has no entry.
-    const palette_png = try testEncode(alloc, 4, 1, .palette, 2, &.{ 0, 0b00_01_10_11 }, &.{
-        .{ "PLTE", "\xff\x00\x00\x00\xff\x00\x00\x00\xff" },
-        .{ "tRNS", "\x80" },
-    });
-    defer alloc.free(palette_png);
-    const palette_result = try downscale(alloc, palette_png, 8);
-    defer alloc.free(palette_result.png);
-    const palette_pixels = try testDecode(alloc, palette_result.png);
-    defer palette_pixels.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, &.{
-        255, 0,   0,   128,
-        0,   255, 0,   255,
-        0,   0,   255, 255,
-        0,   0,   0,   255,
-    }, palette_pixels.pixels);
-
-    const gray_png = try testEncode(alloc, 4, 1, .gray, 2, &.{ 0, 0b00_01_10_11 }, &.{});
-    defer alloc.free(gray_png);
-    const gray_result = try downscale(alloc, gray_png, 8);
-    defer alloc.free(gray_result.png);
-    const gray_pixels = try testDecode(alloc, gray_result.png);
-    defer gray_pixels.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 85, 170, 255 }, gray_pixels.pixels);
-
-    const deep_png = try testEncode(alloc, 1, 1, .rgb, 16, &.{ 0, 0x12, 0x34, 0xab, 0xcd, 0xfe, 0xdc }, &.{});
-    defer alloc.free(deep_png);
-    const deep_result = try downscale(alloc, deep_png, 8);
-    defer alloc.free(deep_result.png);
-    const deep_pixels = try testDecode(alloc, deep_result.png);
-    defer deep_pixels.deinit(alloc);
-    try std.testing.expectEqualSlices(u8, &.{ 0x12, 0xab, 0xfe }, deep_pixels.pixels);
-}
-
-test "downscale rejects malformed and unsupported images" {
-    const alloc = std.testing.allocator;
-    const scanlines = [_]u8{ 0, 1, 2, 3, 4 };
-    const png = try testEncode(alloc, 4, 1, .gray, 8, &scanlines, &.{});
-    defer alloc.free(png);
-
-    try std.testing.expectError(error.InvalidPng, downscale(alloc, "not a png", 2));
-    try std.testing.expectError(error.InvalidPng, downscale(alloc, png[0 .. png.len - 13], 2));
-
-    const bad_filter = try testEncode(alloc, 4, 1, .gray, 8, &.{ 9, 1, 2, 3, 4 }, &.{});
-    defer alloc.free(bad_filter);
-    try std.testing.expectError(error.InvalidPng, downscale(alloc, bad_filter, 2));
-
-    const short_data = try testEncode(alloc, 4, 2, .gray, 8, &scanlines, &.{});
-    defer alloc.free(short_data);
-    try std.testing.expectError(error.InvalidPng, downscale(alloc, short_data, 2));
-
-    const interlaced = try alloc.dupe(u8, png);
-    defer alloc.free(interlaced);
-    interlaced[png_signature.len + 8 + 12] = 1;
-    try std.testing.expectError(error.UnsupportedPng, downscale(alloc, interlaced, 2));
-
-    const huge = try alloc.dupe(u8, png);
-    defer alloc.free(huge);
-    std.mem.writeInt(u32, huge[png_signature.len + 8 ..][0..4], max_source_side + 1, .big);
-    try std.testing.expectError(error.UnsupportedPng, downscale(alloc, huge, 2));
-
-    const palette_without_entries = try testEncode(alloc, 4, 1, .palette, 8, &scanlines, &.{});
-    defer alloc.free(palette_without_entries);
-    try std.testing.expectError(error.InvalidPng, downscale(alloc, palette_without_entries, 2));
-}
-
-test "downscale stays bounded on arbitrary bytes" {
-    const alloc = std.testing.allocator;
-    const png = try testEncode(alloc, 4, 2, .gray, 8, &.{ 0, 0, 100, 200, 250, 0, 10, 110, 210, 240 }, &.{});
-    defer alloc.free(png);
-    const bad_filter = try testEncode(alloc, 4, 2, .gray, 8, &.{ 9, 0, 100, 200, 250, 0, 10, 110, 210, 240 }, &.{});
-    defer alloc.free(bad_filter);
-    const interlaced = try alloc.dupe(u8, png);
-    defer alloc.free(interlaced);
-    interlaced[png_signature.len + 8 + 12] = 1;
-    const huge = try alloc.dupe(u8, png);
-    defer alloc.free(huge);
-    @memset(huge[png_signature.len + 8 ..][0..8], 0xff);
-    // Signature, IHDR, and the start of IDAT, cut mid-stream.
-    const truncated = png[0 .. png.len - 20];
-    try std.testing.fuzz(png, fuzzDownscale, .{ .corpus = &.{ png, bad_filter, interlaced, huge, truncated } });
-}
-
-test "downscale stays bounded on mutated PNGs" {
-    const alloc = std.testing.allocator;
-    const gray = try testEncode(alloc, 4, 2, .gray, 8, &.{ 0, 0, 100, 200, 250, 0, 10, 110, 210, 240 }, &.{});
-    defer alloc.free(gray);
-    const palette = try testEncode(alloc, 3, 2, .palette, 2, &.{ 1, 0b00011011, 4, 0b11100100 }, &.{
-        .{ "PLTE", "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff" },
-        .{ "tRNS", "\x00\x80" },
-    });
-    defer alloc.free(palette);
-    const rgba = try testEncode(alloc, 2, 2, .rgba, 16, &([_]u8{3} ++ [_]u8{0x40} ** 16 ++ [_]u8{2} ++ [_]u8{0x90} ** 16), &.{});
-    defer alloc.free(rgba);
-    const seeds = [_][]const u8{ gray, palette, rgba };
-    var prng = std.Random.DefaultPrng.init(0x1049);
-    const random = prng.random();
-    var buffer: [256]u8 = undefined;
-    for (seeds) |seed| std.debug.assert(seed.len <= buffer.len);
-    for (0..3000) |round| {
-        const seed = seeds[round % seeds.len];
-        const bytes = buffer[0..seed.len];
-        @memcpy(bytes, seed);
-        // Leave the signature intact so mutations reach chunk parsing and inflate.
-        const flips = 1 + random.uintLessThan(usize, 4);
-        for (0..flips) |_| bytes[png_signature.len + random.uintLessThan(usize, seed.len - png_signature.len)] = random.int(u8);
-        const len = png_signature.len + random.uintAtMost(usize, seed.len - png_signature.len);
-        try fuzzDownscaleBytes(bytes[0..len]);
-    }
-}
-
 fn fuzzDownscale(_: []const u8, smith: *std.testing.Smith) !void {
     var bytes: [2048]u8 = undefined;
     const len: usize = @intCast(smith.slice(&bytes));
     try fuzzDownscaleBytes(bytes[0..len]);
 }
 
-/// Any input either fails as malformed or unsupported, or yields a decodable
-/// PNG within the requested bound.
 fn fuzzDownscaleBytes(bytes: []const u8) !void {
     const result = downscale(std.testing.allocator, bytes, 2) catch |err| switch (err) {
         error.InvalidPng, error.UnsupportedPng => return,

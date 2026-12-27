@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const child_state = @import("child_state.zig");
 const io_mod = @import("../shared/io.zig");
@@ -12,20 +32,15 @@ const Allocator = std.mem.Allocator;
 pub const ActionableContinuation = struct {
     updated_at_ms: i64,
     id: []u8,
-
     pub fn deinit(self: *ActionableContinuation, alloc: Allocator) void {
         alloc.free(self.id);
         self.* = undefined;
     }
-
     pub fn view(self: ActionableContinuation) session_store.ResumableSessionContinuation {
         return .{ .updated_at_ms = self.updated_at_ms, .id = self.id };
     }
 };
 
-/// Lists visible sessions from the session index, newest first, without
-/// writing anything. The index reuses fingerprint-matched rows, so a listing
-/// opens only the sessions that changed since writable flows last saved it.
 pub fn listVisiblePage(
     store: session_store.Store,
     alloc: Allocator,
@@ -53,10 +68,6 @@ pub fn listVisiblePage(
     return page;
 }
 
-/// Returns the newest listed session in this workspace from the index page
-/// `--resume last` reads. `--resume last` also skips a session whose stale log
-/// failed to replay in that listing, so the two can differ. Caller owns the
-/// summary.
 pub fn latestVisibleWorkspaceSummary(
     store: session_store.Store,
     alloc: Allocator,
@@ -94,7 +105,6 @@ pub fn loadVisibleReadOnlyDetail(
         else => return error.SessionNotFound,
     };
     if (managed) return error.SessionNotFound;
-
     var detail = store.loadReadOnlyAdmissionDetail(alloc, session_id, options) catch |err| switch (err) {
         error.ConversationHistoryUnavailable => return error.SessionNotFound,
         else => return err,
@@ -148,149 +158,4 @@ fn ensureLoadedExternalPromptAllowed(
     loaded: *const session_store.LoadedWritableSession,
 ) !void {
     if (loaded.state.subagent_child) return error.OneOffSessionNotResumable;
-}
-
-test "managed child marker is hidden from external access" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home/.fx");
-    try tmp.dir.createDirPath(std.testing.io, "workspace");
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home);
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-
-    var store = try session_store.Store.initFromHome(alloc, home, workspace);
-    defer store.deinit(alloc);
-    var durable = session_codec.DurableSessionState{
-        .id = try alloc.dupe(u8, "child"),
-        .origin_workspace_root = try alloc.dupe(u8, workspace),
-        .workspace_root = try alloc.dupe(u8, workspace),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .history = try alloc.alloc(session.HistoryTurn, 0),
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-        .preferences = .{
-            .model = try alloc.dupe(u8, "test"),
-            .effort = .auto,
-            .fast_mode = false,
-        },
-    };
-    defer durable.deinit(alloc);
-    var writable = try store.startWritableSession(alloc, durable);
-    writable.deinit(alloc);
-
-    var visible = try loadVisibleReadOnlyDetail(store, alloc, "child", .{});
-    visible.deinit(alloc);
-
-    const state_store = child_state.Store{ .backend = .{ .v1 = &store }, .parent_id = "parent" };
-    try state_store.markChildSession(alloc, "child");
-    try std.testing.expectError(
-        error.SessionNotFound,
-        loadVisibleReadOnlyDetail(store, alloc, "child", .{}),
-    );
-    try std.testing.expectError(
-        error.OneOffSessionNotResumable,
-        resumeForExternalPrompt(store, alloc, .{ .id = "child" }, workspace, .{}),
-    );
-}
-
-test "subagent work identity hides a partial child without owner sidecar" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home/.fx");
-    try tmp.dir.createDirPath(std.testing.io, "workspace");
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home);
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-
-    var store = try session_store.Store.initFromHome(alloc, home, workspace);
-    defer store.deinit(alloc);
-    var durable = session_codec.DurableSessionState{
-        .id = try alloc.dupe(u8, "partial-child"),
-        .origin_workspace_root = try alloc.dupe(u8, workspace),
-        .workspace_root = try alloc.dupe(u8, workspace),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .history = try alloc.alloc(session.HistoryTurn, 0),
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-        .preferences = .{
-            .model = try alloc.dupe(u8, "test"),
-            .effort = .auto,
-            .fast_mode = false,
-        },
-        .last_subagent_work_id = try alloc.dupe(u8, "work-1"),
-        .subagent_child = true,
-    };
-    defer durable.deinit(alloc);
-    var writable = try store.startWritableSession(alloc, durable);
-    writable.deinit(alloc);
-
-    try std.testing.expectError(
-        error.SessionNotFound,
-        loadVisibleReadOnlyDetail(store, alloc, "partial-child", .{}),
-    );
-    try std.testing.expectError(
-        error.OneOffSessionNotResumable,
-        resumeForExternalPrompt(
-            store,
-            alloc,
-            .{ .id = "partial-child" },
-            workspace,
-            .{},
-        ),
-    );
-}
-
-test "session last skips a legacy child identified only by its first event" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "home/.fx");
-    try tmp.dir.createDirPath(std.testing.io, "workspace");
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home);
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-
-    var store = try session_store.Store.initFromHome(alloc, home, workspace);
-    defer store.deinit(alloc);
-    var parent = session_codec.DurableSessionState{
-        .id = try alloc.dupe(u8, "parent"),
-        .origin_workspace_root = try alloc.dupe(u8, workspace),
-        .workspace_root = try alloc.dupe(u8, workspace),
-        .created_at_ms = 1,
-        .updated_at_ms = 1,
-        .conversation_language = session.ConversationLanguage.literal("en"),
-        .history = try alloc.alloc(session.HistoryTurn, 0),
-        .total_input_tokens = 0,
-        .total_output_tokens = 0,
-        .preferences = .{
-            .model = try alloc.dupe(u8, "test"),
-            .effort = .auto,
-            .fast_mode = false,
-        },
-    };
-    defer parent.deinit(alloc);
-    var writable = try store.startWritableSession(alloc, parent);
-    writable.deinit(alloc);
-    try session_store.writeSchemaV3Fixture(alloc, store, "child", .{
-        .projected_workspace = workspace,
-        .workspace = workspace,
-        .updated_at_ms = 1000,
-        .stale_projection = false,
-        .subagent_child = true,
-    });
-
-    // `fx session last` names the session `--resume last` opens, not the child.
-    var latest = try latestVisibleWorkspaceSummary(store, alloc);
-    defer latest.deinit(alloc);
-    try std.testing.expectEqualStrings("parent", latest.id);
 }

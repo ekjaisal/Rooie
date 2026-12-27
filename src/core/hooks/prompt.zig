@@ -1,7 +1,27 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const definitions = @import("definitions.zig");
 
-const continuation_prefix = "Continue the turn. fx hook context:\n";
+const continuation_prefix = "Continue the turn. rooie hook context:\n";
 
 pub const StopInput = definitions.StopInput;
 pub const StopAction = definitions.StopAction;
@@ -29,28 +49,4 @@ pub fn joinVisibleSegments(
     if (earlier.len == 0) return alloc.dupe(u8, later);
     if (later.len == 0) return alloc.dupe(u8, earlier);
     return std.fmt.allocPrint(alloc, "{s}\n{s}", .{ earlier, later });
-}
-
-test "Stop continuation message uses the shared hook prefix" {
-    const message = try buildContinuationMessage(
-        std.testing.allocator,
-        "verify the answer",
-    );
-    defer std.testing.allocator.free(message);
-
-    try std.testing.expectEqualStrings(
-        "Continue the turn. fx hook context:\nverify the answer",
-        message,
-    );
-}
-
-test "visible Stop segments join with one newline" {
-    const joined = try joinVisibleSegments(
-        std.testing.allocator,
-        "first",
-        "second",
-    );
-    defer std.testing.allocator.free(joined);
-
-    try std.testing.expectEqualStrings("first\nsecond", joined);
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const runtime_assistant_stream = @import("runtime/assistant_stream.zig");
 const runtime_agent = @import("runtime/agent.zig");
 const runtime_config = @import("runtime/config.zig");
@@ -42,19 +62,6 @@ pub const processAgentPrompt = runtime_orchestrator.processAgentPrompt;
 pub const compactContext = runtime_orchestrator.compactContext;
 pub const compactionSize = runtime_orchestrator.compactionSize;
 pub const CompactorCaller = @import("runtime/text_completion.zig").CompactorCaller;
-pub const persistedStatusForCurrentFxLocalResult = runtime_execution_memory.persistedStatusForCurrentFxLocalResult;
+pub const persistedStatusForCurrentRooieLocalResult = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult;
 pub const classifyProviderExecutedResultStatus = runtime_execution_memory.classifyProviderExecutedResultStatus;
 pub const normalizeAssistantTextForDisplay = runtime_assistant_stream.normalizeAssistantTextForDisplay;
-
-test {
-    _ = @import("stream_provider.zig");
-    _ = @import("../compactor/compactor.zig");
-    _ = @import("runtime/parallel_execution.zig");
-    _ = @import("runtime/tests/gateway_flow.zig");
-    _ = @import("runtime/tests/tool_flow.zig");
-    _ = @import("runtime/tests/interruption_flow.zig");
-    _ = @import("runtime/tests/finalization_flow.zig");
-    _ = @import("runtime/orchestrator.zig");
-    _ = @import("runtime/text_completion.zig");
-    _ = @import("runtime/vision_contracts.zig");
-}

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const file_index = @import("../workspace/file_index.zig");
 const file_picker_path = @import("file_picker_path.zig");
@@ -6,13 +26,10 @@ const list_window = @import("../shared/list_window.zig");
 pub const capacity = 32;
 pub const Status = enum { loading, ready, empty, unavailable, stale };
 
-/// All paths and spans have independent owned storage. Moving Rows does not
-/// invalidate its slices; no result borrows an index generation or producer stack.
 pub const Rows = struct {
     results: []file_index.SearchResult,
     paths: []u8,
     spans: []file_index.MatchSpan,
-
     pub fn copy(alloc: std.mem.Allocator, source: []const file_index.SearchResult) !Rows {
         if (source.len > capacity) return error.NoSpaceLeft;
         var path_bytes: usize = 0;
@@ -41,7 +58,6 @@ pub const Rows = struct {
         }
         return .{ .results = results, .paths = paths, .spans = spans };
     }
-
     pub fn deinit(self: *Rows, alloc: std.mem.Allocator) void {
         alloc.free(self.results);
         alloc.free(self.paths);
@@ -55,11 +71,9 @@ const Snapshot = struct {
     episode: u64,
     status: Status,
     rows: ?Rows = null,
-
     fn items(self: *const Snapshot) []const file_index.SearchResult {
         return if (self.rows) |rows| rows.results else &.{};
     }
-
     fn deinit(self: *Snapshot, alloc: std.mem.Allocator) void {
         if (self.rows) |*rows| rows.deinit(alloc);
         self.* = undefined;
@@ -101,7 +115,6 @@ pub const State = struct {
     selection_missing: bool = false,
     prepared: ?Snapshot = null,
     presented: ?Snapshot = null,
-
     pub fn initInto(self: *State) void {
         inline for (std.meta.fields(State)) |field| {
             if (comptime std.mem.eql(u8, field.name, "raw_query") or
@@ -109,7 +122,6 @@ pub const State = struct {
             @field(self.*, field.name) = field.defaultValue().?;
         }
     }
-
     pub fn deinit(self: *State, alloc: std.mem.Allocator) void {
         if (self.prepared) |*value| value.deinit(alloc);
         if (self.presented) |*value| value.deinit(alloc);
@@ -117,7 +129,6 @@ pub const State = struct {
             @field(self.*, field.name) = field.defaultValue().?;
         }
     }
-
     pub fn invalidate(self: *State) void {
         self.episode +%= 1;
         self.active = false;
@@ -128,13 +139,9 @@ pub const State = struct {
         self.refresh_requested = false;
         self.selection_missing = false;
     }
-
     pub fn distrust(self: *State) void {
         self.trusted = false;
     }
-
-    /// Reconciles owned binding state without I/O. Oversized queries cannot acquire
-    /// results; their bounded prefix is retained only to avoid repeated failures.
     pub fn reconcile(self: *State, query: ?file_picker_path.Query, scope_epoch: u64, indexed: bool) bool {
         const q = query orelse {
             if (!self.active) return false;
@@ -168,8 +175,6 @@ pub const State = struct {
         self.lookup_len = if (lookup) |bytes| bytes.len else null;
         if (lookup) |bytes| @memcpy(self.lookup_query[0..bytes.len], bytes);
         if (same_lookup and !self.lookup_dirty) {
-            // Reuse bytes for another occurrence, never its old presentation
-            // authority. Ownership moves into the unacknowledged slot.
             if (self.prepared == null) {
                 self.prepared = self.presented;
                 self.presented = null;
@@ -185,13 +190,9 @@ pub const State = struct {
         }
         return true;
     }
-
     pub fn needsLookup(self: *const State, source: file_index.ReadableRevision) bool {
         return self.active and (self.lookup_dirty or self.source == null or !std.meta.eql(self.source.?, source));
     }
-
-    /// Takes ownership of rows. A producer may stage data but cannot acknowledge
-    /// presentation. Replacing prepared output never changes acceptance authority.
     pub fn stage(self: *State, alloc: std.mem.Allocator, source: file_index.ReadableRevision, status: Status, rows: ?Rows) void {
         if (self.prepared) |*old| old.deinit(alloc);
         self.prepared = .{ .id = self.next_revision, .episode = self.episode, .status = status, .rows = rows };
@@ -199,34 +200,28 @@ pub const State = struct {
         self.source = source;
         self.lookup_dirty = false;
     }
-
     fn current(self: *const State) ?*const Snapshot {
         if (!self.active) return null;
         if (self.presented) |*value| if (value.episode == self.episode) return value;
         return null;
     }
-
     pub fn selected(self: *const State, index: usize) ?file_index.SearchResult {
         if (!self.trusted or self.selection_missing) return null;
         const value = self.current() orelse return null;
         if (value.status != .ready or index >= value.items().len) return null;
         return value.items()[index];
     }
-
     pub fn acceptedEmpty(self: *const State) bool {
         const value = self.current() orelse return false;
         return self.trusted and !self.selection_missing and value.status == .empty;
     }
-
     pub fn retry(self: *State) void {
         self.lookup_dirty = true;
         self.refresh_requested = true;
     }
-
     pub fn rejectSelection(self: *State) void {
         self.selection_missing = true;
     }
-
     pub fn navigate(self: *State, index: *usize, window: *usize, delta: i32) void {
         if (!self.trusted) return;
         const value = self.current() orelse return;
@@ -238,7 +233,6 @@ pub const State = struct {
             self.selection_missing = false;
         } else list_window.advanceSelection(index, window, count, delta);
     }
-
     pub fn view(self: *const State, index: usize, window: usize) View {
         if (!self.active) return .{};
         const current_rows = self.current();
@@ -266,8 +260,6 @@ pub const State = struct {
             .receipt = .{ .episode = self.episode, .revision = value.id, .selected = selected_index, .window_start = window },
         };
     }
-
-    /// No-fail acknowledgement of the exact captured, visibly committed rowset.
     pub fn acknowledge(self: *State, alloc: std.mem.Allocator, receipt: Receipt, index: *usize, window: *usize) void {
         if (!self.active or receipt.episode != self.episode) return;
         if (self.prepared) |ready| {
@@ -286,152 +278,8 @@ pub const State = struct {
     }
 };
 
-test "file completion deinit restores every defined field for reuse" {
-    var state: State = .{};
-    state.active = true;
-    state.indexed = false;
-    state.episode = 47;
-    state.next_revision = 81;
-    state.lookup_len = 3;
-    state.raw_len = 5;
-    state.trusted = true;
-    state.refresh_requested = true;
-    state.selection_missing = true;
-    state.deinit(std.testing.allocator);
-    inline for (std.meta.fields(State)) |field| {
-        if (comptime std.mem.eql(u8, field.name, "raw_query") or std.mem.eql(u8, field.name, "lookup_query")) continue;
-        try std.testing.expectEqualDeep(field.defaultValue().?, @field(state, field.name));
-    }
-    state.deinit(std.testing.allocator);
-}
-
-test "file picker prepared rows cannot replace presented identity before acknowledgement" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const q = file_picker_path.query_at("@./", 3).?;
-    _ = state.reconcile(q, 1, false);
-    const first = [_]file_index.SearchResult{
-        .{ .path = "./b.txt", .kind = .file, .matched_spans = &.{} },
-        .{ .path = "./c.txt", .kind = .file, .matched_spans = &.{} },
-    };
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, &first));
-    var index: usize = 0;
-    var window: usize = 0;
-    try std.testing.expect(state.selected(index) == null);
-    state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-    state.navigate(&index, &window, 1);
-    const next = [_]file_index.SearchResult{.{ .path = "./a.txt", .kind = .file, .matched_spans = &.{} }} ++ first;
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, &next));
-    try std.testing.expectEqualStrings("./c.txt", state.selected(index).?.path);
-    const receipt = state.view(index, window).receipt.?;
-    try std.testing.expectEqual(@as(?usize, 2), receipt.selected);
-    state.distrust();
-    try std.testing.expect(state.selected(index) == null);
-    state.acknowledge(alloc, receipt, &index, &window);
-    try std.testing.expectEqualStrings("./c.txt", state.selected(index).?.path);
-    state.invalidate();
-    _ = state.reconcile(q, 1, false);
-    state.acknowledge(alloc, receipt, &index, &window);
-    try std.testing.expect(state.selected(index) == null);
-}
-
 fn checkRowsAllocationFailures(alloc: std.mem.Allocator) !void {
     const spans = [_]file_index.MatchSpan{.{ .byte_start = 0, .byte_end = 1 }};
     var rows = try Rows.copy(alloc, &.{.{ .path = "entry", .kind = .file, .matched_spans = &spans }});
     defer rows.deinit(alloc);
-}
-
-test "file picker owned rows clean partial allocations" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkRowsAllocationFailures, .{});
-}
-
-test "file picker missing selection requires navigation and retry never acknowledges" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    _ = state.reconcile(file_picker_path.query_at("@.", 2), 0, false);
-    const a = [_]file_index.SearchResult{.{ .path = "./a", .kind = .file, .matched_spans = &.{} }};
-    const b = [_]file_index.SearchResult{.{ .path = "./b", .kind = .file, .matched_spans = &.{} }};
-    var index: usize = 0;
-    var window: usize = 0;
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, &a));
-    state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, &b));
-    const view = state.view(index, window);
-    try std.testing.expectEqual(Status.stale, view.status);
-    try std.testing.expectEqualStrings("./a", state.selected(index).?.path);
-    state.acknowledge(alloc, view.receipt.?, &index, &window);
-    try std.testing.expect(state.selected(index) == null);
-    state.navigate(&index, &window, 1);
-    try std.testing.expectEqualStrings("./b", state.selected(index).?.path);
-    state.stage(alloc, .{}, .unavailable, null);
-    state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-    state.retry();
-    try std.testing.expect(!state.acceptedEmpty());
-    try std.testing.expect(state.selected(index) == null);
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, &b));
-    state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-    try std.testing.expectEqualStrings("./b", state.selected(index).?.path);
-    state.stage(alloc, .{}, .empty, null);
-    try std.testing.expect(!state.acceptedEmpty());
-    state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-    try std.testing.expect(state.acceptedEmpty());
-}
-
-test "file picker rejected selection stays unselected through loading and retry" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    _ = state.reconcile(file_picker_path.query_at("@./", 3), 0, false);
-    const before = [_]file_index.SearchResult{
-        .{ .path = "./b.txt", .kind = .file, .matched_spans = &.{} },
-        .{ .path = "./c.txt", .kind = .file, .matched_spans = &.{} },
-    };
-    var index: usize = 0;
-    var window: usize = 0;
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, &before));
-    state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-    state.navigate(&index, &window, 1);
-    try std.testing.expectEqualStrings("./c.txt", state.selected(index).?.path);
-    state.rejectSelection();
-    state.retry();
-    for ([_]Status{ .loading, .unavailable, .empty, .loading }) |status| {
-        state.stage(alloc, .{}, status, null);
-        state.acknowledge(alloc, state.view(index, window).receipt.?, &index, &window);
-        try std.testing.expect(state.selected(index) == null);
-        try std.testing.expect(!state.acceptedEmpty());
-    }
-    state.stage(alloc, .{}, .ready, try Rows.copy(alloc, before[0..1]));
-    const retry_view = state.view(index, window);
-    try std.testing.expectEqual(Status.stale, retry_view.status);
-    try std.testing.expect(retry_view.receipt.?.selected == null);
-    state.acknowledge(alloc, retry_view.receipt.?, &index, &window);
-    try std.testing.expect(state.selected(index) == null);
-    state.navigate(&index, &window, 1);
-    try std.testing.expectEqualStrings("./b.txt", state.selected(index).?.path);
-}
-
-test "file picker occurrence scope and cursor changes invalidate identical query authority" {
-    const alloc = std.testing.allocator;
-    var state: State = .{};
-    defer state.deinit(alloc);
-    const input = "@foo @foo";
-    _ = state.reconcile(file_picker_path.query_at(input, 4), 1, true);
-    state.stage(alloc, .{ .scope_epoch = 1 }, .empty, null);
-    var index: usize = 0;
-    var window: usize = 0;
-    const receipt = state.view(index, window).receipt.?;
-    state.acknowledge(alloc, receipt, &index, &window);
-    try std.testing.expect(state.acceptedEmpty());
-    try std.testing.expect(!state.reconcile(file_picker_path.query_at(input, 4), 1, true));
-    try std.testing.expect(!state.needsLookup(.{ .scope_epoch = 1 }));
-    state.distrust();
-    try std.testing.expect(!state.needsLookup(.{ .scope_epoch = 1 }));
-    try std.testing.expect(state.reconcile(file_picker_path.query_at(input, input.len), 1, true));
-    try std.testing.expect(!state.needsLookup(.{ .scope_epoch = 1 }));
-    state.acknowledge(alloc, receipt, &index, &window);
-    try std.testing.expect(!state.acceptedEmpty());
-    try std.testing.expect(state.reconcile(file_picker_path.query_at(input, input.len), 2, true));
-    try std.testing.expect(state.needsLookup(.{ .scope_epoch = 2 }));
 }

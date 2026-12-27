@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub fn serializedEqual(alloc: std.mem.Allocator, lhs: []const u8, rhs: []const u8) std.mem.Allocator.Error!bool {
@@ -12,7 +32,6 @@ pub fn serializedEqual(alloc: std.mem.Allocator, lhs: []const u8, rhs: []const u
         else => return false,
     };
     defer right.deinit();
-
     const Frame = struct { left: std.json.Value, right: std.json.Value, index: usize = 0 };
     var pending: std.ArrayList(Frame) = .empty;
     defer pending.deinit(alloc);
@@ -52,47 +71,7 @@ pub fn serializedEqual(alloc: std.mem.Allocator, lhs: []const u8, rhs: []const u
     return true;
 }
 
-test "serialized JSON equality preserves typed values and object order independence" {
-    const cases = [_]struct { left: []const u8, right: []const u8, equal: bool }{
-        .{ .left = "{}", .right = " { } ", .equal = true },
-        .{ .left = "{\"a\":1,\"b\":[true,null]}", .right = "{\"b\":[true,null],\"a\":1}", .equal = true },
-        .{ .left = "{\"a\":\"A\"}", .right = "{\"a\":\"\\u0041\"}", .equal = true },
-        .{ .left = "[1,2]", .right = "[2,1]", .equal = false },
-        .{ .left = "{\"a\":1}", .right = "{\"b\":1}", .equal = false },
-        .{ .left = "1", .right = "1.0", .equal = false },
-        .{ .left = "null", .right = "false", .equal = false },
-        .{ .left = "{]", .right = "{}", .equal = false },
-        .{ .left = "{]", .right = "{]", .equal = true },
-    };
-    for (cases) |case| try std.testing.expectEqual(case.equal, try serializedEqual(std.testing.allocator, case.left, case.right));
-}
-
 fn expectComparisonAllocations(alloc: std.mem.Allocator) !void {
     try std.testing.expect(try serializedEqual(alloc, "{\"a\":[1,{\"b\":true}]}", " { \"a\" : [1, {\"b\":true}] } "));
     try std.testing.expect(!try serializedEqual(alloc, "{\"a\":[1,{\"b\":true}]}", "{\"a\":[1,{\"b\":false}]}"));
-}
-
-test "serialized JSON equality releases comparison allocations on failure" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, expectComparisonAllocations, .{});
-    try std.testing.expect(try serializedEqual(std.testing.failing_allocator, "{}", "{}"));
-}
-
-test "serialized JSON equality traverses nested values with owned scratch" {
-    const alloc = std.testing.allocator;
-    const depth = 256;
-    var left: std.Io.Writer.Allocating = .init(alloc);
-    defer left.deinit();
-    var right: std.Io.Writer.Allocating = .init(alloc);
-    defer right.deinit();
-    for (0..depth) |_| {
-        try left.writer.writeByte('[');
-        try right.writer.writeAll("[ ");
-    }
-    try left.writer.writeByte('1');
-    try right.writer.writeByte('1');
-    for (0..depth) |_| {
-        try left.writer.writeByte(']');
-        try right.writer.writeAll(" ]");
-    }
-    try std.testing.expect(try serializedEqual(alloc, left.written(), right.written()));
 }

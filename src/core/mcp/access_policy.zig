@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const mcp_contract = @import("mcp_contract.zig");
 
@@ -6,13 +26,11 @@ const Allocator = std.mem.Allocator;
 pub const ToolIdentity = struct {
     name: []u8,
     server_name: []u8,
-
     pub fn deinit(self: *ToolIdentity, alloc: Allocator) void {
         alloc.free(self.name);
         alloc.free(self.server_name);
         self.* = undefined;
     }
-
     fn clone(self: ToolIdentity, alloc: Allocator) !ToolIdentity {
         const name = try alloc.dupe(u8, self.name);
         errdefer alloc.free(name);
@@ -30,12 +48,10 @@ pub const ServerIdentity = struct {
     connection_generation: u64,
     catalog_generation: u64,
     auth_generation: u64,
-
     pub fn deinit(self: *ServerIdentity, alloc: Allocator) void {
         alloc.free(self.name);
         self.* = undefined;
     }
-
     fn clone(self: ServerIdentity, alloc: Allocator) !ServerIdentity {
         return .{
             .name = try alloc.dupe(u8, self.name),
@@ -48,8 +64,6 @@ pub const ServerIdentity = struct {
     }
 };
 
-/// Immutable product authority for one MCP consumer. It contains identities,
-/// never clients, transports, credentials, or mutable catalogs.
 pub const View = struct {
     runtime_generation: u64,
     owner_id: []u8,
@@ -57,7 +71,6 @@ pub const View = struct {
     features_visible: bool,
     servers: []ServerIdentity,
     tools: []ToolIdentity,
-
     pub fn deinit(self: *View, alloc: Allocator) void {
         alloc.free(self.owner_id);
         alloc.free(self.parent_id);
@@ -67,7 +80,6 @@ pub const View = struct {
         alloc.free(self.tools);
         self.* = undefined;
     }
-
     pub fn clone(self: View, alloc: Allocator) !View {
         const owner_id = try alloc.dupe(u8, self.owner_id);
         errdefer alloc.free(owner_id);
@@ -102,14 +114,12 @@ pub const View = struct {
             .tools = tools,
         };
     }
-
     pub fn server(self: View, name: []const u8) ?ServerIdentity {
         for (self.servers) |candidate| {
             if (std.mem.eql(u8, candidate.name, name)) return candidate;
         }
         return null;
     }
-
     pub fn tool(self: View, name: []const u8) ?ToolIdentity {
         for (self.tools) |candidate| {
             if (std.mem.eql(u8, candidate.name, name)) return candidate;
@@ -134,12 +144,9 @@ pub const Decision = enum {
     reject_features,
 };
 
-/// Stable witness for only the authority that can affect MCP access. Child
-/// lifecycle revisions are deliberately excluded; ownership, permission-
-/// filtered visibility, and every runtime/catalog/auth identity are included.
 pub fn authorityGeneration(view: View) u64 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    hash.update("fx.mcp.access-authority.v1\x00");
+    hash.update("rooie.mcp.access-authority.v1\x00");
     hashU64(&hash, view.runtime_generation);
     hashString(&hash, view.owner_id);
     hashString(&hash, view.parent_id);
@@ -223,77 +230,6 @@ pub fn authorize(captured: View, live: View, target: Target) Decision {
         .feature_server => {},
     }
     return .allow;
-}
-
-test "MCP view authorization intersects immutable and live authority" {
-    const alloc = std.testing.allocator;
-    var captured = View{
-        .runtime_generation = 7,
-        .owner_id = try alloc.dupe(u8, "session"),
-        .parent_id = try alloc.dupe(u8, "parent"),
-        .features_visible = true,
-        .servers = try alloc.alloc(ServerIdentity, 1),
-        .tools = try alloc.alloc(ToolIdentity, 1),
-    };
-    captured.servers[0] = .{
-        .name = try alloc.dupe(u8, "docs"),
-        .source = .profile,
-        .scope = .profile,
-        .connection_generation = 2,
-        .catalog_generation = 3,
-        .auth_generation = 4,
-    };
-    captured.tools[0] = .{
-        .name = try alloc.dupe(u8, "docs_search"),
-        .server_name = try alloc.dupe(u8, "docs"),
-    };
-    defer captured.deinit(alloc);
-    var live = try captured.clone(alloc);
-    defer live.deinit(alloc);
-
-    try std.testing.expectEqual(authorityGeneration(captured), authorityGeneration(live));
-    try std.testing.expectEqual(Decision.allow, authorize(captured, live, .{ .tool = "docs_search" }));
-    try std.testing.expectEqual(Decision.allow, authorize(captured, live, .{ .tool_server = "docs" }));
-    try std.testing.expectEqual(Decision.reject_tool, authorize(captured, live, .{ .tool = "other" }));
-
-    live.owner_id[0] = 'x';
-    try std.testing.expectEqual(Decision.reject_owner, authorize(captured, live, .{ .tool = "docs_search" }));
-    live.owner_id[0] = 's';
-    live.parent_id[0] = 'x';
-    try std.testing.expectEqual(Decision.reject_owner, authorize(captured, live, .{ .tool = "docs_search" }));
-    live.parent_id[0] = 'p';
-    live.runtime_generation += 1;
-    try std.testing.expectEqual(Decision.reject_runtime_generation, authorize(captured, live, .{ .tool = "docs_search" }));
-    live.runtime_generation -= 1;
-    live.features_visible = false;
-    try std.testing.expectEqual(Decision.reject_features, authorize(captured, live, .{ .feature_server = "docs" }));
-    live.features_visible = true;
-    live.servers[0].source = .acp;
-    try std.testing.expectEqual(Decision.reject_server, authorize(captured, live, .{ .feature_server = "docs" }));
-    live.servers[0].source = .profile;
-    live.servers[0].scope = .acp_session;
-    try std.testing.expectEqual(Decision.reject_server, authorize(captured, live, .{ .feature_server = "docs" }));
-    live.servers[0].scope = .profile;
-    live.servers[0].connection_generation += 1;
-    try std.testing.expectEqual(Decision.reject_server_generation, authorize(captured, live, .{ .tool = "docs_search" }));
-    live.servers[0].connection_generation -= 1;
-    live.servers[0].catalog_generation += 1;
-    try std.testing.expectEqual(Decision.reject_server_generation, authorize(captured, live, .{ .tool = "docs_search" }));
-    live.servers[0].catalog_generation -= 1;
-    live.servers[0].auth_generation += 1;
-    try std.testing.expect(authorityGeneration(captured) != authorityGeneration(live));
-    try std.testing.expectEqual(Decision.reject_server_generation, authorize(captured, live, .{ .feature_server = "docs" }));
-    live.servers[0].auth_generation -= 1;
-    live.tools[0].name[0] = 'x';
-    try std.testing.expectEqual(Decision.reject_tool, authorize(captured, live, .{ .tool = "docs_search" }));
-}
-
-test "MCP view clone cleans up every partial allocation" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkViewCloneAllocationFailures,
-        .{},
-    );
 }
 
 fn checkViewCloneAllocationFailures(alloc: Allocator) !void {

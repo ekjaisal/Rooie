@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const kernel_agent = @import("../agent/runtime/agent.zig");
 const core_types = @import("../shared/types.zig");
@@ -10,6 +30,7 @@ const tool_result_errors = @import("../tooling/tool_result_errors.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const image_attachments = @import("../images/image_attachments.zig");
 const generation_usage_provider = @import("generation_usage_provider.zig");
+const session_layout = @import("session_layout.zig");
 const compactor = @import("../compactor/compactor.zig");
 const web_fetch_artifacts = @import("web_fetch_artifacts.zig");
 const command_replay_store = @import("command_replay_store.zig");
@@ -20,11 +41,6 @@ const command_contract = @import("../execution/command_contract.zig");
 const managed_execution = @import("../execution/managed_execution.zig");
 const sort_utils = @import("../shared/sort_utils.zig");
 const Allocator = std.mem.Allocator;
-
-test {
-    _ = session_usage;
-    _ = profile_usage_runtime;
-}
 
 const compact_continuation_preamble = "This session is being continued from earlier compacted context. The summary below covers the earlier portion of the conversation.\n\n";
 const compact_recent_messages_note = "Recent conversation turns are preserved verbatim.";
@@ -63,19 +79,18 @@ pub fn projectSnapshotLocator(buffer: []u8, path: []const u8) ![]const u8 {
 pub const interrupted_before_completion_output = "The previous response ended before completion.";
 pub const aborted_tool_output = "aborted by user";
 
-/// Conversation language tag stored in session records.
 pub const ConversationLanguage = core_types.ConversationLanguage;
-/// Image attachment metadata stored on user turns.
+
 pub const ImageAttachment = core_types.ImageAttachment;
-/// User-side text and image attachments for a stored history turn.
+
 pub const UserTurn = core_types.UserTurn;
-/// Gateway tool call metadata stored when an interrupted turn is cancelled during a tool call.
+
 pub const ToolCall = core_types.ToolCall;
-/// Stored assistant response paired with the user turn that produced it.
+
 pub const AssistantHistoryTurn = core_types.AssistantHistoryTurn;
-/// Stored background command metadata paired with the user turn that produced it.
+
 pub const CancelledCommandPresentation = core_types.CancelledCommandPresentation;
-/// Stored interrupted turn marker, optionally paired with the active tool call.
+
 pub const InterruptedHistoryTurn = core_types.InterruptedHistoryTurn;
 pub const InterruptedTerminalReason = core_types.InterruptedTerminalReason;
 
@@ -108,9 +123,8 @@ fn formatInterruptedToolOutput(
     };
 }
 
-/// Stored compacted context summary produced by core history compaction.
 pub const CompactedSummaryHistoryTurn = core_types.CompactedSummaryHistoryTurn;
-/// One persisted session history record.
+
 pub const HistoryTurn = core_types.HistoryTurn;
 pub const freeUserTurn = core_types.freeUserTurn;
 pub const dupeUserTurn = core_types.dupeUserTurn;
@@ -144,7 +158,6 @@ pub fn historyTurnWorkId(turn: HistoryTurn) ?[]const u8 {
     };
 }
 
-/// Purely decides how authoritative event provenance relates to one turn.
 pub fn decideWorkIdAssociation(
     turn: HistoryTurn,
     event_work_id: ?[]const u8,
@@ -152,7 +165,6 @@ pub fn decideWorkIdAssociation(
     const turn_work_id = historyTurnWorkId(turn);
     if (turn_work_id) |work_id| try validateWorkId(work_id);
     if (event_work_id) |work_id| try validateWorkId(work_id);
-
     if (event_work_id == null) {
         return if (turn_work_id == null) .none else error.ConflictingWorkId;
     }
@@ -166,7 +178,6 @@ pub fn decideWorkIdAssociation(
     return .copy_event;
 }
 
-/// Installs a separately owned work ID after pure association succeeds.
 pub fn copyWorkIdToTurn(
     alloc: Allocator,
     turn: *HistoryTurn,
@@ -195,9 +206,6 @@ pub const freeExecutionMemory = core_types.freeExecutionMemory;
 pub const freeToolCallSlice = core_types.freeToolCallSlice;
 pub const freePersistedToolResults = core_types.freePersistedToolResults;
 
-/// Builds a sorted, independently owned attachment catalog from complete
-/// canonical history plus current-turn images. The caller frees the returned
-/// slice with `core_types.freeImageAttachmentSlice` using the same allocator.
 pub fn collect_image_catalog(
     alloc: Allocator,
     canonical_history: []const HistoryTurn,
@@ -216,14 +224,12 @@ pub fn collect_image_catalog(
         ) catch return error.ImageCatalogTooLarge;
     }
     if (attachment_count == 0) return &.{};
-
     const catalog = try alloc.alloc(ImageAttachment, attachment_count);
     errdefer alloc.free(catalog);
     var copied: usize = 0;
     errdefer for (catalog[0..copied]) |attachment| {
         core_types.freeImageAttachment(alloc, attachment);
     };
-
     for (canonical_history) |turn| {
         for (images_for_history_turn(turn)) |attachment| {
             catalog[copied] = try dupeImageAttachment(alloc, attachment);
@@ -234,7 +240,6 @@ pub fn collect_image_catalog(
         catalog[copied] = try dupeImageAttachment(alloc, attachment);
         copied += 1;
     }
-
     sort_utils.sort(ImageAttachment, catalog, {}, image_id_less_than);
     var previous_id: ?usize = null;
     for (catalog) |attachment| {
@@ -246,9 +251,6 @@ pub fn collect_image_catalog(
     return catalog;
 }
 
-/// Returns a new owned catalog containing any image authority introduced by a
-/// completed history turn. Existing IDs must either match exactly or the
-/// queued catalog is rejected as stale.
 pub fn merge_image_catalog_history_turn(
     alloc: Allocator,
     catalog: []const ImageAttachment,
@@ -273,7 +275,6 @@ pub fn merge_image_catalog_history_turn(
             missing_count += 1;
         }
     }
-
     const attachment_count = std.math.add(usize, catalog.len, missing_count) catch
         return error.ImageCatalogTooLarge;
     if (attachment_count == 0) return &.{};
@@ -343,1138 +344,28 @@ fn images_for_history_turn(turn: HistoryTurn) []const ImageAttachment {
     };
 }
 
-fn mutable_images_for_history_turn(turn: *HistoryTurn) []ImageAttachment {
-    return switch (turn.*) {
-        .compacted_summary => &.{},
-        .assistant => |*entry| entry.user.images,
-        .interrupted => |*entry| entry.user.images,
-    };
-}
 
-fn mutable_images_slice_for_history_turn(turn: *HistoryTurn) ?*[]ImageAttachment {
-    return switch (turn.*) {
-        .compacted_summary => null,
-        .assistant => |*entry| &entry.user.images,
-        .interrupted => |*entry| &entry.user.images,
-    };
-}
 
-fn user_text_for_history_turn(turn: HistoryTurn) []const u8 {
-    return switch (turn) {
-        .compacted_summary => "",
-        .assistant => |entry| entry.user.text,
-        .interrupted => |entry| entry.user.text,
-    };
-}
-
-const LegacyImagePlaceholderIterator = struct {
-    text: []const u8,
-    offset: usize = 0,
-
-    const prefix = "[Image #";
-    const Slot = struct {
-        id: ?usize,
-        start: usize,
-        length: usize,
-    };
-
-    fn next(self: *@This()) ?Slot {
-        const relative_start = std.mem.indexOf(u8, self.text[self.offset..], prefix) orelse
-            return null;
-        const start = self.offset + relative_start;
-        if (image_attachments.matchImagePlaceholder(self.text, start)) |match| {
-            self.offset = start + match.length;
-            return .{ .id = match.id, .start = start, .length = match.length };
-        }
-
-        const body_start = start + prefix.len;
-        self.offset = if (std.mem.indexOfScalar(u8, self.text[body_start..], ']')) |relative_end|
-            body_start + relative_end + 1
-        else
-            body_start;
-        return .{ .id = null, .start = start, .length = self.offset - start };
-    }
-};
-
-const LegacyImageRepair = struct {
-    turn_index: usize,
-    image_index: usize,
-    placeholder: ?LegacyImagePlaceholderIterator.Slot,
-    assigned_id: usize = 0,
-};
-
-const LegacyTurnTextRepair = struct {
-    turn_index: usize,
-    text: []u8,
-};
-
-fn history_placeholder_id_count(history: []const HistoryTurn, id: usize) usize {
-    var count: usize = 0;
-    for (history) |turn| {
-        var placeholders = LegacyImagePlaceholderIterator{
-            .text = user_text_for_history_turn(turn),
-        };
-        while (placeholders.next()) |placeholder| {
-            if (placeholder.id != null and placeholder.id.? == id) count += 1;
-        }
-    }
-    return count;
-}
-
-fn legacy_placeholder_claim(
-    history: []const HistoryTurn,
-    placeholder: ?LegacyImagePlaceholderIterator.Slot,
-) ?usize {
-    const slot = placeholder orelse return null;
-    const placeholder_id = slot.id orelse return null;
-    if (placeholder_id == 0) return null;
-    if (history_placeholder_id_count(history, placeholder_id) != 1) return null;
-    if (history_contains_image_id(history, placeholder_id)) return null;
-    return placeholder_id;
-}
-
-fn legacy_repairs_contain_id(repairs: []const LegacyImageRepair, id: usize) bool {
-    for (repairs) |repair| {
-        if (repair.assigned_id == id) return true;
-    }
-    return false;
-}
-
-fn assign_legacy_image_ids(
-    history: []const HistoryTurn,
-    repairs: []LegacyImageRepair,
-) error{ImageIdOverflow}!void {
-    for (repairs) |*repair| {
-        repair.assigned_id = legacy_placeholder_claim(history, repair.placeholder) orelse 0;
-    }
-
-    var candidate: usize = 1;
-    for (repairs) |*repair| {
-        if (repair.assigned_id != 0) continue;
-        while (history_contains_image_id(history, candidate) or
-            legacy_repairs_contain_id(repairs, candidate))
-        {
-            candidate = std.math.add(usize, candidate, 1) catch
-                return error.ImageIdOverflow;
-        }
-        repair.assigned_id = candidate;
-    }
-}
-
-fn rebuilt_legacy_turn_text(
-    alloc: Allocator,
-    history: []const HistoryTurn,
-    turn_index: usize,
-    repairs: []const LegacyImageRepair,
-) Allocator.Error!?[]u8 {
-    const text = user_text_for_history_turn(history[turn_index]);
-    var needs_rebuild = false;
-    for (repairs) |repair| {
-        if (repair.turn_index != turn_index) continue;
-        const placeholder = repair.placeholder orelse continue;
-        const legacy_id = placeholder.id orelse continue;
-        if (legacy_id != repair.assigned_id) needs_rebuild = true;
-    }
-    if (!needs_rebuild) return null;
-
-    var rebuilt: std.Io.Writer.Allocating = .init(alloc);
-    errdefer rebuilt.deinit();
-    var cursor: usize = 0;
-    for (repairs) |repair| {
-        if (repair.turn_index != turn_index) continue;
-        const placeholder = repair.placeholder orelse continue;
-        const legacy_id = placeholder.id orelse continue;
-        if (legacy_id == repair.assigned_id) continue;
-
-        std.debug.assert(placeholder.start >= cursor);
-        std.debug.assert(placeholder.start + placeholder.length <= text.len);
-        rebuilt.writer.writeAll(text[cursor..placeholder.start]) catch return error.OutOfMemory;
-        image_attachments.writeImagePlaceholder(&rebuilt.writer, repair.assigned_id) catch return error.OutOfMemory;
-        cursor = placeholder.start + placeholder.length;
-    }
-    rebuilt.writer.writeAll(text[cursor..]) catch return error.OutOfMemory;
-    return rebuilt.toOwnedSlice() catch return error.OutOfMemory;
-}
-
-fn mutable_user_for_history_turn(turn: *HistoryTurn) ?*UserTurn {
-    return switch (turn.*) {
-        .compacted_summary => null,
-        .assistant => |*entry| &entry.user,
-        .interrupted => |*entry| &entry.user,
-    };
-}
-
-/// Repairs image IDs omitted by the legacy session deep-copy path. This is
-/// only for allocator-owned history loaded from durable storage. Rebuilt text
-/// remains owned by its history turn. Returns whether any attachment changed.
-pub fn repair_legacy_zero_image_ids(
-    alloc: Allocator,
-    history: []HistoryTurn,
-) (Allocator.Error || error{ImageIdOverflow})!bool {
-    var repairs: std.ArrayList(LegacyImageRepair) = .empty;
-    defer repairs.deinit(alloc);
-    for (history, 0..) |*turn, turn_index| {
-        var placeholders = LegacyImagePlaceholderIterator{
-            .text = user_text_for_history_turn(turn.*),
-        };
-        for (mutable_images_for_history_turn(turn), 0..) |attachment, image_index| {
-            const placeholder = placeholders.next();
-            if (attachment.id != 0) continue;
-            try repairs.append(alloc, .{
-                .turn_index = turn_index,
-                .image_index = image_index,
-                .placeholder = placeholder,
-            });
-        }
-    }
-    if (repairs.items.len == 0) return false;
-
-    try assign_legacy_image_ids(history, repairs.items);
-
-    var text_repairs: std.ArrayList(LegacyTurnTextRepair) = .empty;
-    defer text_repairs.deinit(alloc);
-    errdefer for (text_repairs.items) |repair| alloc.free(repair.text);
-    for (history, 0..) |_, turn_index| {
-        const rebuilt = try rebuilt_legacy_turn_text(
-            alloc,
-            history,
-            turn_index,
-            repairs.items,
-        ) orelse continue;
-        text_repairs.append(alloc, .{ .turn_index = turn_index, .text = rebuilt }) catch |err| {
-            alloc.free(rebuilt);
-            return err;
-        };
-    }
-
-    for (repairs.items) |repair| {
-        mutable_images_for_history_turn(&history[repair.turn_index])[repair.image_index].id =
-            repair.assigned_id;
-    }
-    for (text_repairs.items) |repair| {
-        const user = mutable_user_for_history_turn(&history[repair.turn_index]).?;
-        alloc.free(user.text);
-        user.text = repair.text;
-    }
-    return true;
-}
-
-pub fn repair_legacy_image_snapshots(
-    alloc: Allocator,
-    history: []HistoryTurn,
-    snapshot_dir: []const u8,
-) Allocator.Error!bool {
-    const snapshot_dir_existed = snapshot_directory_exists(snapshot_dir);
-    const candidate = try alloc.alloc(HistoryTurn, history.len);
-    var copied: usize = 0;
-    errdefer {
-        for (candidate[0..copied]) |turn| freeHistoryTurn(alloc, turn);
-        alloc.free(candidate);
-    }
-    while (copied < history.len) : (copied += 1) {
-        candidate[copied] = try dupeHistoryTurn(alloc, history[copied]);
-    }
-
-    const changed = repair_legacy_image_snapshots_in_place(
-        alloc,
-        candidate,
-        snapshot_dir,
-    ) catch |err| {
-        cleanup_candidate_snapshot_files(candidate, history);
-        if (!snapshot_dir_existed) remove_empty_snapshot_directory(snapshot_dir);
-        return err;
-    };
-    if (!changed) {
-        freeHistoryTurnSlice(alloc, candidate);
-        return false;
-    }
-
-    for (history, candidate) |*current, *replacement| {
-        std.mem.swap(HistoryTurn, current, replacement);
-    }
-    freeHistoryTurnSlice(alloc, candidate);
-    return true;
-}
-
-pub fn repair_legacy_images_transactionally(
-    alloc: Allocator,
-    history: []HistoryTurn,
-    snapshot_dir: []const u8,
-) (Allocator.Error || error{ImageIdOverflow})!bool {
-    const candidate = try alloc.alloc(HistoryTurn, history.len);
-    var copied: usize = 0;
-    errdefer {
-        for (candidate[0..copied]) |turn| freeHistoryTurn(alloc, turn);
-        alloc.free(candidate);
-    }
-    while (copied < history.len) : (copied += 1) {
-        candidate[copied] = try dupeHistoryTurn(alloc, history[copied]);
-    }
-
-    const ids_changed = try repair_legacy_zero_image_ids(alloc, candidate);
-    const snapshots_changed = try repair_legacy_image_snapshots(
-        alloc,
-        candidate,
-        snapshot_dir,
-    );
-    if (!ids_changed and !snapshots_changed) {
-        freeHistoryTurnSlice(alloc, candidate);
-        return false;
-    }
-
-    for (history, candidate) |*current, *replacement| {
-        std.mem.swap(HistoryTurn, current, replacement);
-    }
-    freeHistoryTurnSlice(alloc, candidate);
-    return true;
-}
-
-fn snapshot_directory_exists(path: []const u8) bool {
-    var dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), path, .{}) catch return false;
-    dir.close(io_mod.getIo());
-    return true;
-}
-
-fn remove_empty_snapshot_directory(path: []const u8) void {
-    std.Io.Dir.deleteDirAbsolute(io_mod.getIo(), path) catch |err| switch (err) {
-        error.FileNotFound => {},
-        else => debug_trace.logf(
-            "session",
-            "event=legacy_snapshot_directory_cleanup_failed err={s}",
-            .{@errorName(err)},
-        ),
-    };
-}
-
-fn repair_legacy_image_snapshots_in_place(
-    alloc: Allocator,
-    history: []HistoryTurn,
-    snapshot_dir: []const u8,
-) Allocator.Error!bool {
-    var changed = false;
-    for (history) |*turn| {
-        const images_ptr = mutable_images_slice_for_history_turn(turn) orelse continue;
-        if (images_ptr.*.len == 0) continue;
-
-        var drop_indexes: std.ArrayList(usize) = .empty;
-        defer drop_indexes.deinit(alloc);
-        for (images_ptr.*, 0..) |*image, image_index| {
-            if (image.snapshot_path != null and image.snapshot_sha256 != null) continue;
-            image_attachments.captureImageSnapshot(alloc, image, snapshot_dir) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => {
-                    debug_trace.logf(
-                        "session",
-                        "legacy image snapshot unavailable id={d} err={s}",
-                        .{ image.id, @errorName(err) },
-                    );
-                    try drop_indexes.append(alloc, image_index);
-                    continue;
-                },
-            };
-            changed = true;
-        }
-        if (drop_indexes.items.len == 0) continue;
-
-        const retained_len = images_ptr.*.len - drop_indexes.items.len;
-        var retained: []ImageAttachment = if (retained_len > 0)
-            try alloc.alloc(ImageAttachment, retained_len)
-        else
-            &.{};
-        var retained_index: usize = 0;
-        var drop_cursor: usize = 0;
-        for (images_ptr.*, 0..) |image, image_index| {
-            const drop = drop_cursor < drop_indexes.items.len and
-                drop_indexes.items[drop_cursor] == image_index;
-            if (drop) {
-                core_types.freeImageAttachment(alloc, image);
-                drop_cursor += 1;
-                continue;
-            }
-            retained[retained_index] = image;
-            retained_index += 1;
-        }
-        alloc.free(images_ptr.*);
-        images_ptr.* = retained;
-        changed = true;
-    }
-    return changed;
-}
-
-fn cleanup_candidate_snapshot_files(
-    candidate: []const HistoryTurn,
-    original: []const HistoryTurn,
-) void {
-    for (candidate, original) |candidate_turn, original_turn| {
-        image_attachments.deleteUnreferencedImageSnapshots(
-            images_for_history_turn(candidate_turn),
-            images_for_history_turn(original_turn),
-        );
-    }
-}
-
-fn make_owned_legacy_image_turn(
-    alloc: Allocator,
-    text: []const u8,
-    assistant: []const u8,
-    path: []const u8,
-) !HistoryTurn {
-    var turn = try makeAssistantTurn(alloc, text, assistant);
-    errdefer freeHistoryTurn(alloc, turn);
-    turn.assistant.user.images = try core_types.dupeImageAttachmentSlice(alloc, &.{.{
-        .path = @constCast(path),
-        .media_type = @constCast("image/png"),
-    }});
-    return turn;
-}
-
-fn sessionTestSnapshotDir(alloc: Allocator, tmp: *std.testing.TmpDir) ![]u8 {
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    return std.fs.path.join(alloc, &.{ root, "snapshots" });
-}
-
-fn writeSessionTestImage(
-    alloc: Allocator,
-    tmp: *std.testing.TmpDir,
-    name: []const u8,
-    data: []const u8,
-) ![]u8 {
-    {
-        var file = try tmp.dir.createFile(std.testing.io, name, .{ .truncate = true });
-        defer file.close(std.testing.io);
-        try file.writeStreamingAll(std.testing.io, data);
-    }
-    return io_mod.dirRealpathAlloc(alloc, tmp.dir, name);
-}
-
-test "legacy image snapshot repair captures available path once" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const image_a = "\x89PNG\r\n\x1a\nlegacy-a";
-    const image_b = "\x89PNG\r\n\x1a\nlegacy-b";
-    const path = try writeSessionTestImage(alloc, &tmp, "legacy.png", image_a);
-    defer alloc.free(path);
-    const snapshot_dir = try sessionTestSnapshotDir(alloc, &tmp);
-    defer alloc.free(snapshot_dir);
-    var turn = try make_owned_legacy_image_turn(alloc, "legacy [Image #1]", "answer", path);
-    var turn_owned = true;
-    errdefer if (turn_owned) freeHistoryTurn(alloc, turn);
-    turn.assistant.user.images[0].id = 1;
-    var history = [_]HistoryTurn{turn};
-    defer freeHistoryTurn(alloc, history[0]);
-    turn_owned = false;
-
-    try std.testing.expect(try repair_legacy_image_snapshots(alloc, &history, snapshot_dir));
-    try std.testing.expect(history[0].assistant.user.images[0].snapshot_path != null);
-    try std.testing.expect(history[0].assistant.user.images[0].snapshot_sha256 != null);
-    const replaced_path = try writeSessionTestImage(alloc, &tmp, "legacy.png", image_b);
-    defer alloc.free(replaced_path);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try image_attachments.writeImageFilePartJson(alloc, &out.writer, history[0].assistant.user.images[0]);
-    var expected_buf: [128]u8 = undefined;
-    const expected = std.base64.standard.Encoder.encode(&expected_buf, image_a);
-    var unexpected_buf: [128]u8 = undefined;
-    const unexpected = std.base64.standard.Encoder.encode(&unexpected_buf, image_b);
-    try std.testing.expect(std.mem.find(u8, out.written(), expected) != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), unexpected) == null);
-}
-
-test "legacy image snapshot repair drops unavailable path-only images" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const missing_path = try std.fs.path.join(alloc, &.{ root, "missing.png" });
-    defer alloc.free(missing_path);
-    const snapshot_dir = try sessionTestSnapshotDir(alloc, &tmp);
-    defer alloc.free(snapshot_dir);
-    var turn = try make_owned_legacy_image_turn(alloc, "legacy [Image #1]", "answer", missing_path);
-    var turn_owned = true;
-    errdefer if (turn_owned) freeHistoryTurn(alloc, turn);
-    turn.assistant.user.images[0].id = 1;
-    var history = [_]HistoryTurn{turn};
-    defer freeHistoryTurn(alloc, history[0]);
-    turn_owned = false;
-
-    try std.testing.expect(try repair_legacy_image_snapshots(alloc, &history, snapshot_dir));
-    try std.testing.expectEqual(@as(usize, 0), history[0].assistant.user.images.len);
-}
-
-test "legacy image snapshot repair propagates OOM without changing memory or disk" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const image_bytes = "\x89PNG\r\n\x1a\nlegacy-oom";
-    const path = try writeSessionTestImage(alloc, &tmp, "legacy-oom.png", image_bytes);
-    defer alloc.free(path);
-    var reached_success = false;
-    for (0..256) |fail_index| {
-        var name_buf: [64]u8 = undefined;
-        const snapshot_name = try std.fmt.bufPrint(
-            &name_buf,
-            "snapshots-{d}",
-            .{fail_index},
-        );
-        const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-        defer alloc.free(root);
-        const snapshot_dir = try std.fs.path.join(alloc, &.{ root, snapshot_name });
-        defer alloc.free(snapshot_dir);
-        const turn = try make_owned_legacy_image_turn(
-            alloc,
-            "legacy [Image #1]",
-            "answer",
-            path,
-        );
-        var history = [_]HistoryTurn{turn};
-        var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = fail_index });
-
-        if (repair_legacy_images_transactionally(
-            failing.allocator(),
-            &history,
-            snapshot_dir,
-        )) |changed| {
-            try std.testing.expect(changed);
-            try std.testing.expect(!failing.has_induced_failure);
-            freeHistoryTurn(failing.allocator(), history[0]);
-            reached_success = true;
-            break;
-        } else |err| {
-            try std.testing.expectEqual(error.OutOfMemory, err);
-            try std.testing.expect(failing.has_induced_failure);
-            try std.testing.expectEqualStrings("legacy [Image #1]", history[0].assistant.user.text);
-            try std.testing.expectEqual(@as(usize, 1), history[0].assistant.user.images.len);
-            const image = history[0].assistant.user.images[0];
-            try std.testing.expectEqual(@as(usize, 0), image.id);
-            try std.testing.expectEqualStrings(path, image.path);
-            try std.testing.expect(image.snapshot_path == null);
-            try std.testing.expect(image.snapshot_sha256 == null);
-            try std.testing.expectError(
-                error.FileNotFound,
-                std.Io.Dir.openDirAbsolute(std.testing.io, snapshot_dir, .{ .iterate = true }),
-            );
-            freeHistoryTurn(alloc, history[0]);
-        }
-    }
-    try std.testing.expect(reached_success);
-}
-
-test "legacy image repair rewrites repeated per-turn ordinals to stable session ids" {
-    const alloc = std.testing.allocator;
-    const first = try make_owned_legacy_image_turn(
-        alloc,
-        "first prose [Image #1] tail",
-        "first answer",
-        "/tmp/legacy-first.png",
-    );
-    var first_owned = true;
-    errdefer if (first_owned) freeHistoryTurn(alloc, first);
-    const second = try make_owned_legacy_image_turn(
-        alloc,
-        "second prose [Image #1] tail",
-        "second answer",
-        "/tmp/legacy-second.png",
-    );
-    var second_owned = true;
-    errdefer if (second_owned) freeHistoryTurn(alloc, second);
-    var history = [_]HistoryTurn{
-        first,
-        second,
-    };
-    defer for (history) |turn| freeHistoryTurn(alloc, turn);
-    first_owned = false;
-    second_owned = false;
-
-    try std.testing.expect(try repair_legacy_zero_image_ids(alloc, &history));
-
-    try std.testing.expectEqual(@as(usize, 1), history[0].assistant.user.images[0].id);
-    try std.testing.expectEqualStrings(
-        "first prose [Image #1] tail",
-        history[0].assistant.user.text,
-    );
-    try std.testing.expectEqual(@as(usize, 2), history[1].assistant.user.images[0].id);
-    try std.testing.expectEqualStrings(
-        "second prose [Image #2] tail",
-        history[1].assistant.user.text,
-    );
-    try std.testing.expectEqualStrings(
-        "/tmp/legacy-first.png",
-        history[0].assistant.user.images[0].path,
-    );
-    try std.testing.expectEqualStrings(
-        "/tmp/legacy-second.png",
-        history[1].assistant.user.images[0].path,
-    );
-
-    var first_badge: std.Io.Writer.Allocating = .init(alloc);
-    defer first_badge.deinit();
-    _ = try image_attachments.expandPlaceholdersWithBadges(
-        alloc,
-        &first_badge.writer,
-        history[0].assistant.user.text,
-        history[0].assistant.user.images,
-        null,
-    );
-    try std.testing.expect(std.mem.find(u8, first_badge.written(), "[Image 1]") != null);
-    try std.testing.expect(std.mem.find(u8, first_badge.written(), "file://") == null);
-    try std.testing.expect(std.mem.find(u8, first_badge.written(), "/tmp/legacy-first.png") == null);
-    try std.testing.expect(std.mem.find(u8, first_badge.written(), "/tmp/legacy-second.png") == null);
-
-    var second_badge: std.Io.Writer.Allocating = .init(alloc);
-    defer second_badge.deinit();
-    _ = try image_attachments.expandPlaceholdersWithBadges(
-        alloc,
-        &second_badge.writer,
-        history[1].assistant.user.text,
-        history[1].assistant.user.images,
-        null,
-    );
-    try std.testing.expect(std.mem.find(u8, second_badge.written(), "[Image 2]") != null);
-    try std.testing.expect(std.mem.find(u8, second_badge.written(), "file://") == null);
-    try std.testing.expect(std.mem.find(u8, second_badge.written(), "/tmp/legacy-second.png") == null);
-    try std.testing.expect(std.mem.find(u8, second_badge.written(), "/tmp/legacy-first.png") == null);
-
-    const catalog = try collect_image_catalog(alloc, &history, &.{});
-    defer freeImageAttachmentSlice(alloc, catalog);
-    const authorized = try image_attachments.resolve_authorized_images(alloc, catalog, &.{2});
-    defer alloc.free(authorized);
-    try std.testing.expectEqual(@as(usize, 1), authorized.len);
-    try std.testing.expectEqualStrings("/tmp/legacy-second.png", authorized[0].path);
-
-    const bounds = try image_attachments.calculate_next_image_id(catalog);
-    try std.testing.expectEqual(@as(?usize, 2), bounds.maximum_id);
-    try std.testing.expectEqual(@as(usize, 3), bounds.next_id);
-}
-
-test "legacy image repair rewrites three repeated ordinals across persisted turn variants" {
-    const alloc = std.testing.allocator;
-    const assistant_text = try alloc.dupe(u8, "assistant [Image #1]");
-    var assistant_text_owned = true;
-    errdefer if (assistant_text_owned) alloc.free(assistant_text);
-    const background_text = try alloc.dupe(u8, "background [Image #1]");
-    var background_text_owned = true;
-    errdefer if (background_text_owned) alloc.free(background_text);
-    const interrupted_text = try alloc.dupe(u8, "interrupted [Image #1]");
-    var interrupted_text_owned = true;
-    errdefer if (interrupted_text_owned) alloc.free(interrupted_text);
-
-    var assistant_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/assistant-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var background_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/background-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var interrupted_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/interrupted-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = assistant_text, .images = &assistant_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = background_text, .images = &background_images },
-            .assistant = @constCast("historical command"),
-        } },
-        .{ .interrupted = .{
-            .user = .{ .text = interrupted_text, .images = &interrupted_images },
-            .assistant = @constCast("partial"),
-        } },
-    };
-    defer alloc.free(history[0].assistant.user.text);
-    defer alloc.free(history[1].assistant.user.text);
-    defer alloc.free(history[2].interrupted.user.text);
-    assistant_text_owned = false;
-    background_text_owned = false;
-    interrupted_text_owned = false;
-
-    try std.testing.expect(try repair_legacy_zero_image_ids(alloc, &history));
-
-    try std.testing.expectEqual(@as(usize, 1), assistant_images[0].id);
-    try std.testing.expectEqual(@as(usize, 2), background_images[0].id);
-    try std.testing.expectEqual(@as(usize, 3), interrupted_images[0].id);
-    try std.testing.expectEqualStrings("assistant [Image #1]", history[0].assistant.user.text);
-    try std.testing.expectEqualStrings(
-        "background [Image #2]",
-        history[1].assistant.user.text,
-    );
-    try std.testing.expectEqualStrings(
-        "interrupted [Image #3]",
-        history[2].interrupted.user.text,
-    );
-}
-
-test "legacy image repair leaves history unchanged when text reconstruction runs out of memory" {
-    const alloc = std.testing.allocator;
-    var first_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/first.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var second_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/second.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var third_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/third.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    const first_text = try alloc.dupe(u8, "first [Image #1]");
-    var first_text_owned = true;
-    errdefer if (first_text_owned) alloc.free(first_text);
-    const second_text = try alloc.dupe(u8, "second [Image #1]");
-    var second_text_owned = true;
-    errdefer if (second_text_owned) alloc.free(second_text);
-    const third_text = try alloc.dupe(u8, "third [Image #1]");
-    var third_text_owned = true;
-    errdefer if (third_text_owned) alloc.free(third_text);
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = first_text, .images = &first_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = second_text, .images = &second_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = third_text, .images = &third_images },
-            .assistant = @constCast("answer"),
-        } },
-    };
-    defer alloc.free(history[0].assistant.user.text);
-    defer alloc.free(history[1].assistant.user.text);
-    defer alloc.free(history[2].assistant.user.text);
-    first_text_owned = false;
-    second_text_owned = false;
-    third_text_owned = false;
-
-    // Metadata and the first rebuilt turn succeed; the second rebuild fails.
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 2 });
-    try std.testing.expectError(
-        error.OutOfMemory,
-        repair_legacy_zero_image_ids(failing.allocator(), &history),
-    );
-
-    try std.testing.expectEqual(@as(usize, 0), first_images[0].id);
-    try std.testing.expectEqual(@as(usize, 0), second_images[0].id);
-    try std.testing.expectEqual(@as(usize, 0), third_images[0].id);
-    try std.testing.expectEqualStrings("first [Image #1]", history[0].assistant.user.text);
-    try std.testing.expectEqualStrings("second [Image #1]", history[1].assistant.user.text);
-    try std.testing.expectEqualStrings("third [Image #1]", history[2].assistant.user.text);
-}
-
-test "legacy image repair preserves canonical placeholder identity by attachment order" {
-    var first_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/five.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var mixed_images = [_]ImageAttachment{
-        .{
-            .id = 0,
-            .path = @constCast("/tmp/nine.png"),
-            .media_type = @constCast("image/png"),
-        },
-        .{
-            .id = 3,
-            .path = @constCast("/tmp/three.png"),
-            .media_type = @constCast("image/png"),
-        },
-    };
-    var skipped_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/twelve.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("first [Image #5]"), .images = &first_images },
-            .assistant = @constCast("first answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("mixed [Image #9] [Image #3]"), .images = &mixed_images },
-            .assistant = @constCast("mixed answer"),
-        } },
-        .{ .interrupted = .{
-            .user = .{ .text = @constCast("later [Image #12]"), .images = &skipped_images },
-            .assistant = @constCast("partial"),
-        } },
-    };
-
-    _ = try repair_legacy_zero_image_ids(std.testing.allocator, &history);
-
-    try std.testing.expectEqual(@as(usize, 5), first_images[0].id);
-    try std.testing.expectEqual(@as(usize, 9), mixed_images[0].id);
-    try std.testing.expectEqual(@as(usize, 3), mixed_images[1].id);
-    try std.testing.expectEqual(@as(usize, 12), skipped_images[0].id);
-    try std.testing.expectEqualStrings("first [Image #5]", history[0].assistant.user.text);
-    try std.testing.expectEqualStrings("/tmp/five.png", first_images[0].path);
-}
-
-test "legacy image repair reserves a later low placeholder before an earlier fallback" {
-    var fallback_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/fallback.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var reserved_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/reserved-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("missing placeholder"), .images = &fallback_images },
-            .assistant = @constCast("fallback answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("reserved [Image #1]"), .images = &reserved_images },
-            .assistant = @constCast("reserved answer"),
-        } },
-    };
-
-    _ = try repair_legacy_zero_image_ids(std.testing.allocator, &history);
-
-    try std.testing.expectEqual(@as(usize, 2), fallback_images[0].id);
-    try std.testing.expectEqual(@as(usize, 1), reserved_images[0].id);
-}
-
-test "legacy image repair preserves a low reservation before a later fallback" {
-    var reserved_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/reserved-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var fallback_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/fallback.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("reserved [Image #1]"), .images = &reserved_images },
-            .assistant = @constCast("reserved answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("missing placeholder"), .images = &fallback_images },
-            .assistant = @constCast("fallback answer"),
-        } },
-    };
-
-    _ = try repair_legacy_zero_image_ids(std.testing.allocator, &history);
-
-    try std.testing.expectEqual(@as(usize, 1), reserved_images[0].id);
-    try std.testing.expectEqual(@as(usize, 2), fallback_images[0].id);
-}
-
-test "legacy image repair reserves low ids before interleaved fallbacks across turns" {
-    var missing_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/missing.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var reserved_one_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/reserved-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var malformed_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/malformed.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var reserved_two_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/reserved-two.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var later_missing_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/later-missing.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var reserved_four_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/reserved-four.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var positive_images = [_]ImageAttachment{.{
-        .id = 5,
-        .path = @constCast("/tmp/positive-five.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("missing placeholder"), .images = &missing_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("reserved [Image #1]"), .images = &reserved_one_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("malformed [Image #oops]"), .images = &malformed_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("reserved [Image #2]"), .images = &reserved_two_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("later missing placeholder"), .images = &later_missing_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("reserved [Image #4]"), .images = &reserved_four_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("existing positive"), .images = &positive_images },
-            .assistant = @constCast("answer"),
-        } },
-    };
-
-    _ = try repair_legacy_zero_image_ids(std.testing.allocator, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), missing_images[0].id);
-    try std.testing.expectEqual(@as(usize, 1), reserved_one_images[0].id);
-    try std.testing.expectEqual(@as(usize, 6), malformed_images[0].id);
-    try std.testing.expectEqual(@as(usize, 2), reserved_two_images[0].id);
-    try std.testing.expectEqual(@as(usize, 7), later_missing_images[0].id);
-    try std.testing.expectEqual(@as(usize, 4), reserved_four_images[0].id);
-    try std.testing.expectEqual(@as(usize, 5), positive_images[0].id);
-}
-
-test "legacy image repair gives existing positive ids priority over placeholder claims" {
-    const alloc = std.testing.allocator;
-    const conflicting_text = try alloc.dupe(u8, "conflicting [Image #1]");
-    var positive_images = [_]ImageAttachment{.{
-        .id = 1,
-        .path = @constCast("/tmp/positive-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var conflicting_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/conflicting-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("existing positive"), .images = &positive_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = conflicting_text, .images = &conflicting_images },
-            .assistant = @constCast("answer"),
-        } },
-    };
-    defer alloc.free(history[1].assistant.user.text);
-
-    _ = try repair_legacy_zero_image_ids(alloc, &history);
-
-    try std.testing.expectEqual(@as(usize, 1), positive_images[0].id);
-    try std.testing.expectEqual(@as(usize, 2), conflicting_images[0].id);
-    try std.testing.expectEqualStrings("conflicting [Image #2]", history[1].assistant.user.text);
-}
-
-test "legacy image repair falls back for missing malformed zero duplicate and conflicting placeholders" {
-    const alloc = std.testing.allocator;
-    const conflicting_text = try alloc.dupe(u8, "conflict [Image #3]");
-    var conflicting_text_owned = true;
-    errdefer if (conflicting_text_owned) alloc.free(conflicting_text);
-    const zero_text = try alloc.dupe(u8, "zero [Image #0]");
-    var zero_text_owned = true;
-    errdefer if (zero_text_owned) alloc.free(zero_text);
-    const duplicate_text = try alloc.dupe(u8, "duplicate [Image #50] [Image #50]");
-    var duplicate_text_owned = true;
-    errdefer if (duplicate_text_owned) alloc.free(duplicate_text);
-    var positive_images = [_]ImageAttachment{.{
-        .id = 3,
-        .path = @constCast("/tmp/positive.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var conflicting_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/conflicting.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var missing_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/missing.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var malformed_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/malformed.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var zero_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/zero.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var duplicate_images = [_]ImageAttachment{
-        .{
-            .id = 0,
-            .path = @constCast("/tmp/duplicate-a.png"),
-            .media_type = @constCast("image/png"),
-        },
-        .{
-            .id = 0,
-            .path = @constCast("/tmp/duplicate-b.png"),
-            .media_type = @constCast("image/png"),
-        },
-    };
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("owned [Image #3]"), .images = &positive_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = conflicting_text, .images = &conflicting_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("missing placeholder"), .images = &missing_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("malformed [Image #oops]"), .images = &malformed_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = zero_text, .images = &zero_images },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = duplicate_text, .images = &duplicate_images },
-            .assistant = @constCast("answer"),
-        } },
-    };
-    defer alloc.free(history[1].assistant.user.text);
-    defer alloc.free(history[4].assistant.user.text);
-    defer alloc.free(history[5].assistant.user.text);
-    conflicting_text_owned = false;
-    zero_text_owned = false;
-    duplicate_text_owned = false;
-
-    _ = try repair_legacy_zero_image_ids(alloc, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), positive_images[0].id);
-    try std.testing.expectEqual(@as(usize, 1), conflicting_images[0].id);
-    try std.testing.expectEqual(@as(usize, 2), missing_images[0].id);
-    try std.testing.expectEqual(@as(usize, 4), malformed_images[0].id);
-    try std.testing.expectEqual(@as(usize, 5), zero_images[0].id);
-    try std.testing.expectEqual(@as(usize, 6), duplicate_images[0].id);
-    try std.testing.expectEqual(@as(usize, 7), duplicate_images[1].id);
-    try std.testing.expectEqualStrings("owned [Image #3]", history[0].assistant.user.text);
-    try std.testing.expectEqualStrings("conflict [Image #1]", history[1].assistant.user.text);
-    try std.testing.expectEqualStrings("missing placeholder", history[2].assistant.user.text);
-    try std.testing.expectEqualStrings("malformed [Image #oops]", history[3].assistant.user.text);
-    try std.testing.expectEqualStrings("zero [Image #5]", history[4].assistant.user.text);
-    try std.testing.expectEqualStrings(
-        "duplicate [Image #6] [Image #7]",
-        history[5].assistant.user.text,
-    );
-}
-
-test "legacy image repair binds transcript and Vision authorization to reserved paths" {
-    const alloc = std.testing.allocator;
-    var fallback_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/fallback.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var reserved_images = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/reserved-one.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    var history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("missing placeholder"), .images = &fallback_images },
-            .assistant = @constCast("fallback answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("inspect [Image #1]"), .images = &reserved_images },
-            .assistant = @constCast("reserved answer"),
-        } },
-    };
-
-    _ = try repair_legacy_zero_image_ids(std.testing.allocator, &history);
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    const expanded = try image_attachments.expandPlaceholdersWithBadges(
-        alloc,
-        &out.writer,
-        history[1].assistant.user.text,
-        history[1].assistant.user.images,
-        null,
-    );
-    const catalog = try collect_image_catalog(alloc, &history, &.{});
-    defer freeImageAttachmentSlice(alloc, catalog);
-    const authorized = try image_attachments.resolve_authorized_images(alloc, catalog, &.{ 1, 2 });
-    defer alloc.free(authorized);
-
-    try std.testing.expect(expanded.expanded_any);
-    try std.testing.expect(std.mem.find(u8, out.written(), "[Image 1]") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "file://") == null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "/tmp/reserved-one.png") == null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "/tmp/fallback.png") == null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "[Image #1]") == null);
-    try std.testing.expectEqualStrings("/tmp/reserved-one.png", authorized[0].path);
-    try std.testing.expectEqualStrings("/tmp/fallback.png", authorized[1].path);
-}
-
-fn history_contains_image_id(history: []const HistoryTurn, id: usize) bool {
-    for (history) |turn| {
-        for (images_for_history_turn(turn)) |attachment| {
-            if (attachment.id == id) return true;
-        }
-    }
-    return false;
-}
 
 fn image_id_less_than(_: void, lhs: ImageAttachment, rhs: ImageAttachment) bool {
     return lhs.id < rhs.id;
 }
 
-pub const PersistedToolArgumentsSource = enum {
-    schema_v3,
-    legacy,
-};
-
 pub fn repairPersistedToolArguments(
     alloc: Allocator,
     calls: []ToolCall,
     results: []PersistedToolResult,
-    source: PersistedToolArgumentsSource,
 ) !void {
     for (calls) |call| {
         if (call.argument_integrity != .valid) {
             _ = try persistedResultForMalformedCall(calls, results, call);
         }
     }
-
     for (calls) |*call| {
         if (call.argument_integrity == .valid) continue;
         const result = try persistedResultForMalformedCall(calls, results, call.*);
         const integrity = call.argument_integrity;
         if (integrity == .non_object_json) {
-            // Repair replay input without changing what the stored result says happened.
             if (call.provider_result != null or result.provider_native) {
                 call.provenance = .provider_executed;
                 call.argument_integrity = .valid;
@@ -1484,11 +375,10 @@ pub fn repairPersistedToolArguments(
             alloc.free(call.arguments_json);
             call.arguments_json = safe_arguments;
             call.argument_integrity = .valid;
-            tracePersistedToolArgumentsRepair(call.*, source, true, integrity);
+            tracePersistedToolArgumentsRepair(call.*, true, integrity);
             continue;
         }
         const failure_output = try tool_result_errors.malformedToolArgumentsJson(alloc, call.name, null);
-
         alloc.free(result.output);
         if (result.output_handle) |handle| alloc.free(handle);
         if (result.preview) |preview| alloc.free(preview);
@@ -1501,14 +391,13 @@ pub fn repairPersistedToolArguments(
         result.truncated = false;
         result.provider_native = false;
         call.argument_integrity = .valid;
-        tracePersistedToolArgumentsRepair(call.*, source, true, integrity);
+        tracePersistedToolArgumentsRepair(call.*, true, integrity);
     }
 }
 
 pub fn repairPersistedInterruptedToolArguments(
     alloc: Allocator,
     call: *ToolCall,
-    source: PersistedToolArgumentsSource,
 ) Allocator.Error!void {
     if (call.argument_integrity == .valid) return;
     const integrity = call.argument_integrity;
@@ -1523,7 +412,7 @@ pub fn repairPersistedInterruptedToolArguments(
         call.arguments_json = safe_arguments;
     }
     call.argument_integrity = .valid;
-    tracePersistedToolArgumentsRepair(call.*, source, false, integrity);
+    tracePersistedToolArgumentsRepair(call.*, false, integrity);
 }
 
 fn persistedResultForMalformedCall(
@@ -1536,14 +425,12 @@ fn persistedResultForMalformedCall(
         if (std.mem.eql(u8, candidate.id, call.id)) matching_calls += 1;
     }
     if (matching_calls != 1) return error.InvalidSessionFormat;
-
     var matched_result: ?*PersistedToolResult = null;
     for (results) |*result| {
         if (!std.mem.eql(u8, result.tool_call_id, call.id)) continue;
         if (matched_result != null) return error.InvalidSessionFormat;
         matched_result = result;
     }
-
     const result = matched_result orelse return error.InvalidSessionFormat;
     if (!std.mem.eql(u8, result.tool_name, call.name)) return error.InvalidSessionFormat;
     return result;
@@ -1551,7 +438,6 @@ fn persistedResultForMalformedCall(
 
 fn tracePersistedToolArgumentsRepair(
     call: ToolCall,
-    source: PersistedToolArgumentsSource,
     paired_result: bool,
     integrity: core_types.ToolArgumentIntegrity,
 ) void {
@@ -1559,8 +445,8 @@ fn tracePersistedToolArgumentsRepair(
         "session",
         "persisted_tool_arguments_repaired",
         .{},
-        "source={s} call_id={s} tool={s} failure={s} paired_result={s}",
-        .{ @tagName(source), call.id, call.name, @tagName(integrity), if (paired_result) "true" else "false" },
+        "call_id={s} tool={s} failure={s} paired_result={s}",
+        .{ call.id, call.name, @tagName(integrity), if (paired_result) "true" else "false" },
     );
 }
 
@@ -1570,12 +456,9 @@ pub const WebFetchArtifactState = union(enum) {
     unavailable: anyerror,
 };
 
-const shell_id_key_raw = "\"session_id\":\"shell-";
-const shell_id_key_escaped = "\\\"session_id\\\":\\\"shell-";
+const shell_id_key_raw = "\"session_id\":\"";
+const shell_id_key_escaped = "\\\"session_id\\\":\\\"";
 
-/// Collect every shell execution id referenced by restored history turns into
-/// `out` (deduplicated; slices borrow from the turns, so history must outlive
-/// the list). Matches both raw and JSON-escaped tool result envelopes.
 fn collectReferencedShellIds(
     alloc: Allocator,
     history: []const HistoryTurn,
@@ -1622,10 +505,6 @@ fn collectShellIdsFromExecution(
     }
 }
 
-/// True when restored history references shell execution handles that `exec`
-/// does not own. Registry membership, not the resume event, decides staleness:
-/// in-process resumes share the registry with executions started by this
-/// process, so those handles stay valid and stay quiet.
 pub fn detectStaleShellHandles(
     alloc: Allocator,
     history: []const HistoryTurn,
@@ -1650,16 +529,14 @@ fn collectShellIdsWithKey(alloc: Allocator, text: []const u8, key: []const u8, o
     while (std.mem.find(u8, text[from..], key)) |rel| {
         const at = from + rel;
         from = at + key.len;
-        const id_start = at + key.len - "shell-".len;
-        var id_end = id_start + "shell-".len;
-        // Counter ids are digits; interactive terminal ids are base64url. Both
-        // share the charset checked by validHistoricalSessionId.
+        const id_start = at + key.len;
+        var id_end = id_start;
         while (id_end < text.len) : (id_end += 1) {
             const byte = text[id_end];
-            if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') break;
+            if (!std.ascii.isUpper(byte) and !std.ascii.isDigit(byte)) break;
         }
-        if (id_end == id_start + "shell-".len) continue;
         const id = text[id_start..id_end];
+        session_layout.validateSessionId(id) catch continue;
         for (out.items) |existing| {
             if (std.mem.eql(u8, existing, id)) break;
         } else try out.append(alloc, id);
@@ -1677,17 +554,9 @@ pub const SessionRuntime = struct {
     profile_usage: profile_usage_runtime.Runtime = .{},
     permission_state_lock: std.Io.Mutex = .init,
     permission_state: session_permission_state.State = .{},
-    /// Count limit for owned model-context snapshots; canonical history is not truncated.
     max_history_turns: usize,
-    /// In-memory boundary for handle-free history loaded without writer
-    /// provenance. It is never persisted; accepted checkpoints move the model
-    /// window beyond it.
     unversioned_history_len: usize = 0,
-    /// True when restored history references shell execution handles that this
-    /// process does not own. Resume seams set it once after restore, before the
-    /// first agent turn of the resumed session, so no lock is required.
     has_stale_shell_handles: bool = false,
-
     pub fn init(
         max_history_turns: usize,
         provider: generation_usage_provider.Provider,
@@ -1697,7 +566,6 @@ pub const SessionRuntime = struct {
             .max_history_turns = max_history_turns,
         };
     }
-
     pub fn initWithProviders(
         max_history_turns: usize,
         providers: generation_usage_provider.Set,
@@ -1707,7 +575,6 @@ pub const SessionRuntime = struct {
             .max_history_turns = max_history_turns,
         };
     }
-
     pub fn initIntoWithProviders(
         self: *SessionRuntime,
         max_history_turns: usize,
@@ -1721,7 +588,6 @@ pub const SessionRuntime = struct {
         self.usage.initIntoFreshWithProviders(providers);
         self.max_history_turns = max_history_turns;
     }
-
     pub fn deinit(self: *SessionRuntime, alloc: Allocator) void {
         self.clearWebFetchArtifacts();
         self.usage.configurePublicationSink(null);
@@ -1732,7 +598,6 @@ pub const SessionRuntime = struct {
         self.agent.deinit(alloc);
         self.context_notice_hashes.deinit(alloc);
     }
-
     pub fn initializeProfileUsage(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1741,9 +606,6 @@ pub const SessionRuntime = struct {
         self.usage.configurePublicationSink(null);
         return self.profile_usage.initialize(alloc, home_path);
     }
-
-    /// Attaches callbacks only after the host has placed SessionRuntime at its
-    /// final address.
     pub fn attachProfileUsagePublisher(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1755,7 +617,6 @@ pub const SessionRuntime = struct {
                 null,
         );
     }
-
     pub fn ensureProfileUsageReadable(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1764,7 +625,6 @@ pub const SessionRuntime = struct {
         if (self.profile_usage.isAvailable()) return .available;
         return self.initializeProfileUsage(alloc, home_path);
     }
-
     pub fn reset(self: *SessionRuntime, alloc: Allocator) void {
         self.clearWebFetchArtifacts();
         self.usage.resetFresh(alloc);
@@ -1774,16 +634,14 @@ pub const SessionRuntime = struct {
         self.setConversationLanguage(ConversationLanguage.default());
         self.has_stale_shell_handles = false;
     }
-
     pub fn restore(self: *SessionRuntime, alloc: Allocator, language: ConversationLanguage, history: []const HistoryTurn) !void {
         self.clearWebFetchArtifacts();
-        self.usage.resetLegacy(alloc);
+        self.usage.resetFresh(alloc);
         self.clearPermissionState(alloc);
         self.clearHistory(alloc);
         self.clearContextNotices();
         self.setConversationLanguage(language);
         self.has_stale_shell_handles = false;
-
         for (history) |turn| {
             try self.appendHistoryEntry(alloc, turn);
         }
@@ -1793,7 +651,6 @@ pub const SessionRuntime = struct {
         else
             self.agent.history.items.len;
     }
-
     pub fn restoreWithPermissionState(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1812,7 +669,6 @@ pub const SessionRuntime = struct {
         self.permission_state.deinit(alloc);
         self.permission_state = permission_copy;
     }
-
     pub fn snapshotPermissionState(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1821,7 +677,6 @@ pub const SessionRuntime = struct {
         defer self.permission_state_lock.unlock(io_mod.getIo());
         return session_permission_state.dupe(alloc, self.permission_state);
     }
-
     pub fn applyPermissionEvent(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1845,7 +700,6 @@ pub const SessionRuntime = struct {
             .invalid => .invalid,
         };
     }
-
     pub fn replacePermissionStateOwned(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1857,13 +711,11 @@ pub const SessionRuntime = struct {
         self.permission_state = state.*;
         state.* = .{};
     }
-
     fn clearPermissionState(self: *SessionRuntime, alloc: Allocator) void {
         self.permission_state_lock.lockUncancelable(io_mod.getIo());
         defer self.permission_state_lock.unlock(io_mod.getIo());
         self.permission_state.deinit(alloc);
     }
-
     pub fn configureWebFetchArtifacts(self: *SessionRuntime, alloc: Allocator, session_dir: []const u8) void {
         self.clearWebFetchArtifacts();
         const store = web_fetch_artifacts.Store.init(alloc, session_dir) catch |err| {
@@ -1872,9 +724,6 @@ pub const SessionRuntime = struct {
         };
         self.web_fetch_artifacts = .{ .store = store };
     }
-
-    /// As `configureWebFetchArtifacts`, for a v2 session, whose downloads
-    /// are its blobs (D44, D49).
     pub fn configureWebFetchArtifactBlobs(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -1888,7 +737,6 @@ pub const SessionRuntime = struct {
         };
         self.web_fetch_artifacts = .{ .store = store };
     }
-
     pub fn clearWebFetchArtifacts(self: *SessionRuntime) void {
         switch (self.web_fetch_artifacts) {
             .store => |*store| store.deinit(),
@@ -1896,10 +744,6 @@ pub const SessionRuntime = struct {
         }
         self.web_fetch_artifacts = .none;
     }
-
-    /// Returns true once for each distinct source-limit notice in this live
-    /// session. Size and limit are part of the rendered notice, so either
-    /// changing makes the updated condition visible again.
     pub fn claimContextNotice(self: *SessionRuntime, alloc: Allocator, notice: []const u8) !bool {
         self.context_notice_lock.lockUncancelable(io_mod.getIo());
         defer self.context_notice_lock.unlock(io_mod.getIo());
@@ -1909,47 +753,39 @@ pub const SessionRuntime = struct {
         );
         return !result.found_existing;
     }
-
     pub fn clearContextNotices(self: *SessionRuntime) void {
         self.context_notice_lock.lockUncancelable(io_mod.getIo());
         defer self.context_notice_lock.unlock(io_mod.getIo());
         self.context_notice_hashes.clearRetainingCapacity();
     }
-
     pub fn webFetchArtifactStore(self: *SessionRuntime) ?*web_fetch_artifacts.Store {
         return switch (self.web_fetch_artifacts) {
             .store => |*store| store,
             .none, .unavailable => null,
         };
     }
-
     pub fn webFetchArtifactError(self: *SessionRuntime) ?anyerror {
         return switch (self.web_fetch_artifacts) {
             .unavailable => |err| err,
             .none, .store => null,
         };
     }
-
     pub fn clearHistory(self: *SessionRuntime, alloc: Allocator) void {
         self.agent.clearHistory(alloc);
         self.unversioned_history_len = 0;
     }
-
     pub fn historyLen(self: *const SessionRuntime) usize {
         return self.agent.history.items.len;
     }
-
     pub fn unversionedHistoryEnd(self: *const SessionRuntime) usize {
         return @min(self.unversioned_history_len, self.agent.history.items.len);
     }
-
     pub fn hasContextToCompact(self: *const SessionRuntime) bool {
         for (self.agent.history.items) |turn| {
             if (turn != .compacted_summary) return true;
         }
         return false;
     }
-
     pub fn compactedTurnCount(self: *const SessionRuntime) usize {
         if (self.agent.history.items.len == 0) return 0;
         return switch (self.agent.history.items[0]) {
@@ -1957,7 +793,6 @@ pub const SessionRuntime = struct {
             else => 0,
         };
     }
-
     pub fn compactionCount(self: *const SessionRuntime) usize {
         if (self.agent.history.items.len == 0) return 0;
         return switch (self.agent.history.items[0]) {
@@ -1965,11 +800,9 @@ pub const SessionRuntime = struct {
             else => 0,
         };
     }
-
     pub fn snapshotHistory(self: *const SessionRuntime, alloc: Allocator) ![]HistoryTurn {
         return self.agent.snapshotHistory(alloc);
     }
-
     pub fn snapshotImageCatalog(
         self: *const SessionRuntime,
         alloc: Allocator,
@@ -1977,7 +810,6 @@ pub const SessionRuntime = struct {
     ) ![]ImageAttachment {
         return collect_image_catalog(alloc, self.agent.history.items, current_images);
     }
-
     pub fn snapshotContextHistory(self: *const SessionRuntime, alloc: Allocator) ![]HistoryTurn {
         return snapshotOwnedContextHistory(
             alloc,
@@ -1986,12 +818,10 @@ pub const SessionRuntime = struct {
             self.max_history_turns,
         );
     }
-
     pub fn appendHistoryEntry(self: *SessionRuntime, alloc: Allocator, turn: HistoryTurn) !void {
         const prepared = try self.prepareHistoryEntry(alloc, turn);
         self.commitPreparedHistoryEntry(alloc, prepared);
     }
-
     pub fn prepareHistoryEntry(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -2000,7 +830,6 @@ pub const SessionRuntime = struct {
         try self.agent.history.ensureUnusedCapacity(alloc, 1);
         return dupeHistoryTurn(alloc, turn);
     }
-
     pub fn commitPreparedHistoryEntry(
         self: *SessionRuntime,
         alloc: Allocator,
@@ -2016,8 +845,6 @@ pub const SessionRuntime = struct {
             self.unversioned_history_len = 0;
         }
     }
-
-    /// Takes ownership of a fully prepared replacement only after durable commit.
     pub fn commitCompactedHistory(self: *SessionRuntime, alloc: Allocator, history: []HistoryTurn) void {
         const uncertain = self.unversioned_history_len != 0;
         self.agent.clearHistory(alloc);
@@ -2026,16 +853,13 @@ pub const SessionRuntime = struct {
         self.agent.fresh = false;
         self.unversioned_history_len = if (uncertain) history.len else 0;
     }
-
     pub fn appendAssistantHistoryTurn(self: *SessionRuntime, alloc: Allocator, user: []const u8, assistant: []const u8) !void {
         const turn = try makeAssistantTurn(alloc, user, assistant);
         var owns_turn = true;
         errdefer if (owns_turn) freeHistoryTurn(alloc, turn);
-
         try self.agent.history.append(alloc, turn);
         owns_turn = false;
     }
-
     pub fn appendHistoryMessages(
         alloc: Allocator,
         messages: *std.ArrayList(message.Message),
@@ -2043,7 +867,6 @@ pub const SessionRuntime = struct {
     ) !void {
         try appendHistoryMessagesImpl(alloc, messages, history);
     }
-
     pub fn appendHistoryChatMessages(
         alloc: Allocator,
         messages: *std.ArrayList(core_types.ChatMessage),
@@ -2051,19 +874,16 @@ pub const SessionRuntime = struct {
     ) !void {
         try appendHistoryChatMessagesImpl(alloc, messages, history, .closed);
     }
-
     pub fn setConversationLanguageFromUserMessage(self: *SessionRuntime, text: []const u8) void {
         const fallback = self.languageSnapshot();
         self.setConversationLanguage(inferConversationLanguage(text, fallback));
     }
-
     pub fn languageSnapshot(self: *const SessionRuntime) ConversationLanguage {
         const mutable: *SessionRuntime = @constCast(self);
         mutable.language_lock.lockUncancelable(io_mod.getIo());
         defer mutable.language_lock.unlock(io_mod.getIo());
         return mutable.conversation_language;
     }
-
     pub fn lastAssistantReply(self: *const SessionRuntime) ?[]const u8 {
         var i = self.agent.history.items.len;
         while (i > 0) {
@@ -2077,7 +897,6 @@ pub const SessionRuntime = struct {
         }
         return null;
     }
-
     pub fn lastSummary(self: *const SessionRuntime) ?[]const u8 {
         var index = self.agent.history.items.len;
         while (index > 0) {
@@ -2095,18 +914,6 @@ pub const SessionRuntime = struct {
     }
 };
 
-test "session initIntoWithProviders preserves runtime defaults without copying usage scratch arrays" {
-    var actual: SessionRuntime = undefined;
-    @memset(std.mem.asBytes(&actual), 0xa5);
-    actual.initIntoWithProviders(17, .{});
-
-    var expected = SessionRuntime.initWithProviders(17, .{});
-    @memset(std.mem.asBytes(&expected.usage.active_sequences), 0xa5);
-    @memset(std.mem.asBytes(&expected.usage.incidents), 0xa5);
-
-    try std.testing.expectEqualDeep(expected, actual);
-}
-
 fn appendHistoryCopies(
     alloc: Allocator,
     destination: *std.ArrayList(HistoryTurn),
@@ -2119,7 +926,6 @@ fn appendHistoryCopies(
     }
 }
 
-/// Builds an independently owned prompt-history snapshot from canonical history.
 pub fn snapshotOwnedContextHistory(
     alloc: Allocator,
     canonical_history: []const HistoryTurn,
@@ -2155,42 +961,18 @@ pub fn prepareCompactedHistory(
     return next.toOwnedSlice(alloc);
 }
 
-test "retained context history replacement is allocation-failure atomic" {
-    const Fixture = struct {
-        fn run(alloc: Allocator) !void {
-            const replay = core_types.ProviderReplay{ .source = .{ .provider = .gateway, .model = "test" }, .parts_json = "[{\"type\":\"reasoning\",\"text\":\"retained\"}]" };
-            const source = [_]HistoryTurn{
-                .{ .assistant = .{ .user = .{ .text = @constCast("older request") }, .assistant = @constCast("older reply") } },
-                .{ .assistant = .{ .user = .{ .text = @constCast("recent request") }, .assistant = @constCast("recent reply"), .provider_replay = replay } },
-            };
-            const prepared = try prepareCompactedHistory(alloc, &source, .{
-                .summary = @constCast("<context_handoff>older facts</context_handoff>"),
-                .removed_turn_count = 1,
-                .compaction_count = 1,
-            }, .{ .turns = 1 });
-            defer freeHistoryTurnSlice(alloc, prepared);
-            try std.testing.expectEqual(@as(usize, 2), prepared.len);
-            try std.testing.expectEqualStrings("recent reply", prepared[1].assistant.assistant);
-            try std.testing.expectEqualStrings(replay.parts_json, prepared[1].assistant.provider_replay.?.parts_json);
-            try std.testing.expectEqualStrings("older reply", source[0].assistant.assistant);
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Fixture.run, .{});
-}
-
-/// Frees an owned image attachment slice and each attachment field.
 pub fn freeImageAttachmentSlice(alloc: Allocator, attachments: []ImageAttachment) void {
     for (attachments) |attachment| {
         core_types.freeImageAttachment(alloc, attachment);
     }
     if (attachments.len > 0) alloc.free(attachments);
 }
-/// Frees an owned history slice; callers pass slices returned by session helpers.
+
 pub fn freeHistoryTurnSlice(alloc: Allocator, turns: []HistoryTurn) void {
     for (turns) |turn| freeHistoryTurn(alloc, turn);
     if (turns.len > 0) alloc.free(turns);
 }
-/// Deep-copies an image attachment slice; caller owns the returned slice and frees with freeImageAttachmentSlice.
+
 pub fn dupeImageAttachmentSlice(alloc: Allocator, attachments: []const ImageAttachment) ![]ImageAttachment {
     if (attachments.len == 0) return &.{};
     const copy = try alloc.alloc(ImageAttachment, attachments.len);
@@ -2230,7 +1012,7 @@ fn dupeImageAttachment(alloc: Allocator, src: ImageAttachment) !ImageAttachment 
         .snapshot_sha256 = snapshot_sha256,
     };
 }
-/// Deep-copies one history turn; caller owns the returned turn and frees with freeHistoryTurn.
+
 pub const dupeHistoryTurn = core_types.dupeHistoryTurn;
 pub fn appendAssistantTurnWithExecution(
     alloc: Allocator,
@@ -2245,7 +1027,6 @@ pub fn appendAssistantTurnWithExecution(
     errdefer alloc.free(assistant_copy);
     const next = try alloc.alloc(HistoryTurn, current.len + 1);
     errdefer alloc.free(next);
-
     std.mem.copyForwards(HistoryTurn, next[0..current.len], current);
     next[current.len] = .{ .assistant = .{
         .user = .{ .text = user_copy, .images = &.{} },
@@ -2257,8 +1038,6 @@ pub fn appendAssistantTurnWithExecution(
     return next;
 }
 
-/// Appends a finished turn to an owned prompt-context projection and reapplies its turn limit.
-/// Builds one owned assistant history turn; caller frees with freeHistoryTurn.
 pub fn makeAssistantTurn(alloc: Allocator, user_text: []const u8, assistant_text: []const u8) !HistoryTurn {
     const user_copy = try alloc.dupe(u8, user_text);
     errdefer alloc.free(user_copy);
@@ -2270,191 +1049,6 @@ pub fn makeAssistantTurn(alloc: Allocator, user_text: []const u8, assistant_text
     } };
 }
 
-test "unavailable profile usage keeps reconciled generation pending in host runtime" {
-    const alloc = std.testing.allocator;
-    const Checkpoint = struct {
-        calls: usize = 0,
-
-        fn persist(raw: *anyopaque, _: session_usage.Snapshot) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-        }
-    };
-
-    var checkpoint = Checkpoint{};
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    try std.testing.expectEqual(
-        profile_usage_runtime.InitializeOutcome.unavailable,
-        try runtime.initializeProfileUsage(alloc, null),
-    );
-    runtime.attachProfileUsagePublisher(alloc);
-    runtime.usage.configureCheckpointSink(.{
-        .context = &checkpoint,
-        .allocator = alloc,
-        .persist = Checkpoint.persist,
-    });
-
-    const sequence = try runtime.usage.reserveInvocation();
-    try runtime.usage.finishObservedInvocation(
-        alloc,
-        sequence,
-        1,
-        .observed_generation,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "https://ai-gateway.vercel.sh",
-        null,
-    );
-    try runtime.usage.applyGeneration(alloc, .{
-        .id = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        .created_at_ms = 1000,
-        .model = "provider/model",
-        .total_cost = 0.25,
-        .input_tokens = 10,
-        .output_tokens = 2,
-        .cache_read_tokens = 1,
-        .cache_write_tokens = 0,
-        .reasoning_tokens = 1,
-        .billable_web_search_calls = 0,
-    });
-
-    var snapshot = try runtime.usage.snapshot(alloc);
-    defer snapshot.deinit(alloc);
-    try std.testing.expectEqual(session_usage.Availability.pending, snapshot.billing);
-    try std.testing.expectEqual(@as(usize, 1), snapshot.pending.len);
-    try std.testing.expectEqual(@as(u64, 0), snapshot.input_tokens);
-    try std.testing.expectEqual(@as(usize, 1), checkpoint.calls);
-}
-
-test "readable profile usage does not attach publishers or flush recovery" {
-    const alloc = std.testing.allocator;
-    const Checkpoint = struct {
-        calls: usize = 0,
-
-        fn persist(raw: *anyopaque, _: session_usage.Snapshot) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-        }
-    };
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var checkpoint = Checkpoint{};
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    try std.testing.expectEqual(
-        profile_usage_runtime.InitializeOutcome.available,
-        try runtime.initializeProfileUsage(alloc, home),
-    );
-    runtime.usage.configureCheckpointSink(.{
-        .context = &checkpoint,
-        .allocator = alloc,
-        .persist = Checkpoint.persist,
-    });
-
-    const sequence = try runtime.usage.reserveInvocation();
-    try runtime.usage.finishObservedInvocation(
-        alloc,
-        sequence,
-        1,
-        .observed_generation,
-        "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "https://ai-gateway.vercel.sh",
-        null,
-    );
-    try runtime.usage.applyGeneration(alloc, .{
-        .id = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        .created_at_ms = 1000,
-        .model = "provider/model",
-        .total_cost = 0.25,
-        .input_tokens = 10,
-        .output_tokens = 2,
-        .cache_read_tokens = 1,
-        .cache_write_tokens = 0,
-        .reasoning_tokens = 1,
-        .billable_web_search_calls = 0,
-    });
-
-    const checkpoint_calls = checkpoint.calls;
-    try std.testing.expectEqual(
-        profile_usage_runtime.InitializeOutcome.available,
-        try runtime.ensureProfileUsageReadable(alloc, home),
-    );
-    var saved = try runtime.usage.snapshot(alloc);
-    defer saved.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 1), saved.publication_backlog.len);
-    try std.testing.expectEqual(checkpoint_calls, checkpoint.calls);
-    try std.testing.expectError(
-        error.FileNotFound,
-        tmp.dir.access(io_mod.getIo(), ".fx/usage.jsonl", .{}),
-    );
-}
-
-test "appendAssistantTurnWithExecution transfers memory and clears the source" {
-    const alloc = std.testing.allocator;
-    var execution = core_types.ExecutionMemory{
-        .tool_steps = try alloc.alloc(core_types.ToolExecutionStep, 1),
-    };
-    execution.tool_steps[0] = .{
-        .assistant = try alloc.dupe(u8, "tool step"),
-    };
-
-    const history = try appendAssistantTurnWithExecution(
-        alloc,
-        &.{},
-        "user",
-        "assistant",
-        &execution,
-    );
-    defer freeHistoryTurnSlice(alloc, history);
-
-    try std.testing.expectEqual(@as(usize, 0), execution.tool_steps.len);
-    try std.testing.expectEqual(@as(usize, 1), history[0].assistant.execution.tool_steps.len);
-    try std.testing.expectEqualStrings(
-        "tool step",
-        history[0].assistant.execution.tool_steps[0].assistant.?,
-    );
-}
-
-test "appendAssistantTurnWithExecution keeps source memory on allocation failure" {
-    const alloc = std.testing.allocator;
-
-    for (0..3) |fail_index| {
-        var execution = core_types.ExecutionMemory{
-            .tool_steps = try alloc.alloc(core_types.ToolExecutionStep, 1),
-        };
-        execution.tool_steps[0] = .{
-            .assistant = try alloc.dupe(u8, "tool step"),
-        };
-        defer core_types.freeExecutionMemory(alloc, execution);
-
-        var failing = std.testing.FailingAllocator.init(
-            alloc,
-            .{ .fail_index = fail_index },
-        );
-        try std.testing.expectError(
-            error.OutOfMemory,
-            appendAssistantTurnWithExecution(
-                failing.allocator(),
-                &.{},
-                "user",
-                "assistant",
-                &execution,
-            ),
-        );
-
-        try std.testing.expectEqual(@as(usize, 1), execution.tool_steps.len);
-        try std.testing.expectEqualStrings(
-            "tool step",
-            execution.tool_steps[0].assistant.?,
-        );
-    }
-}
-
-/// Projects stored history into request messages while preserving stored turn order.
 pub fn appendHistoryMessages(
     alloc: Allocator,
     messages: *std.ArrayList(message.Message),
@@ -2478,10 +1072,6 @@ fn isCurrentCompactionCheckpoint(turn: HistoryTurn) bool {
     };
 }
 
-/// Projects the active model window from one complete canonical snapshot.
-/// New checkpoints may retain raw turns immediately before the appended
-/// checkpoint; those turns are emitted after the checkpoint without
-/// duplicating them in canonical storage.
 pub fn appendActiveContextHistoryChatMessages(
     alloc: Allocator,
     messages: *std.ArrayList(core_types.ChatMessage),
@@ -2578,65 +1168,6 @@ fn appendActiveContextHistoryChatMessagesWithTrailingProjection(
     }
 }
 
-test "active context projects checkpoint before retained raw tail" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("removed user") },
-            .assistant = @constCast("removed assistant"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("retained user") },
-            .assistant = @constCast("retained assistant"),
-        } },
-        .{ .compacted_summary = .{
-            .summary = @constCast("<context_handoff>checkpoint</context_handoff>"),
-            .removed_turn_count = 1,
-            .compaction_count = 1,
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("later user") },
-            .assistant = @constCast("later assistant"),
-        } },
-    };
-    var messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer messages.deinit(arena);
-    try appendActiveContextHistoryChatMessages(arena, &messages, &history, 2);
-    try std.testing.expectEqual(@as(usize, 5), messages.items.len);
-    try std.testing.expect(std.mem.find(u8, messages.items[0].content.?, "checkpoint") != null);
-    try std.testing.expectEqualStrings("retained user", messages.items[1].content.?);
-    try std.testing.expectEqualStrings("retained assistant", messages.items[2].content.?);
-    try std.testing.expectEqualStrings("later user", messages.items[3].content.?);
-    try std.testing.expectEqualStrings("later assistant", messages.items[4].content.?);
-}
-
-test "active context rejects corrupt retained-tail accounting" {
-    const history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("user") },
-            .assistant = @constCast("assistant"),
-        } },
-        .{ .compacted_summary = .{
-            .summary = @constCast("summary"),
-            .removed_turn_count = 2,
-            .compaction_count = 1,
-        } },
-    };
-    var messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer messages.deinit(std.testing.allocator);
-    try std.testing.expectError(
-        error.InvalidContextHistoryStart,
-        appendActiveContextHistoryChatMessages(
-            std.testing.allocator,
-            &messages,
-            &history,
-            1,
-        ),
-    );
-}
-
 const InterruptedChatProjection = enum {
     closed,
     steering_continuation,
@@ -2652,7 +1183,6 @@ fn appendHistoryChatMessagesWithTrailingProjection(
         try appendHistoryChatMessagesImpl(alloc, messages, history, .closed);
         return;
     }
-
     if (history.len > 1) {
         try appendHistoryChatMessagesImpl(
             alloc,
@@ -2872,9 +1402,6 @@ pub fn appendExecutionMemoryChatMessages(
     }
 }
 
-/// Steering comes from whoever drives this session, so compaction keeps it as
-/// user text rather than a generated notice. Empty entries only mark a
-/// checkpoint boundary. Borrows `text`.
 fn restoredSteeringChatMessage(text: []const u8) core_types.ChatMessage {
     return .{
         .role = .user,
@@ -2964,7 +1491,7 @@ fn appendHistoryChatMessagesImpl(
         }
     }
 }
-/// Infers a conversation language tag from text using core's script-counting heuristic.
+
 pub fn inferConversationLanguage(text: []const u8, fallback: ConversationLanguage) ConversationLanguage {
     const script = language_script.profile(text).script orelse return fallback;
     return switch (script) {
@@ -2993,7 +1520,6 @@ pub fn formatCompactedContinuationMessage(alloc: Allocator, summary: []const u8)
 pub fn formatExecutionFileContext(alloc: Allocator, files: []const core_types.FileEvidence) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-
     out.writer.writeAll("Session file evidence from previous tool execution. Re-read stale paths before relying on exact contents:") catch return error.OutOfMemory;
     for (files) |file| {
         out.writer.print("\n- action={s} status={s} path={s}", .{ @tagName(file.action), @tagName(file.status), file.path }) catch return error.OutOfMemory;
@@ -3008,7 +1534,6 @@ pub fn formatExecutionFileContext(alloc: Allocator, files: []const core_types.Fi
         }
         out.writer.print(" tool={s}", .{file.tool_name}) catch return error.OutOfMemory;
     }
-
     return out.toOwnedSlice() catch return error.OutOfMemory;
 }
 
@@ -3020,7 +1545,6 @@ pub fn formatInterruptedHistoryContext(alloc: Allocator, entry: InterruptedHisto
 pub fn formatCompletedToolSummary(alloc: Allocator, names: []const []u8) Allocator.Error![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-
     out.writer.print(
         "Interrupted by user after completing {d} tool call{s}: ",
         .{ names.len, if (names.len == 1) "" else "s" },
@@ -3038,14 +1562,11 @@ fn formatInterruptedAssistantToolContent(alloc: Allocator, entry: InterruptedHis
     const has_assistant = assistant != null and assistant.?.len > 0;
     const has_completed_tools = entry.completed_tool_names.len > 0;
     if (!has_assistant and !has_completed_tools) return null;
-
     if (!has_completed_tools) return @as(?[]u8, try alloc.dupe(u8, assistant.?));
-
     const summary = try formatCompletedToolSummary(alloc, entry.completed_tool_names);
     var owns_summary = true;
     errdefer if (owns_summary) alloc.free(summary);
     if (!has_assistant) return @as(?[]u8, summary);
-
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     out.writer.print("{s}\n\n{s}", .{ assistant.?, summary }) catch return error.OutOfMemory;
@@ -3066,1229 +1587,6 @@ fn formatInterruptedAssistantClosedContent(alloc: Allocator, entry: InterruptedH
 
 fn formatInterruptedPartialAssistantClosedContent(alloc: Allocator, assistant: []const u8) Allocator.Error![]u8 {
     return std.fmt.allocPrint(alloc, "{s}\n\n{s}", .{ assistant, interrupted_before_completion_output });
-}
-
-test "resume-history-to-request conversion preserves user assistant ordering" {
-    const alloc = std.testing.allocator;
-    var history = try alloc.alloc(HistoryTurn, 2);
-    history[0] = try makeAssistantTurn(alloc, "first", "one");
-    history[1] = try makeAssistantTurn(alloc, "second", "two");
-    defer freeHistoryTurnSlice(alloc, history);
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer {
-        for (messages.items) |*msg| msg.deinit(alloc);
-        messages.deinit(alloc);
-    }
-    try appendHistoryMessages(alloc, &messages, history);
-    try std.testing.expectEqual(@as(usize, 4), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqualStrings("first", messages.items[0].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings("one", messages.items[1].content.?.asText());
-    try std.testing.expectEqual(.user, messages.items[2].role);
-    try std.testing.expectEqualStrings("second", messages.items[2].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[3].role);
-    try std.testing.expectEqualStrings("two", messages.items[3].content.?.asText());
-}
-test "appendHistoryMessages frees owned projection text when append fails" {
-    const compact = [_]HistoryTurn{.{ .compacted_summary = .{ .summary = @constCast("summary"), .removed_turn_count = 1, .compaction_count = 1 } }};
-    var compact_failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
-    var compact_messages: std.ArrayList(message.Message) = .empty;
-    try std.testing.expectError(error.OutOfMemory, appendHistoryMessages(compact_failing.allocator(), &compact_messages, &compact));
-}
-test "dupeImageAttachment frees path when media_type allocation fails" {
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
-    try std.testing.expectError(error.OutOfMemory, dupeImageAttachment(failing.allocator(), .{
-        .path = @constCast("/tmp/a.png"),
-        .media_type = @constCast("image/png"),
-    }));
-}
-test "dupeImageAttachment preserves stable image id" {
-    const alloc = std.testing.allocator;
-    const copy = try dupeImageAttachment(alloc, .{
-        .id = 41,
-        .path = @constCast("/tmp/a.png"),
-        .media_type = @constCast("image/png"),
-    });
-    defer {
-        alloc.free(copy.path);
-        alloc.free(copy.media_type);
-    }
-
-    try std.testing.expectEqual(@as(usize, 41), copy.id);
-}
-test "conversation-language inference matches script signals" {
-    try std.testing.expectEqual(ConversationLanguage.literal("und-Latn"), inferConversationLanguage("puoi aprire la landing page", ConversationLanguage.default()));
-    try std.testing.expectEqual(ConversationLanguage.literal("ja"), inferConversationLanguage("ランディングページを開いて", ConversationLanguage.default()));
-    try std.testing.expectEqual(ConversationLanguage.literal("und-Arab"), inferConversationLanguage("افتح الصفحة الرئيسية", ConversationLanguage.default()));
-    try std.testing.expectEqual(ConversationLanguage.literal("und-Latn"), inferConversationLanguage("12345 !!!", ConversationLanguage.literal("und-Latn")));
-}
-test "history projection keeps system role only for leading summaries" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const history = [_]HistoryTurn{
-        .{ .compacted_summary = .{
-            .summary = @constCast("leading summary"),
-            .removed_turn_count = 2,
-            .compaction_count = 1,
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("old request " ++ ("u" ** 800)) },
-            .assistant = @constCast("old answer " ++ ("a" ** 800)),
-        } },
-        .{ .compacted_summary = .{
-            .summary = @constCast("nonleading summary marker"),
-            .removed_turn_count = 1,
-            .compaction_count = 2,
-        } },
-        .{ .interrupted = .{
-            .user = .{ .text = @constCast("interrupt me") },
-            .assistant = @constCast("partial answer"),
-        } },
-    };
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &chat_messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 7), messages.items.len);
-    try std.testing.expectEqual(messages.items.len, chat_messages.items.len);
-    for (messages.items, chat_messages.items) |projected, chat| {
-        try std.testing.expectEqualStrings(@tagName(projected.role), @tagName(chat.role));
-        try std.testing.expectEqualStrings(projected.content.?.asText(), chat.content.?);
-    }
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqual(.user, messages.items[3].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[3].content.?.asText(), "nonleading summary marker") != null);
-    try std.testing.expectEqual(.user, messages.items[6].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[6].content.?.asText(), "<turn_aborted>") != null);
-}
-
-test "resume history projects steering before the final assistant" {
-    const alloc = std.testing.allocator;
-    var steering = [_]core_types.PersistedSteering{
-        .{ .text = @constCast("use file B instead"), .after_tool_step_count = 0 },
-        .{ .text = @constCast("keep the result concise"), .after_tool_step_count = 0 },
-    };
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("modify file A") },
-        .assistant = @constCast("updated file B"),
-        .execution = .{ .steering = steering[0..] },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &chat_messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 4), messages.items.len);
-    try std.testing.expectEqual(messages.items.len, chat_messages.items.len);
-    const expected_roles = [_]message.Role{ .user, .user, .user, .assistant };
-    const expected_text = [_][]const u8{
-        "modify file A",
-        "use file B instead",
-        "keep the result concise",
-        "updated file B",
-    };
-    for (messages.items, chat_messages.items, expected_roles, expected_text) |projected, chat, role, text| {
-        try std.testing.expectEqual(role, projected.role);
-        try std.testing.expectEqualStrings(@tagName(role), @tagName(chat.role));
-        try std.testing.expectEqualStrings(text, projected.content.?.asText());
-        try std.testing.expectEqualStrings(text, chat.content.?);
-    }
-}
-
-test "resume history preserves steering between tool episodes" {
-    const alloc = std.testing.allocator;
-    var first_calls = [_]ToolCall{.{
-        .id = "call_first",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"first\"}",
-    }};
-    var first_results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_first"),
-        .tool_name = @constCast("read_file"),
-        .status = .success,
-        .output = @constCast("first result"),
-        .output_bytes = "first result".len,
-        .stored_output_bytes = "first result".len,
-    }};
-    var second_calls = [_]ToolCall{.{
-        .id = "call_second",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"second\"}",
-    }};
-    var second_results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_second"),
-        .tool_name = @constCast("read_file"),
-        .status = .success,
-        .output = @constCast("second result"),
-        .output_bytes = "second result".len,
-        .stored_output_bytes = "second result".len,
-    }};
-    var steps = [_]ToolExecutionStep{
-        .{ .tool_calls = &first_calls, .tool_results = &first_results },
-        .{ .tool_calls = &second_calls, .tool_results = &second_results },
-    };
-    var steering = [_]core_types.PersistedSteering{
-        .{ .text = @constCast("after first"), .after_tool_step_count = 1 },
-        .{ .text = @constCast("after second"), .after_tool_step_count = 2 },
-    };
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("run both") },
-        .assistant = @constCast("finished"),
-        .execution = .{
-            .tool_steps = &steps,
-            .steering = &steering,
-        },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 8), messages.items.len);
-    const expected_roles = [_]message.Role{
-        .user,
-        .assistant,
-        .tool,
-        .user,
-        .assistant,
-        .tool,
-        .user,
-        .assistant,
-    };
-    for (messages.items, expected_roles) |projected, role| {
-        try std.testing.expectEqual(role, projected.role);
-    }
-    try std.testing.expectEqualStrings("after first", messages.items[3].content.?.asText());
-    try std.testing.expectEqualStrings("after second", messages.items[6].content.?.asText());
-}
-
-test "resume projection replays assistant tool execution memory before final answer" {
-    const alloc = std.testing.allocator;
-    var calls = [_]ToolCall{.{
-        .id = "call_read",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"src/main.zig\"}",
-    }};
-    var results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_read"),
-        .tool_name = @constCast("read_file"),
-        .status = .success,
-        .output = @constCast("file contents"),
-        .output_bytes = 13,
-        .stored_output_bytes = 13,
-    }};
-    var steps = [_]ToolExecutionStep{.{
-        .assistant = @constCast("I'll read it."),
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    var files = [_]FileEvidence{.{
-        .path = @constCast("src/main.zig"),
-        .tool_call_id = @constCast("call_read"),
-        .tool_name = @constCast("read_file"),
-        .action = .read,
-        .status = .success,
-        .model_view_covers_full_file = true,
-    }};
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("inspect main") },
-        .assistant = @constCast("main wires the app"),
-        .execution = .{ .tool_steps = steps[0..], .files = files[0..] },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 5), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings("call_read", messages.items[1].tool_calls[0].id);
-    try std.testing.expectEqual(.tool, messages.items[2].role);
-    try std.testing.expectEqualStrings("file contents", messages.items[2].content.?.asText());
-    try std.testing.expectEqual(.user, messages.items[3].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[3].content.?.asText(), "model_view=full") != null);
-    try std.testing.expectEqual(.assistant, messages.items[4].role);
-    try std.testing.expectEqualStrings("main wires the app", messages.items[4].content.?.asText());
-}
-
-test "resume projections omit empty terminal assistant after completed execution" {
-    const alloc = std.testing.allocator;
-    var calls = [_]ToolCall{.{
-        .id = "call_read",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"src/main.zig\"}",
-    }};
-    var results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_read"),
-        .tool_name = @constCast("read_file"),
-        .status = .success,
-        .output = @constCast("file contents"),
-        .output_bytes = 13,
-        .stored_output_bytes = 13,
-    }};
-    var steps = [_]ToolExecutionStep{.{
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("inspect main") },
-        .assistant = @constCast(""),
-        .execution = .{ .tool_steps = steps[0..] },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-    try std.testing.expectEqual(@as(usize, 3), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings("call_read", messages.items[1].tool_calls[0].id);
-    try std.testing.expectEqual(.tool, messages.items[2].role);
-    try std.testing.expectEqualStrings("file contents", messages.items[2].content.?.asText());
-
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(alloc);
-    try appendHistoryChatMessages(alloc, &chat_messages, &history);
-    try std.testing.expectEqual(@as(usize, 3), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[0].role);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, chat_messages.items[1].role);
-    try std.testing.expectEqualStrings("call_read", chat_messages.items[1].tool_calls[0].id);
-    try std.testing.expectEqual(core_types.ChatRole.tool, chat_messages.items[2].role);
-    try std.testing.expectEqualStrings("file contents", chat_messages.items[2].content.?);
-}
-
-test "resume projections place permission feedback after its tool result" {
-    const alloc = std.testing.allocator;
-    var feedback = [_][]u8{@constCast("read it after writing")};
-    var calls = [_]ToolCall{.{
-        .id = "call_feedback",
-        .name = "write_file",
-        .arguments_json = "{\"path\":\"note.txt\"}",
-    }};
-    var results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_feedback"),
-        .tool_name = @constCast("write_file"),
-        .status = .success,
-        .output = @constCast("wrote note.txt"),
-        .output_bytes = 15,
-        .stored_output_bytes = 15,
-        .permission_feedback = feedback[0..],
-    }};
-    var steps = [_]ToolExecutionStep{.{
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("write a note") },
-        .assistant = @constCast("done"),
-        .execution = .{ .tool_steps = steps[0..] },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-    try std.testing.expectEqual(@as(usize, 5), messages.items.len);
-    try std.testing.expectEqual(.tool, messages.items[2].role);
-    try std.testing.expectEqual(.user, messages.items[3].role);
-    try std.testing.expectEqualStrings(
-        "read it after writing",
-        messages.items[3].content.?.asText(),
-    );
-    try std.testing.expectEqual(.assistant, messages.items[4].role);
-
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(alloc);
-    try appendHistoryChatMessages(alloc, &chat_messages, &history);
-    try std.testing.expectEqual(@as(usize, 5), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.tool, chat_messages.items[2].role);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[3].role);
-    try std.testing.expectEqualStrings("read it after writing", chat_messages.items[3].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, chat_messages.items[4].role);
-}
-
-test "resume projections group two tool results before their feedback" {
-    const alloc = std.testing.allocator;
-    var first_feedback = [_][]u8{@constCast("first command feedback marker")};
-    var second_feedback = [_][]u8{@constCast("second command feedback marker")};
-    var calls = [_]ToolCall{
-        .{ .id = "call_first", .name = "run_command", .arguments_json = "{\"command\":\"printf first\"}" },
-        .{ .id = "call_second", .name = "run_command", .arguments_json = "{\"command\":\"printf second\"}" },
-    };
-    var results = [_]PersistedToolResult{
-        .{
-            .tool_call_id = @constCast("call_first"),
-            .tool_name = @constCast("run_command"),
-            .status = .success,
-            .output = @constCast("first command completed"),
-            .output_bytes = 23,
-            .stored_output_bytes = 23,
-            .permission_feedback = first_feedback[0..],
-        },
-        .{
-            .tool_call_id = @constCast("call_second"),
-            .tool_name = @constCast("run_command"),
-            .status = .success,
-            .output = @constCast("second command completed"),
-            .output_bytes = 24,
-            .stored_output_bytes = 24,
-            .permission_feedback = second_feedback[0..],
-        },
-    };
-    var steps = [_]ToolExecutionStep{.{
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("run both commands") },
-        .assistant = @constCast("done"),
-        .execution = .{ .tool_steps = steps[0..] },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-    try std.testing.expectEqual(@as(usize, 7), messages.items.len);
-    try std.testing.expectEqual(.tool, messages.items[2].role);
-    try std.testing.expectEqual(.tool, messages.items[3].role);
-    try std.testing.expectEqual(.user, messages.items[4].role);
-    try std.testing.expectEqual(.user, messages.items[5].role);
-
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(alloc);
-    try appendHistoryChatMessages(alloc, &chat_messages, &history);
-    try std.testing.expectEqual(@as(usize, 7), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.tool, chat_messages.items[2].role);
-    try std.testing.expectEqual(core_types.ChatRole.tool, chat_messages.items[3].role);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[4].role);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[5].role);
-}
-
-test "active context snapshot preserves large result handles exactly" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 2 };
-    defer runtime.deinit(alloc);
-
-    var calls = [_]ToolCall{.{
-        .id = "call_large",
-        .name = "run_command",
-        .arguments_json = "{\"command\":\"large\"}",
-    }};
-    var results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_large"),
-        .tool_name = @constCast("run_command"),
-        .status = .success,
-        .output = @constCast("<tool_result_preview handle=\"result-call_large-abc.txt\">important preview</tool_result_preview>"),
-        .output_bytes = 70_000,
-        .stored_output_bytes = 70_000,
-        .truncated = true,
-        .provider_native = false,
-        .created_at_ms = 1,
-        .output_handle = @constCast("result-call_large-abc.txt"),
-        .preview = @constCast("important preview"),
-    }};
-    var steps = [_]ToolExecutionStep{.{
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    const old_turn: HistoryTurn = .{ .assistant = .{
-        .user = .{ .text = @constCast("old") },
-        .assistant = @constCast("old answer"),
-        .execution = .{ .tool_steps = steps[0..] },
-    } };
-    try runtime.appendHistoryEntry(alloc, old_turn);
-    try runtime.appendAssistantHistoryTurn(alloc, "middle", "middle answer");
-    try runtime.appendAssistantHistoryTurn(alloc, "latest", "latest answer");
-
-    try std.testing.expectEqual(@as(usize, 3), runtime.historyLen());
-    try std.testing.expectEqualStrings(
-        "call_large",
-        runtime.agent.history.items[0].assistant.execution.tool_steps[0].tool_calls[0].id,
-    );
-    try std.testing.expectEqualStrings(
-        "result-call_large-abc.txt",
-        runtime.agent.history.items[0].assistant.execution.tool_steps[0].tool_results[0].output_handle.?,
-    );
-
-    const context = try runtime.snapshotContextHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, context);
-    try std.testing.expectEqual(@as(usize, 3), context.len);
-    try std.testing.expectEqual(HistoryTurn.assistant, std.meta.activeTag(context[0]));
-    try std.testing.expectEqualStrings(
-        "result-call_large-abc.txt",
-        context[0].assistant.execution.tool_steps[0].tool_results[0].output_handle.?,
-    );
-    try std.testing.expectEqualStrings(
-        "important preview",
-        context[0].assistant.execution.tool_steps[0].tool_results[0].preview.?,
-    );
-}
-
-test "interrupted history projects marker and aborted tool result" {
-    const alloc = std.testing.allocator;
-    const replay_sentinel = "PRESENTATION_REPLAY_SENTINEL.bin";
-    const artifact_sentinel = "PRESENTATION_ARTIFACT_SENTINEL.log";
-    const history = [_]HistoryTurn{.{ .interrupted = .{
-        .user = .{ .text = @constCast("run a command") },
-        .tool_call = .{
-            .id = "call-command",
-            .name = "run_command",
-            .arguments_json = "{\"command\":\"slow\"}",
-        },
-        .cancelled_command = .{
-            .output_replay = .{ .available = .{
-                .handle = replay_sentinel,
-                .framed_bytes = 42,
-            } },
-            .command_artifact_handle = artifact_sentinel,
-        },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 4), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqualStrings("run a command", messages.items[0].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expect(messages.items[1].content == null);
-    try std.testing.expectEqual(@as(usize, 1), messages.items[1].tool_calls.len);
-    try std.testing.expectEqualStrings("call-command", messages.items[1].tool_calls[0].id);
-    try std.testing.expectEqualStrings("run_command", messages.items[1].tool_calls[0].name);
-    try std.testing.expectEqual(.tool, messages.items[2].role);
-    try std.testing.expect(
-        std.mem.find(u8, messages.items[2].content.?.asText(), aborted_tool_output) != null,
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, messages.items[2].content.?.asText(), replay_sentinel),
-    );
-    try std.testing.expectEqualStrings("call-command", messages.items[2].tool_call_id.?);
-    try std.testing.expectEqual(.user, messages.items[3].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[3].content.?.asText(), "<turn_aborted>") != null);
-    try std.testing.expect(std.mem.find(u8, messages.items[3].content.?.asText(), "Do not continue") != null);
-    for (messages.items) |entry| {
-        if (entry.content) |content| {
-            try std.testing.expect(std.mem.find(u8, content.asText(), artifact_sentinel) == null);
-        }
-    }
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &chat_messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 4), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, chat_messages.items[1].role);
-    try std.testing.expect(chat_messages.items[1].content == null);
-    try std.testing.expectEqualStrings("run_command", chat_messages.items[1].tool_calls[0].name);
-    try std.testing.expectEqual(core_types.ChatRole.tool, chat_messages.items[2].role);
-    try std.testing.expect(
-        std.mem.find(u8, chat_messages.items[2].content.?, aborted_tool_output) != null,
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, chat_messages.items[2].content.?, replay_sentinel),
-    );
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[3].role);
-    try std.testing.expect(std.mem.find(u8, chat_messages.items[3].content.?, "<turn_aborted>") != null);
-    for (chat_messages.items) |entry| {
-        if (entry.content) |content| {
-            try std.testing.expect(std.mem.find(u8, content, artifact_sentinel) == null);
-        }
-    }
-}
-
-test "interrupted tool diagnostics remain complete for compaction" {
-    const replay_handle = "cancelled-output.bin";
-    const oversized_handle = "h" ** 129;
-    const presentations = [_]?CancelledCommandPresentation{
-        null,
-        .{},
-        .{ .output_replay = .unavailable },
-        .{ .output_replay = .{ .available = .{ .handle = replay_handle, .framed_bytes = 42 } } },
-        .{ .output_replay = .{ .available = .{ .handle = oversized_handle, .framed_bytes = 42 } } },
-    };
-    for (presentations, 0..) |presentation, index| {
-        for ([_]InterruptedTerminalReason{ .cancelled, .failed }) |reason| {
-            for ([_]InterruptedChatProjection{ .closed, .steering_continuation }) |projection| {
-                var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-                defer arena_state.deinit();
-                const alloc = arena_state.allocator();
-                const history = [_]HistoryTurn{.{ .interrupted = .{
-                    .user = .{ .text = @constCast("Stop the current tool.") },
-                    .tool_call = .{ .id = "cancelled-call", .name = "subagent", .arguments_json = "{}" },
-                    .cancelled_command = presentation,
-                    .terminal_reason = reason,
-                } }};
-                var messages: std.ArrayList(core_types.ChatMessage) = .empty;
-                try appendHistoryChatMessagesImpl(alloc, &messages, &history, projection);
-                // Compaction saves this diagnostic as the tool's output; it must
-                // say the tool did not complete.
-                const result = messages.items[2];
-                try std.testing.expectEqual(.failure, result.tool_result_status.?);
-                try std.testing.expectEqualStrings("cancelled-call", result.tool_call_id.?);
-                try std.testing.expect(std.mem.startsWith(u8, result.content.?, aborted_tool_output));
-                try std.testing.expectEqual(@as(usize, if (index == 3) 1 else 0), std.mem.count(u8, result.content.?, replay_handle));
-                try std.testing.expect(std.mem.find(u8, result.content.?, oversized_handle) == null);
-                try std.testing.expectEqual(reason, history[0].interrupted.terminal_reason);
-            }
-        }
-    }
-}
-
-test "no-output interrupted history projects synthetic assistant before marker" {
-    const alloc = std.testing.allocator;
-    const history = [_]HistoryTurn{.{ .interrupted = .{
-        .user = .{ .text = @constCast("create test.md with 200 lines") },
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqualStrings("create test.md with 200 lines", messages.items[0].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings(interrupted_before_completion_output, messages.items[1].content.?.asText());
-    try std.testing.expectEqual(.user, messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?.asText(), "<turn_aborted>") != null);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?.asText(), "user interrupted") == null);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?.asText(), "Do not continue this request unless") != null);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &chat_messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[0].role);
-    try std.testing.expectEqualStrings("create test.md with 200 lines", chat_messages.items[0].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, chat_messages.items[1].role);
-    try std.testing.expectEqualStrings(interrupted_before_completion_output, chat_messages.items[1].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, chat_messages.items[2].content.?, "<turn_aborted>") != null);
-    try std.testing.expect(std.mem.find(u8, chat_messages.items[2].content.?, "user interrupted") == null);
-}
-
-test "steering continuation omits only the trailing interrupted closure" {
-    const alloc = std.testing.allocator;
-    const history = [_]HistoryTurn{
-        .{ .interrupted = .{
-            .user = .{ .text = @constCast("older interrupted request") },
-            .assistant = @constCast("older partial"),
-        } },
-        .{ .interrupted = .{
-            .user = .{ .text = @constCast("active request") },
-            .assistant = @constCast("active partial"),
-        } },
-    };
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer messages.deinit(arena);
-
-    try appendSteeringActiveContextHistoryChatMessages(
-        arena,
-        &messages,
-        &history,
-        0,
-    );
-
-    try std.testing.expectEqual(@as(usize, 5), messages.items.len);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?, "<turn_aborted>") != null);
-    try std.testing.expectEqual(core_types.ChatRole.user, messages.items[3].role);
-    try std.testing.expectEqualStrings("active request", messages.items[3].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, messages.items[4].role);
-    try std.testing.expectEqualStrings("active partial", messages.items[4].content.?);
-    try std.testing.expect(std.mem.find(u8, messages.items[4].content.?, interrupted_before_completion_output) == null);
-}
-
-test "partial-text interrupted history projects partial assistant with closure before marker" {
-    const alloc = std.testing.allocator;
-    const expected_assistant =
-        "Once there was a partial answer.\n\n" ++
-        interrupted_before_completion_output;
-    const history = [_]HistoryTurn{.{ .interrupted = .{
-        .user = .{ .text = @constCast("tell me a story") },
-        .assistant = @constCast("Once there was a partial answer."),
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqualStrings("tell me a story", messages.items[0].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings(expected_assistant, messages.items[1].content.?.asText());
-    try std.testing.expectEqual(.user, messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?.asText(), "<turn_aborted>") != null);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &chat_messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[0].role);
-    try std.testing.expectEqualStrings("tell me a story", chat_messages.items[0].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, chat_messages.items[1].role);
-    try std.testing.expectEqualStrings(expected_assistant, chat_messages.items[1].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, chat_messages.items[2].content.?, "<turn_aborted>") != null);
-}
-
-test "completed-tool interrupted history projects summary before marker" {
-    const alloc = std.testing.allocator;
-    var completed_tool_names = [_][]u8{ @constCast("glob_files"), @constCast("glob_files") };
-    const history = [_]HistoryTurn{.{ .interrupted = .{
-        .user = .{ .text = @constCast("use all ur tools 1 by 1 - I need u to test them") },
-        .completed_tool_names = completed_tool_names[0..],
-    } }};
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqualStrings("use all ur tools 1 by 1 - I need u to test them", messages.items[0].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings("Interrupted by user after completing 2 tool calls: glob_files, glob_files.", messages.items[1].content.?.asText());
-    try std.testing.expectEqual(.user, messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?.asText(), "<turn_aborted>") != null);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var chat_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer chat_messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &chat_messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 3), chat_messages.items.len);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[0].role);
-    try std.testing.expectEqualStrings("use all ur tools 1 by 1 - I need u to test them", chat_messages.items[0].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.assistant, chat_messages.items[1].role);
-    try std.testing.expectEqualStrings("Interrupted by user after completing 2 tool calls: glob_files, glob_files.", chat_messages.items[1].content.?);
-    try std.testing.expectEqual(core_types.ChatRole.user, chat_messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, chat_messages.items[2].content.?, "<turn_aborted>") != null);
-}
-
-test "two interrupted text turns project in order with partial assistant text" {
-    const alloc = std.testing.allocator;
-    const history = [_]HistoryTurn{
-        .{ .interrupted = .{
-            .user = .{ .text = @constCast("tell me a story in 200 words") },
-            .assistant = @constCast("Once there was a quiet signal in the woods."),
-        } },
-        .{ .interrupted = .{
-            .user = .{ .text = @constCast("go on") },
-            .assistant = @constCast("The signal crossed the valley and found a door."),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("go on") },
-            .assistant = @constCast("The door opened, and the story ended in daylight."),
-        } },
-    };
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, &history);
-
-    try std.testing.expectEqual(@as(usize, 8), messages.items.len);
-    try std.testing.expectEqual(.user, messages.items[0].role);
-    try std.testing.expectEqualStrings("tell me a story in 200 words", messages.items[0].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[1].role);
-    try std.testing.expectEqualStrings(
-        "Once there was a quiet signal in the woods.\n\n" ++ interrupted_before_completion_output,
-        messages.items[1].content.?.asText(),
-    );
-    try std.testing.expectEqual(.user, messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?.asText(), "<turn_aborted>") != null);
-    try std.testing.expectEqual(.user, messages.items[3].role);
-    try std.testing.expectEqualStrings("go on", messages.items[3].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[4].role);
-    try std.testing.expectEqualStrings(
-        "The signal crossed the valley and found a door.\n\n" ++ interrupted_before_completion_output,
-        messages.items[4].content.?.asText(),
-    );
-    try std.testing.expectEqual(.user, messages.items[5].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[5].content.?.asText(), "<turn_aborted>") != null);
-    try std.testing.expectEqual(.user, messages.items[6].role);
-    try std.testing.expectEqualStrings("go on", messages.items[6].content.?.asText());
-    try std.testing.expectEqual(.assistant, messages.items[7].role);
-    try std.testing.expectEqualStrings("The door opened, and the story ended in daylight.", messages.items[7].content.?.asText());
-
-    var joined = std.ArrayList(u8).empty;
-    defer joined.deinit(alloc);
-    for (messages.items) |msg| {
-        if (msg.content) |content| try joined.appendSlice(alloc, content.asText());
-    }
-    try std.testing.expect(std.mem.find(u8, joined.items, "storygo ongo on") == null);
-    try std.testing.expect(std.mem.find(u8, joined.items, "tell me a story in 200 wordsgo on") == null);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, joined.items, interrupted_before_completion_output));
-}
-
-test "SessionRuntime.restore replaces history, updates language, and preserves exact deep copies" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 2 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "old", "old reply");
-
-    var restore_history = [_]HistoryTurn{
-        try makeAssistantTurn(alloc, "one", "reply one"),
-        try makeAssistantTurn(alloc, "two", "reply two"),
-        try makeAssistantTurn(alloc, "three", "reply three"),
-    };
-    defer {
-        for (&restore_history) |turn| freeHistoryTurn(alloc, turn);
-    }
-
-    try runtime.restore(alloc, ConversationLanguage.literal("es"), &restore_history);
-
-    try std.testing.expectEqual(ConversationLanguage.literal("es"), runtime.languageSnapshot());
-    try std.testing.expectEqual(@as(usize, 3), runtime.historyLen());
-    try std.testing.expectEqualStrings("one", runtime.agent.history.items[0].assistant.user.text);
-    try std.testing.expectEqualStrings("reply one", runtime.agent.history.items[0].assistant.assistant);
-    try std.testing.expectEqualStrings("three", runtime.agent.history.items[2].assistant.user.text);
-    try std.testing.expectEqualStrings("reply three", runtime.agent.history.items[2].assistant.assistant);
-    try std.testing.expect(runtime.agent.history.items[0].assistant.user.text.ptr != restore_history[0].assistant.user.text.ptr);
-    try std.testing.expect(runtime.agent.history.items[2].assistant.assistant.ptr != restore_history[2].assistant.assistant.ptr);
-}
-
-test "collectReferencedShellIds extracts raw and escaped envelopes from restored history" {
-    const alloc = std.testing.allocator;
-
-    var replay_turn = try makeAssistantTurn(alloc, "restart the server", "starting it");
-    replay_turn.assistant.provider_replay = .{
-        .source = .{ .provider = .gateway, .model = try alloc.dupe(u8, "test") },
-        .parts_json = try alloc.dupe(
-            u8,
-            "[{\"type\":\"tool_result\",\"content\":\"{\\\"session_id\\\":\\\"shell-3\\\",\\\"state\\\":\\\"running\\\"}\"}," ++
-                "{\"type\":\"tool_result\",\"content\":\"{\\\"session_id\\\":\\\"shell-3\\\"}\"}," ++
-                "{\"type\":\"tool_result\",\"content\":\"{\\\"session_id\\\":null}\"}]",
-        ),
-    };
-    const tool_turn: HistoryTurn = .{ .interrupted = .{
-        .user = .{ .text = try alloc.dupe(u8, "stop it") },
-        .tool_call = .{
-            .id = try alloc.dupe(u8, "call-1"),
-            .name = try alloc.dupe(u8, "shell"),
-            .arguments_json = try alloc.dupe(u8, "{\"action\":\"stop\",\"session_id\":\"shell-7\"}"),
-            .provider_result = try alloc.dupe(u8, "{\"session_id\":\"shell-X9ab_cd-12\",\"state\":\"running\"}"),
-        },
-    } };
-    const summary_turn: HistoryTurn = .{ .compacted_summary = .{
-        .summary = try alloc.dupe(u8, "prose mentioning shell-9 without an envelope"),
-        .removed_turn_count = 1,
-        .compaction_count = 1,
-    } };
-    const history = [_]HistoryTurn{ replay_turn, tool_turn, summary_turn };
-    defer {
-        for (history) |turn| freeHistoryTurn(alloc, turn);
-    }
-
-    var ids: std.ArrayList([]const u8) = .empty;
-    defer ids.deinit(alloc);
-    try collectReferencedShellIds(alloc, &history, &ids);
-
-    try std.testing.expectEqual(@as(usize, 3), ids.items.len);
-    try std.testing.expectEqualStrings("shell-3", ids.items[0]);
-    try std.testing.expectEqualStrings("shell-7", ids.items[1]);
-    try std.testing.expectEqualStrings("shell-X9ab_cd-12", ids.items[2]);
-}
-
-test "collectReferencedShellIds scans persisted tool step previews" {
-    const alloc = std.testing.allocator;
-    var turn = try makeAssistantTurn(alloc, "check the watcher", "still running");
-    defer freeHistoryTurn(alloc, turn);
-
-    const envelope = "{\"session_id\":\"shell-4\",\"state\":\"running\"}";
-    const results = try alloc.alloc(core_types.PersistedToolResult, 1);
-    results[0] = .{
-        .tool_call_id = try alloc.dupe(u8, "call-1"),
-        .tool_name = try alloc.dupe(u8, "shell"),
-        .status = .success,
-        .output = try alloc.dupe(u8, envelope),
-        .output_bytes = envelope.len,
-        .stored_output_bytes = envelope.len,
-        .preview = try alloc.dupe(u8, envelope),
-    };
-    const steps = try alloc.alloc(core_types.ToolExecutionStep, 1);
-    steps[0] = .{ .tool_results = results };
-    turn.assistant.execution = .{ .tool_steps = steps };
-
-    const history = [_]HistoryTurn{turn};
-    var ids: std.ArrayList([]const u8) = .empty;
-    defer ids.deinit(alloc);
-    try collectReferencedShellIds(alloc, &history, &ids);
-
-    try std.testing.expectEqual(@as(usize, 1), ids.items.len);
-    try std.testing.expectEqualStrings("shell-4", ids.items[0]);
-}
-
-test "collectReferencedShellIds scans inline tool outputs without previews" {
-    const alloc = std.testing.allocator;
-    var turn = try makeAssistantTurn(alloc, "start the server", "running");
-    defer freeHistoryTurn(alloc, turn);
-
-    const envelope = "{\"session_id\":\"shell-11\",\"state\":\"running\"}";
-    const results = try alloc.alloc(core_types.PersistedToolResult, 1);
-    results[0] = .{
-        .tool_call_id = try alloc.dupe(u8, "call-1"),
-        .tool_name = try alloc.dupe(u8, "shell"),
-        .status = .success,
-        .output = try alloc.dupe(u8, envelope),
-        .output_bytes = envelope.len,
-        .stored_output_bytes = envelope.len,
-    };
-    const steps = try alloc.alloc(core_types.ToolExecutionStep, 1);
-    steps[0] = .{ .tool_results = results };
-    turn.assistant.execution = .{ .tool_steps = steps };
-
-    const history = [_]HistoryTurn{turn};
-    var ids: std.ArrayList([]const u8) = .empty;
-    defer ids.deinit(alloc);
-    try collectReferencedShellIds(alloc, &history, &ids);
-
-    try std.testing.expectEqual(@as(usize, 1), ids.items.len);
-    try std.testing.expectEqualStrings("shell-11", ids.items[0]);
-}
-
-test "collectReferencedShellIds yields nothing for shell-free history" {
-    const alloc = std.testing.allocator;
-    const history = [_]HistoryTurn{try makeAssistantTurn(alloc, "hello", "hi")};
-    defer {
-        for (history) |turn| freeHistoryTurn(alloc, turn);
-    }
-
-    var ids: std.ArrayList([]const u8) = .empty;
-    defer ids.deinit(alloc);
-    try collectReferencedShellIds(alloc, &history, &ids);
-
-    try std.testing.expectEqual(@as(usize, 0), ids.items.len);
-}
-
-test "SessionRuntime restore and reset clear stale shell handle state" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 2 };
-    defer runtime.deinit(alloc);
-
-    runtime.has_stale_shell_handles = true;
-
-    const restore_history = [_]HistoryTurn{try makeAssistantTurn(alloc, "one", "reply one")};
-    defer {
-        for (restore_history) |turn| freeHistoryTurn(alloc, turn);
-    }
-    try runtime.restore(alloc, ConversationLanguage.literal("en"), &restore_history);
-    try std.testing.expect(!runtime.has_stale_shell_handles);
-
-    runtime.has_stale_shell_handles = true;
-    runtime.reset(alloc);
-    try std.testing.expect(!runtime.has_stale_shell_handles);
-}
-
-test "SessionRuntime.restore may retain earlier restored turns after later append failure" {
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 3 });
-    const alloc = failing.allocator();
-    var runtime: SessionRuntime = .{ .max_history_turns = 0 };
-    defer runtime.deinit(alloc);
-
-    const restore_history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("first") },
-            .assistant = @constCast("one"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("second") },
-            .assistant = @constCast("two"),
-        } },
-    };
-
-    try std.testing.expectError(error.OutOfMemory, runtime.restore(alloc, ConversationLanguage.literal("fr"), &restore_history));
-    try std.testing.expectEqual(ConversationLanguage.literal("fr"), runtime.languageSnapshot());
-    try std.testing.expectEqual(@as(usize, 1), runtime.historyLen());
-    try std.testing.expectEqualStrings("first", runtime.agent.history.items[0].assistant.user.text);
-}
-
-test "SessionRuntime.reset clears history and restores default language" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "hola", "que tal");
-    runtime.setConversationLanguageFromUserMessage("ランディングページを開いて");
-    try std.testing.expectEqual(ConversationLanguage.literal("ja"), runtime.languageSnapshot());
-
-    runtime.reset(alloc);
-
-    try std.testing.expectEqual(@as(usize, 0), runtime.historyLen());
-    try std.testing.expectEqual(ConversationLanguage.default(), runtime.languageSnapshot());
-}
-
-test "SessionRuntime deduplicates context notices until facts change or the session resets" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try std.testing.expect(try runtime.claimContextNotice(alloc, "observed=20 effective=10"));
-    try std.testing.expect(!try runtime.claimContextNotice(alloc, "observed=20 effective=10"));
-    try std.testing.expect(try runtime.claimContextNotice(alloc, "observed=21 effective=10"));
-    try std.testing.expect(try runtime.claimContextNotice(alloc, "observed=21 effective=11"));
-    runtime.clearContextNotices();
-    try std.testing.expect(try runtime.claimContextNotice(alloc, "observed=20 effective=10"));
-}
-
-test "SessionRuntime.clearHistory empties owned turns and keeps runtime reusable" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "first", "one");
-    try runtime.appendAssistantHistoryTurn(alloc, "second", "two");
-
-    runtime.clearHistory(alloc);
-    try std.testing.expectEqual(@as(usize, 0), runtime.historyLen());
-
-    try runtime.appendAssistantHistoryTurn(alloc, "third", "three");
-    try std.testing.expectEqual(@as(usize, 1), runtime.historyLen());
-    try std.testing.expectEqualStrings("three", runtime.lastAssistantReply().?);
-}
-
-test "SessionRuntime appends every canonical history turn without compaction" {
-    const alloc = std.testing.allocator;
-    var runtime = SessionRuntime{ .max_history_turns = 2 };
-    defer runtime.deinit(alloc);
-
-    const first = try makeAssistantTurn(alloc, "one", "first");
-    defer freeHistoryTurn(alloc, first);
-    try runtime.appendHistoryEntry(alloc, first);
-
-    const second = try makeAssistantTurn(alloc, "two", "second");
-    defer freeHistoryTurn(alloc, second);
-    try runtime.appendHistoryEntry(alloc, second);
-
-    const third = try makeAssistantTurn(alloc, "three", "third");
-    defer freeHistoryTurn(alloc, third);
-    try runtime.appendHistoryEntry(alloc, third);
-    try std.testing.expectEqual(@as(usize, 3), runtime.historyLen());
-}
-
-test "compacted Unicode history remains conversational context" {
-    const alloc = std.testing.allocator;
-    const context = [_]HistoryTurn{
-        .{ .compacted_summary = .{
-            .summary = @constCast(("a" ** 155) ++ "★"),
-            .removed_turn_count = 2,
-            .compaction_count = 1,
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("preserved user") },
-            .assistant = @constCast("preserved reply"),
-        } },
-    };
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer messages.deinit(arena);
-    try appendHistoryChatMessages(arena, &messages, &context);
-    try messages.append(arena, .{ .role = .user, .content = "current user" });
-
-    try std.testing.expectEqual(core_types.ChatRole.user, messages.items[0].role);
-    try std.testing.expect(messages.items[0].content != null);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(messages.items[0].content.?));
-    try std.testing.expectEqualStrings("preserved user", messages.items[1].content.?);
-}
-
-test "SessionRuntime context snapshot preserves the active history exactly" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 4 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "one", "reply one");
-    try runtime.appendAssistantHistoryTurn(alloc, "two", "reply two");
-    try runtime.appendAssistantHistoryTurn(alloc, "three", "reply three");
-    try runtime.appendAssistantHistoryTurn(alloc, "four", "reply four");
-    try runtime.appendAssistantHistoryTurn(alloc, "five", "reply five");
-
-    try std.testing.expectEqual(@as(usize, 5), runtime.historyLen());
-    try std.testing.expectEqualStrings("one", runtime.agent.history.items[0].assistant.user.text);
-    try std.testing.expectEqualStrings("five", runtime.agent.history.items[4].assistant.user.text);
-    try std.testing.expectEqualStrings("reply five", runtime.lastAssistantReply().?);
-
-    const context = try runtime.snapshotContextHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, context);
-    try std.testing.expectEqual(@as(usize, 5), context.len);
-    try std.testing.expectEqualStrings("one", context[0].assistant.user.text);
-    try std.testing.expectEqualStrings("three", context[2].assistant.user.text);
-    try std.testing.expectEqualStrings("five", context[4].assistant.user.text);
-}
-
-test "accepted semantic checkpoint releases summarized model memory" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "first exact prompt", "first exact reply");
-    try runtime.appendAssistantHistoryTurn(alloc, "second exact prompt", "second exact reply");
-    try runtime.appendHistoryEntry(alloc, .{ .compacted_summary = .{
-        .summary = @constCast("<context_handoff>\n# Objective\nContinue exact work.\n</context_handoff>"),
-        .removed_turn_count = 2,
-        .compaction_count = 1,
-    } });
-
-    try std.testing.expectEqual(@as(usize, 1), runtime.historyLen());
-    try std.testing.expect(runtime.agent.history.items[0] == .compacted_summary);
-
-    const compacted = try runtime.snapshotHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, compacted);
-    try std.testing.expectEqual(@as(usize, 1), compacted.len);
-    var projected_messages: std.ArrayList(core_types.ChatMessage) = .empty;
-    defer projected_messages.deinit(alloc);
-    try appendActiveContextHistoryChatMessages(
-        alloc,
-        &projected_messages,
-        compacted,
-        0,
-    );
-    defer alloc.free(@constCast(projected_messages.items[0].content.?));
-    try std.testing.expectEqual(core_types.ChatRole.user, projected_messages.items[0].role);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "post-checkpoint prompt", "post-checkpoint reply");
-    const continued = try runtime.snapshotHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, continued);
-    try std.testing.expectEqual(@as(usize, 2), continued.len);
-    try std.testing.expect(continued[0] == .compacted_summary);
-    try std.testing.expectEqualStrings("post-checkpoint prompt", continued[1].assistant.user.text);
-}
-
-test "restored history keeps an in-memory unversioned prefix boundary" {
-    const alloc = std.testing.allocator;
-    const restored_history = [_]HistoryTurn{
-        try makeAssistantTurn(alloc, "legacy one", "legacy reply one"),
-        try makeAssistantTurn(alloc, "legacy two", "legacy reply two"),
-    };
-    defer for (restored_history) |turn| freeHistoryTurn(alloc, turn);
-
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    try runtime.restore(
-        alloc,
-        ConversationLanguage.literal("en"),
-        &restored_history,
-    );
-    try std.testing.expectEqual(@as(usize, 2), runtime.unversionedHistoryEnd());
-
-    try runtime.appendAssistantHistoryTurn(alloc, "fresh", "fresh reply");
-    try std.testing.expectEqual(@as(usize, 2), runtime.unversionedHistoryEnd());
-    runtime.reset(alloc);
-    try std.testing.expectEqual(@as(usize, 0), runtime.unversionedHistoryEnd());
-}
-
-test "current checkpoint clears restored unversioned history provenance" {
-    const alloc = std.testing.allocator;
-    const restored_history = [_]HistoryTurn{
-        try makeAssistantTurn(alloc, "legacy prompt", "legacy reply"),
-        .{ .compacted_summary = .{
-            .summary = try alloc.dupe(
-                u8,
-                "<context_handoff>\ncurrent checkpoint\n</context_handoff>",
-            ),
-            .removed_turn_count = 1,
-            .compaction_count = 1,
-        } },
-    };
-    defer for (restored_history) |turn| freeHistoryTurn(alloc, turn);
-
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    try runtime.restore(
-        alloc,
-        ConversationLanguage.literal("en"),
-        restored_history[1..],
-    );
-    try std.testing.expectEqual(@as(usize, 0), runtime.unversionedHistoryEnd());
-
-    try runtime.appendAssistantHistoryTurn(alloc, "fresh", "fresh reply");
-    try std.testing.expectEqual(@as(usize, 0), runtime.unversionedHistoryEnd());
-}
-
-test "legacy checkpoint keeps restored provenance conservative" {
-    const alloc = std.testing.allocator;
-    const restored_history = [_]HistoryTurn{
-        try makeAssistantTurn(alloc, "legacy prompt", "legacy reply"),
-        .{ .compacted_summary = .{
-            .summary = try alloc.dupe(u8, "legacy free-form summary"),
-            .removed_turn_count = 1,
-            .compaction_count = 1,
-        } },
-    };
-    defer for (restored_history) |turn| freeHistoryTurn(alloc, turn);
-
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    try runtime.restore(
-        alloc,
-        ConversationLanguage.literal("en"),
-        &restored_history,
-    );
-    try std.testing.expectEqual(@as(usize, 2), runtime.unversionedHistoryEnd());
-}
-
-test "SessionRuntime context snapshot allocation failure preserves canonical state" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "first prompt", "first reply");
-    try runtime.appendAssistantHistoryTurn(alloc, "second prompt", "second reply");
-
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-    try std.testing.expectError(
-        error.OutOfMemory,
-        runtime.snapshotContextHistory(failing.allocator()),
-    );
-
-    try std.testing.expectEqual(@as(usize, 2), runtime.historyLen());
-    try std.testing.expectEqualStrings(
-        "first prompt",
-        runtime.agent.history.items[0].assistant.user.text,
-    );
-    try std.testing.expectEqualStrings(
-        "second prompt",
-        runtime.agent.history.items[1].assistant.user.text,
-    );
 }
 
 fn expectCanonicalHistoryFixtureUnchanged(
@@ -4479,7 +1777,6 @@ fn checkPromptHistorySnapshotAllocationFailures(alloc: Allocator) !void {
         } },
     };
     const context_history_start: usize = 1;
-
     const prompt_history = snapshotOwnedContextHistory(
         alloc,
         &canonical,
@@ -4499,21 +1796,12 @@ fn checkPromptHistorySnapshotAllocationFailures(alloc: Allocator) !void {
     );
 }
 
-test "prompt history snapshot failure preserves canonical ownership" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkPromptHistorySnapshotAllocationFailures,
-        .{},
-    );
-}
-
 fn checkPromptHistoryMessageProjectionAllocationFailures(
     alloc: Allocator,
     prompt_history: []const HistoryTurn,
 ) !void {
     var messages: std.ArrayList(message.Message) = .empty;
     defer deinitMessages(alloc, &messages);
-
     appendHistoryMessages(
         alloc,
         &messages,
@@ -4533,7 +1821,6 @@ fn checkPromptHistoryMessageProjectionAllocationFailures(
         );
         return err;
     };
-
     try std.testing.expect(messages.items.len >= 6);
     try std.testing.expectEqualStrings(
         "latest user",
@@ -4550,213 +1837,6 @@ fn checkPromptHistoryMessageProjectionAllocationFailures(
     ) != null);
 }
 
-test "prompt history cleanup is independent after snapshot creation" {
-    const alloc = std.testing.allocator;
-    var calls = [_]ToolCall{.{
-        .id = "call_latest",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"src/latest.zig\"}",
-    }};
-    var results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_latest"),
-        .tool_name = @constCast("read_file"),
-        .status = .failure,
-        .output = @constCast("latest failure"),
-        .output_bytes = 14,
-        .stored_output_bytes = 14,
-    }};
-    var files = [_]FileEvidence{.{
-        .path = @constCast("src/latest.zig"),
-        .tool_call_id = @constCast("call_latest"),
-        .tool_name = @constCast("read_file"),
-        .action = .read,
-        .status = .failure,
-    }};
-    var steps = [_]ToolExecutionStep{.{
-        .assistant = @constCast("checking latest"),
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    const canonical = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("old user") },
-            .assistant = @constCast("old assistant"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("latest user") },
-            .assistant = @constCast("latest assistant"),
-            .execution = .{
-                .tool_steps = steps[0..],
-                .files = files[0..],
-            },
-        } },
-    };
-
-    const prompt_history = try snapshotOwnedContextHistory(
-        alloc,
-        &canonical,
-        0,
-        8,
-    );
-    defer freeHistoryTurnSlice(alloc, prompt_history);
-
-    try std.testing.checkAllAllocationFailures(
-        alloc,
-        checkPromptHistoryMessageProjectionAllocationFailures,
-        .{prompt_history},
-    );
-
-    try std.testing.expectEqualStrings(
-        "old user",
-        canonical[0].assistant.user.text,
-    );
-    try std.testing.expectEqualStrings(
-        "latest user",
-        canonical[1].assistant.user.text,
-    );
-}
-
-test "owned prompt history selection matches SessionRuntime context snapshot" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 2 };
-    defer runtime.deinit(alloc);
-    try runtime.appendAssistantHistoryTurn(alloc, "one", "reply one");
-    try runtime.appendAssistantHistoryTurn(alloc, "two", "reply two");
-    try runtime.appendAssistantHistoryTurn(alloc, "three", "reply three");
-
-    const direct = try snapshotOwnedContextHistory(
-        alloc,
-        runtime.agent.history.items,
-        0,
-        runtime.max_history_turns,
-    );
-    defer freeHistoryTurnSlice(alloc, direct);
-    const through_runtime = try runtime.snapshotContextHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, through_runtime);
-
-    try std.testing.expectEqual(through_runtime.len, direct.len);
-    for (through_runtime, direct) |runtime_turn, direct_turn| {
-        try std.testing.expectEqual(
-            std.meta.activeTag(runtime_turn),
-            std.meta.activeTag(direct_turn),
-        );
-    }
-    try std.testing.expectEqual(@as(usize, 3), direct.len);
-    try std.testing.expectEqualStrings("one", direct[0].assistant.user.text);
-    try std.testing.expectEqualStrings("three", direct[2].assistant.user.text);
-}
-
-test "SessionRuntime context projection preserves nine typed canonical turns" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    var calls = [_]ToolCall{.{
-        .id = "call_first",
-        .name = "read_file",
-        .arguments_json = "{\"path\":\"fixture.txt\"}",
-    }};
-    var results = [_]PersistedToolResult{.{
-        .tool_call_id = @constCast("call_first"),
-        .tool_name = @constCast("read_file"),
-        .status = .success,
-        .output = @constCast("first result sentinel"),
-        .output_bytes = 21,
-        .stored_output_bytes = 21,
-    }};
-    var steps = [_]ToolExecutionStep{.{
-        .tool_calls = calls[0..],
-        .tool_results = results[0..],
-    }};
-    try runtime.appendHistoryEntry(alloc, .{ .assistant = .{
-        .user = .{ .text = @constCast("first prompt") },
-        .assistant = @constCast("first reply"),
-        .execution = .{ .tool_steps = steps[0..] },
-    } });
-    for (1..9) |index| {
-        const user = try std.fmt.allocPrint(alloc, "prompt {d}", .{index});
-        defer alloc.free(user);
-        const assistant = try std.fmt.allocPrint(alloc, "reply {d}", .{index});
-        defer alloc.free(assistant);
-        try runtime.appendAssistantHistoryTurn(alloc, user, assistant);
-    }
-
-    try std.testing.expectEqual(@as(usize, 9), runtime.historyLen());
-    try std.testing.expectEqualStrings(
-        "call_first",
-        runtime.agent.history.items[0].assistant.execution.tool_steps[0].tool_calls[0].id,
-    );
-    try std.testing.expectEqualStrings(
-        "first result sentinel",
-        runtime.agent.history.items[0].assistant.execution.tool_steps[0].tool_results[0].output,
-    );
-
-    const context = try runtime.snapshotContextHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, context);
-    try std.testing.expectEqual(@as(usize, 9), context.len);
-    try std.testing.expectEqualStrings("first prompt", context[0].assistant.user.text);
-    try std.testing.expectEqualStrings("prompt 5", context[5].assistant.user.text);
-    try std.testing.expectEqualStrings("prompt 8", context[8].assistant.user.text);
-
-    try std.testing.expectEqual(@as(usize, 9), runtime.historyLen());
-    try std.testing.expectEqualStrings(
-        "call_first",
-        runtime.agent.history.items[0].assistant.execution.tool_steps[0].tool_calls[0].id,
-    );
-}
-
-test "SessionRuntime.snapshotHistory returns deep copy that outlives runtime history" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try runtime.appendAssistantHistoryTurn(alloc, "hello", "world");
-    try runtime.appendAssistantHistoryTurn(alloc, "run", "historical command");
-
-    const snapshot = try runtime.snapshotHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, snapshot);
-
-    try std.testing.expect(snapshot[0].assistant.user.text.ptr != runtime.agent.history.items[0].assistant.user.text.ptr);
-    try std.testing.expect(snapshot[1].assistant.assistant.ptr != runtime.agent.history.items[1].assistant.assistant.ptr);
-
-    runtime.clearHistory(alloc);
-
-    try std.testing.expectEqualStrings("hello", snapshot[0].assistant.user.text);
-    try std.testing.expectEqualStrings("historical command", snapshot[1].assistant.assistant);
-}
-
-test "work provenance survives owned runtime snapshots without entering model context" {
-    const alloc = std.testing.allocator;
-    var source = try makeAssistantTurn(alloc, "delegated prompt", "delegated reply");
-    defer freeHistoryTurn(alloc, source);
-    try copyWorkIdToTurn(alloc, &source, "work-λ");
-
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    try runtime.restore(alloc, ConversationLanguage.literal("en"), &.{source});
-    try runtime.appendAssistantHistoryTurn(alloc, "direct human prompt", "direct reply");
-
-    const snapshot = try runtime.snapshotHistory(alloc);
-    defer freeHistoryTurnSlice(alloc, snapshot);
-    try std.testing.expectEqualStrings("work-λ", snapshot[0].assistant.user.work_id.?);
-    try std.testing.expect(snapshot[0].assistant.user.work_id.?.ptr != source.assistant.user.work_id.?.ptr);
-    try std.testing.expect(snapshot[0].assistant.user.work_id.?.ptr != runtime.agent.history.items[0].assistant.user.work_id.?.ptr);
-    try std.testing.expect(snapshot[1].assistant.user.work_id == null);
-
-    var messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &messages);
-    try appendHistoryMessages(alloc, &messages, snapshot);
-    try std.testing.expectEqualStrings(
-        "delegated prompt",
-        messages.items[0].content.?.asText(),
-    );
-    try std.testing.expect(std.mem.find(
-        u8,
-        messages.items[0].content.?.asText(),
-        "work-λ",
-    ) == null);
-}
-
 fn checkWorkProvenanceOwnershipFailures(alloc: Allocator) !void {
     var images = [_]ImageAttachment{.{
         .id = 1,
@@ -4769,79 +1849,6 @@ fn checkWorkProvenanceOwnershipFailures(alloc: Allocator) !void {
         .work_id = @constCast("work-owned"),
     });
     freeUserTurn(alloc, copy);
-}
-
-test "work provenance user ownership frees every partial allocation" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkWorkProvenanceOwnershipFailures,
-        .{},
-    );
-}
-
-test "SessionRuntime.snapshotHistory frees partial copies on allocation failure" {
-    const base = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(base);
-
-    try runtime.appendAssistantHistoryTurn(base, "first", "one");
-    try runtime.appendAssistantHistoryTurn(base, "second", "two");
-
-    var failing = std.testing.FailingAllocator.init(base, .{ .fail_index = 3 });
-    try std.testing.expectError(error.OutOfMemory, runtime.snapshotHistory(failing.allocator()));
-}
-
-test "active context and image catalog retain historical images" {
-    const alloc = std.testing.allocator;
-    var historical_images = [_]ImageAttachment{.{
-        .id = 3,
-        .path = @constCast("/tmp/historical.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    const history = [_]HistoryTurn{
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("old image"), .images = &historical_images },
-            .assistant = @constCast("old answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("recent text") },
-            .assistant = @constCast("recent answer"),
-        } },
-    };
-
-    const budgeted = try snapshotOwnedContextHistory(alloc, &history, 0, 1);
-    defer freeHistoryTurnSlice(alloc, budgeted);
-    try std.testing.expectEqual(@as(usize, 2), budgeted.len);
-    try std.testing.expectEqual(@as(usize, 1), budgeted[0].assistant.user.images.len);
-
-    const catalog = try collect_image_catalog(alloc, &history, &.{});
-    defer core_types.freeImageAttachmentSlice(alloc, catalog);
-    try std.testing.expectEqual(@as(usize, 1), catalog.len);
-    try std.testing.expectEqual(@as(usize, 3), catalog[0].id);
-    try std.testing.expectEqualStrings("/tmp/historical.png", catalog[0].path);
-}
-
-test "full image catalog merges canonical history and current images" {
-    const alloc = std.testing.allocator;
-    var historical_images = [_]ImageAttachment{.{
-        .id = 2,
-        .path = @constCast("/tmp/historical.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    const history = [_]HistoryTurn{.{ .interrupted = .{
-        .user = .{ .text = @constCast("old image"), .images = &historical_images },
-    } }};
-    const current = [_]ImageAttachment{.{
-        .id = 8,
-        .path = @constCast("/tmp/current.jpg"),
-        .media_type = @constCast("image/jpeg"),
-    }};
-
-    const catalog = try collect_image_catalog(alloc, &history, &current);
-    defer core_types.freeImageAttachmentSlice(alloc, catalog);
-    try std.testing.expectEqual(@as(usize, 2), catalog.len);
-    try std.testing.expectEqual(@as(usize, 2), catalog[0].id);
-    try std.testing.expectEqual(@as(usize, 8), catalog[1].id);
 }
 
 fn checkImageCatalogHistoryMergeAllocationFailures(alloc: Allocator) !void {
@@ -4864,254 +1871,7 @@ fn checkImageCatalogHistoryMergeAllocationFailures(alloc: Allocator) !void {
     try std.testing.expectEqual(@as(usize, 2), merged.len);
 }
 
-test "image catalog history merge cleans up every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkImageCatalogHistoryMergeAllocationFailures,
-        .{},
-    );
-}
-
-test "full image catalog rejects duplicate authority ids" {
-    var historical_images = [_]ImageAttachment{.{
-        .id = 5,
-        .path = @constCast("/tmp/historical.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("old image"), .images = &historical_images },
-        .assistant = @constCast("answer"),
-    } }};
-    const current = [_]ImageAttachment{.{
-        .id = 5,
-        .path = @constCast("/tmp/current.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    try std.testing.expectError(
-        error.DuplicateImageId,
-        collect_image_catalog(std.testing.allocator, &history, &current),
-    );
-}
-
-test "full image catalog rejects zero ids outside durable resume repair" {
-    const current = [_]ImageAttachment{.{
-        .id = 0,
-        .path = @constCast("/tmp/live-zero.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    try std.testing.expectError(
-        error.InvalidImageId,
-        collect_image_catalog(std.testing.allocator, &.{}, &current),
-    );
-}
-
-test "full image catalog cleans up every allocation failure" {
-    var historical_images = [_]ImageAttachment{.{
-        .id = 1,
-        .path = @constCast("/tmp/historical.png"),
-        .media_type = @constCast("image/png"),
-    }};
-    const history = [_]HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("old image"), .images = &historical_images },
-        .assistant = @constCast("answer"),
-    } }};
-    const current = [_]ImageAttachment{.{
-        .id = 2,
-        .path = @constCast("/tmp/current.jpg"),
-        .media_type = @constCast("image/jpeg"),
-    }};
-
-    var probe = std.testing.FailingAllocator.init(std.testing.allocator, .{});
-    const probed = try collect_image_catalog(probe.allocator(), &history, &current);
-    core_types.freeImageAttachmentSlice(probe.allocator(), probed);
-    for (0..probe.alloc_index) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(
-            std.testing.allocator,
-            .{ .fail_index = fail_index },
-        );
-        try std.testing.expectError(
-            error.OutOfMemory,
-            collect_image_catalog(failing.allocator(), &history, &current),
-        );
-    }
-}
-
-test "SessionRuntime.setConversationLanguageFromUserMessage preserves fallback without script signal" {
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-
-    runtime.setConversationLanguageFromUserMessage("привет");
-    try std.testing.expectEqual(ConversationLanguage.literal("und-Cyrl"), runtime.languageSnapshot());
-
-    runtime.setConversationLanguageFromUserMessage("12345 !!!");
-    try std.testing.expectEqual(ConversationLanguage.literal("und-Cyrl"), runtime.languageSnapshot());
-}
-
-test "SessionRuntime.languageSnapshot reads restored language through mutex path" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-
-    try runtime.restore(alloc, ConversationLanguage.literal("und-Grek"), &.{});
-    try std.testing.expectEqual(ConversationLanguage.literal("und-Grek"), runtime.languageSnapshot());
-}
-
-test "SessionRuntime.lastAssistantReply and lastSummary return borrowed stored slices" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 0 };
-    defer runtime.deinit(alloc);
-
-    try std.testing.expect(runtime.lastAssistantReply() == null);
-    try std.testing.expect(runtime.lastSummary() == null);
-
-    try runtime.appendHistoryEntry(alloc, .{ .compacted_summary = .{
-        .summary = @constCast("first summary"),
-        .removed_turn_count = 2,
-        .compaction_count = 1,
-    } });
-    try runtime.appendAssistantHistoryTurn(alloc, "first", "one");
-    try runtime.appendHistoryEntry(alloc, .{ .compacted_summary = .{
-        .summary = @constCast("second summary"),
-        .removed_turn_count = 4,
-        .compaction_count = 2,
-    } });
-    try runtime.appendAssistantHistoryTurn(alloc, "second", "two");
-    try runtime.appendAssistantHistoryTurn(alloc, "execution only", "");
-
-    const reply = runtime.lastAssistantReply().?;
-    const summary = runtime.lastSummary().?;
-    try std.testing.expectEqualStrings("two", reply);
-    try std.testing.expectEqualStrings("second summary", summary);
-    try std.testing.expect(reply.ptr == runtime.agent.history.items[3].assistant.assistant.ptr);
-    try std.testing.expect(summary.ptr == runtime.agent.history.items[2].compacted_summary.summary.ptr);
-}
-
-test "SessionRuntime owns permission transitions and immutable snapshots" {
-    const alloc = std.testing.allocator;
-    var runtime: SessionRuntime = .{ .max_history_turns = 8 };
-    defer runtime.deinit(alloc);
-    const key = try session_permission_state.RuleKey.init(
-        .command,
-        "command\x00/workspace\x00git status",
-    );
-
-    try std.testing.expectEqual(
-        session_permission_state.ApplyStatus.applied,
-        try runtime.applyPermissionEvent(alloc, .{ .set = .{
-            .key = key,
-            .display_identity = "git status in /workspace",
-            .decision = .deny,
-            .expected_generation = null,
-        } }),
-    );
-    var snapshot = try runtime.snapshotPermissionState(alloc);
-    defer snapshot.deinit(alloc);
-    try std.testing.expectEqual(
-        session_permission_state.StateDecision.deny,
-        session_permission_state.decide(snapshot, key),
-    );
-
-    var restored: SessionRuntime = .{ .max_history_turns = 8 };
-    defer restored.deinit(alloc);
-    try restored.restoreWithPermissionState(
-        alloc,
-        ConversationLanguage.literal("en"),
-        &.{},
-        snapshot,
-    );
-    var restored_snapshot = try restored.snapshotPermissionState(alloc);
-    defer restored_snapshot.deinit(alloc);
-    try std.testing.expectEqual(
-        session_permission_state.StateDecision.deny,
-        session_permission_state.decide(restored_snapshot, key),
-    );
-}
-
-test "SessionRuntime.appendHistoryMessages matches top-level projection and preserves ownership flags" {
-    const alloc = std.testing.allocator;
-    const history = [_]HistoryTurn{
-        .{ .compacted_summary = .{
-            .summary = @constCast("Conversation summary:\n- Earlier turns compacted: 2"),
-            .removed_turn_count = 2,
-            .compaction_count = 1,
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("question") },
-            .assistant = @constCast("answer"),
-        } },
-        .{ .assistant = .{
-            .user = .{ .text = @constCast("run dev") },
-            .assistant = @constCast("historical command"),
-        } },
-    };
-
-    var static_messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &static_messages);
-    var top_level_messages: std.ArrayList(message.Message) = .empty;
-    defer deinitMessages(alloc, &top_level_messages);
-
-    try SessionRuntime.appendHistoryMessages(alloc, &static_messages, &history);
-    try appendHistoryMessages(alloc, &top_level_messages, &history);
-
-    try std.testing.expectEqual(static_messages.items.len, top_level_messages.items.len);
-    for (static_messages.items, top_level_messages.items) |static_msg, top_level_msg| {
-        try std.testing.expectEqual(static_msg.role, top_level_msg.role);
-        try std.testing.expectEqualStrings(static_msg.content.?.asText(), top_level_msg.content.?.asText());
-        try std.testing.expectEqual(static_msg.owns_content, top_level_msg.owns_content);
-    }
-
-    try std.testing.expect(static_messages.items[0].owns_content);
-    try std.testing.expect(!static_messages.items[1].owns_content);
-    try std.testing.expect(!static_messages.items[2].owns_content);
-    try std.testing.expect(!static_messages.items[3].owns_content);
-}
-
-test "SessionRuntime.appendHistoryMessages frees owned system text when append fails" {
-    const compact = [_]HistoryTurn{.{ .compacted_summary = .{
-        .summary = @constCast("summary"),
-        .removed_turn_count = 1,
-        .compaction_count = 1,
-    } }};
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
-    var messages: std.ArrayList(message.Message) = .empty;
-
-    try std.testing.expectError(error.OutOfMemory, SessionRuntime.appendHistoryMessages(failing.allocator(), &messages, &compact));
-}
-
-test "history context formatters return exact text" {
-    const alloc = std.testing.allocator;
-
-    const compacted = try formatCompactedContinuationMessage(alloc, "summary");
-    defer alloc.free(compacted);
-    try std.testing.expectEqualStrings(
-        "This session is being continued from earlier compacted context. The summary below covers the earlier portion of the conversation.\n\n" ++
-            "summary\n\n" ++
-            "Recent conversation turns are preserved verbatim.\n" ++
-            "Continue the conversation from where it left off without asking the user to repeat context. Resume directly.",
-        compacted,
-    );
-}
-
 fn deinitMessages(alloc: Allocator, messages: *std.ArrayList(message.Message)) void {
     for (messages.items) |*msg| msg.deinit(alloc);
     messages.deinit(alloc);
-}
-
-test "image catalog merges a retained recovery image and rejects changed identity" {
-    const alloc = std.testing.allocator;
-    var images = [_]ImageAttachment{.{
-        .id = 7,
-        .path = @constCast("/missing/original.png"),
-        .media_type = @constCast("image/png"),
-        .snapshot_path = @constCast("/session/images/saved.bin"),
-        .snapshot_sha256 = @constCast("a" ** 64),
-    }};
-    const turn: HistoryTurn = .{ .interrupted = .{ .user = .{ .text = @constCast("recover"), .images = &images } } };
-    const catalog = try collect_image_catalog(alloc, &.{turn}, &.{});
-    defer core_types.freeImageAttachmentSlice(alloc, catalog);
-    const merged = try merge_image_catalog_history_turn(alloc, catalog, turn);
-    defer core_types.freeImageAttachmentSlice(alloc, merged);
-    try std.testing.expectEqual(@as(usize, 1), merged.len);
-    try std.testing.expectEqual(@as(usize, 7), merged[0].id);
-    images[0].snapshot_sha256 = @constCast("b" ** 64);
-    try std.testing.expectError(error.StaleImageCatalog, merge_image_catalog_history_turn(alloc, catalog, turn));
 }

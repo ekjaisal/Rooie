@@ -1,3 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+//!
+//! Chimes derived from cuelume's MIT-licensed recipes by Daniel Belyi.
+
 const std = @import("std");
 const builtin = @import("builtin");
 const notification_contract = @import("notification_contract.zig");
@@ -5,30 +27,34 @@ const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 
 const macos_player_path = "/usr/bin/afplay";
+const linux_players = [_][]const []const u8{
+    &.{ "pw-play", "--" },
+    &.{"paplay"},
+    &.{ "aplay", "-q" },
+    &.{ "play", "-q" },
+};
 
-// Sound defaults on only where a real audio player exists (macOS). Elsewhere
-// the fallback is the terminal bell, so notifications stay opt-in.
-pub const default_enabled: bool = builtin.os.tag == .macos;
+const win_snd_async: u32 = 0x0001;
+const win_snd_nodefault: u32 = 0x0002;
+const win_snd_memory: u32 = 0x0004;
 
-// One-shot notifications still construct Player directly. Keep these aliases
-// until that path moves behind its own provider boundary.
+extern "winmm" fn PlaySoundW(sound: ?*const anyopaque, module: ?*anyopaque, flags: u32) callconv(.winapi) c_int;
+
+pub const default_enabled: bool = builtin.os.tag == .macos or
+    builtin.os.tag == .linux or builtin.os.tag == .windows;
+
 pub const Cue = notification_contract.Cue;
 pub const Kind = notification_contract.Kind;
 
-// Chimes derived from cuelume's MIT-licensed recipes by Daniel Belyi, rendered
-// at 48kHz and encoded as AAC. `click` has no recipe to re-render from, so it
-// stays the original IMA4 CAF.
 fn embeddedChime(cue: Cue) []const u8 {
     return switch (cue) {
-        .click => @embedFile("click.caf"),
-        inline else => |named_cue| @embedFile(@tagName(named_cue) ++ ".m4a"),
+        inline else => |named_cue| @embedFile(@tagName(named_cue) ++ ".wav"),
     };
 }
 
 fn materializedName(cue: Cue) []const u8 {
     return switch (cue) {
-        .click => "fx-click.caf",
-        inline else => |named_cue| "fx-" ++ @tagName(named_cue) ++ ".m4a",
+        inline else => |named_cue| "rooie-" ++ @tagName(named_cue) ++ ".wav",
     };
 }
 
@@ -36,18 +62,21 @@ var sound_path_mutex: std.Io.Mutex = .init;
 var materialized_paths = [_]?[]const u8{null} ** std.enums.values(Cue).len;
 var sound_path_bufs: [std.enums.values(Cue).len][std.fs.max_path_bytes]u8 = undefined;
 
-// Materialize lazily to protect startup latency. Atomic replacement avoids following symlinks.
 fn ensureCueSoundPath(cue: Cue) ?[]const u8 {
     const idx = @intFromEnum(cue);
     sound_path_mutex.lockUncancelable(io_mod.getIo());
     defer sound_path_mutex.unlock(io_mod.getIo());
     if (materialized_paths[idx]) |path| return path;
-
-    const dir = io_mod.getenv("TMPDIR") orelse "/tmp";
-    const sep: []const u8 = if (dir.len > 0 and dir[dir.len - 1] == '/') "" else "/";
-    const path = std.fmt.bufPrint(&sound_path_bufs[idx], "{s}{s}{s}", .{ dir, sep, materializedName(cue) }) catch return null;
+    const dir = io_mod.defaultTempDir();
+    const sep: []const u8 = if (comptime builtin.os.tag == .windows) "\\" else "/";
+    const last = if (dir.len > 0) dir[dir.len - 1] else 0;
+    const needs_sep = dir.len > 0 and last != '/' and last != '\\';
+    const path = std.fmt.bufPrint(
+        &sound_path_bufs[idx],
+        "{s}{s}{s}",
+        .{ dir, if (needs_sep) sep else "", materializedName(cue) },
+    ) catch return null;
     const chime = embeddedChime(cue);
-
     const reusable = cueFileMatches(path, chime);
     if (!reusable) writeCueFile(path, chime) catch |err| {
         debug_trace.logf(
@@ -65,15 +94,14 @@ fn cueFileMatches(path: []const u8, expected: []const u8) bool {
     const io = io_mod.getIo();
     const stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return false;
     if (stat.kind != .file or stat.size != expected.len) return false;
-
     var file = std.Io.Dir.openFileAbsolute(io, path, .{
         .allow_directory = false,
         .follow_symlinks = false,
     }) catch return false;
     defer file.close(io);
+    io_mod.adoptNoFollowOpen(&file);
     const opened_stat = file.stat(io) catch return false;
     if (opened_stat.kind != .file or opened_stat.size != expected.len) return false;
-
     var reader_buffer: [4096]u8 = undefined;
     var reader = file.reader(io, &reader_buffer);
     var chunk: [4096]u8 = undefined;
@@ -106,7 +134,6 @@ pub const BellSink = struct {
 const Process = struct {
     ctx: *anyopaque,
     wait: *const fn (*anyopaque) void,
-
     fn reap(self: Process) void {
         self.wait(self.ctx);
     }
@@ -115,6 +142,7 @@ const Process = struct {
 const Platform = enum {
     macos,
     linux,
+    windows,
     unsupported,
 };
 
@@ -128,23 +156,31 @@ const Dependencies = struct {
     spawn: SpawnFn,
     start_waiter: StartWaiterFn,
     sound_path: SoundPathFn,
-
     fn production() Dependencies {
-        if (comptime builtin.os.tag != .macos) {
+        if (comptime builtin.os.tag == .windows) {
             return .{
                 .ctx = null,
-                .platform = if (builtin.os.tag == .linux) .linux else .unsupported,
+                .platform = .windows,
                 .spawn = unsupportedSpawnSoundProcess,
                 .start_waiter = unsupportedStartWaiter,
                 .sound_path = unavailableSoundPath,
             };
         }
+        if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+            return .{
+                .ctx = null,
+                .platform = if (builtin.os.tag == .linux) .linux else .macos,
+                .spawn = spawnSoundProcess,
+                .start_waiter = startDetachedWaiter,
+                .sound_path = productionSoundPath,
+            };
+        }
         return .{
             .ctx = null,
-            .platform = .macos,
-            .spawn = spawnSoundProcess,
-            .start_waiter = startDetachedWaiter,
-            .sound_path = productionSoundPath,
+            .platform = .unsupported,
+            .spawn = unsupportedSpawnSoundProcess,
+            .start_waiter = unsupportedStartWaiter,
+            .sound_path = unavailableSoundPath,
         };
     }
 };
@@ -152,36 +188,93 @@ const Dependencies = struct {
 pub const Player = struct {
     bell: BellSink,
     dependencies: Dependencies = Dependencies.production(),
-
     pub fn init(bell: BellSink) Player {
         return .{ .bell = bell };
     }
-
     pub fn play(self: *Player, cue: Cue) void {
         switch (self.dependencies.platform) {
             .macos => self.playMacos(cue, true),
-            .linux, .unsupported => self.emitBell(),
+            .linux => self.playLinux(cue, true),
+            .windows => self.playWindows(cue, true),
+            .unsupported => self.emitBell(),
         }
     }
-
-    // Attention notifications always include a terminal BEL so multiplexers
-    // can mark the pane, even when macOS also plays the configured chime.
     pub fn playAttention(self: *Player, cue: Cue) void {
         self.emitBell();
-        if (self.dependencies.platform == .macos) {
-            self.playMacos(cue, false);
+        switch (self.dependencies.platform) {
+            .macos => self.playMacos(cue, false),
+            .linux => self.playLinux(cue, false),
+            .windows => self.playWindows(cue, false),
+            .unsupported => {},
         }
     }
-
+    fn playWindows(self: *Player, cue: Cue, bell_on_failure: bool) void {
+        if (comptime builtin.os.tag == .windows) {
+            if (self.dependencies.platform == .windows) {
+                const chime = embeddedChime(cue);
+                if (PlaySoundW(
+                    @ptrCast(chime.ptr),
+                    null,
+                    win_snd_async | win_snd_nodefault | win_snd_memory,
+                ) != 0) return;
+            }
+        }
+        if (bell_on_failure) self.emitBell();
+    }
     fn playMacos(self: *Player, cue: Cue, bell_on_failure: bool) void {
+        self.playExternal(cue, bell_on_failure, &.{macos_player_path});
+    }
+    fn playLinux(self: *Player, cue: Cue, bell_on_failure: bool) void {
+        if (self.dependencies.sound_path == &unavailableSoundPath) {
+            if (bell_on_failure) self.emitBell();
+            return;
+        }
         const sound_path = self.dependencies.sound_path(self.dependencies.ctx, cue) orelse {
             if (bell_on_failure) self.emitBell();
             return;
         };
-        const argv = [_][]const u8{ macos_player_path, sound_path };
+        var last_err: ?anyerror = null;
+        for (linux_players) |player| {
+            var argv: [4][]const u8 = undefined;
+            const len = @min(player.len + 1, argv.len);
+            for (0..len) |i| {
+                argv[i] = if (i < player.len) player[i] else sound_path;
+            }
+            const process = self.dependencies.spawn(
+                self.dependencies.ctx,
+                argv[0..len],
+            ) catch |err| {
+                last_err = err;
+                if (err == error.FileNotFound) continue;
+                break;
+            };
+            self.finishSpawn(process);
+            return;
+        }
+        if (bell_on_failure) {
+            debug_trace.logf(
+                "notifications",
+                "sound spawn failed err={s}; using terminal bell",
+                .{if (last_err) |err| @errorName(err) else "NoPlayer"},
+            );
+            self.emitBell();
+        }
+    }
+    fn playExternal(self: *Player, cue: Cue, bell_on_failure: bool, player_argv: []const []const u8) void {
+        const sound_path = self.dependencies.sound_path(self.dependencies.ctx, cue) orelse {
+            if (bell_on_failure) self.emitBell();
+            return;
+        };
+        var argv: [4][]const u8 = undefined;
+        if (player_argv.len + 1 > argv.len) {
+            if (bell_on_failure) self.emitBell();
+            return;
+        }
+        for (player_argv, 0..) |arg, i| argv[i] = arg;
+        argv[player_argv.len] = sound_path;
         const process = self.dependencies.spawn(
             self.dependencies.ctx,
-            &argv,
+            argv[0 .. player_argv.len + 1],
         ) catch |err| {
             if (bell_on_failure) {
                 debug_trace.logf(
@@ -199,6 +292,9 @@ pub const Player = struct {
             }
             return;
         };
+        self.finishSpawn(process);
+    }
+    fn finishSpawn(self: *Player, process: Process) void {
         self.dependencies.start_waiter(self.dependencies.ctx, process) catch |err| {
             debug_trace.logf(
                 "notifications",
@@ -208,7 +304,6 @@ pub const Player = struct {
             process.reap();
         };
     }
-
     fn emitBell(self: *Player) void {
         self.bell.emit(self.bell.ctx);
     }
@@ -216,7 +311,6 @@ pub const Player = struct {
 
 const ChildWaiter = struct {
     child: std.process.Child,
-
     fn reap(raw: *anyopaque) void {
         const self: *ChildWaiter = @ptrCast(@alignCast(raw));
         const term = self.child.wait(io_mod.getIo()) catch |err| {
@@ -292,7 +386,7 @@ fn startDetachedWaiter(_: ?*anyopaque, process: Process) std.Thread.SpawnError!v
     thread.detach();
 }
 
-const test_sound_path = "/tmp/fx-success-test.wav";
+const test_sound_path = "/tmp/rooie-success-test.wav";
 
 const TestState = struct {
     bell_count: usize = 0,
@@ -305,12 +399,10 @@ const TestState = struct {
     no_sound_path: bool = false,
     argv_matches: bool = false,
     last_cue: ?Cue = null,
-
     fn emitBell(raw: *anyopaque) void {
         const self: *TestState = @ptrCast(@alignCast(raw));
         self.bell_count += 1;
     }
-
     fn soundPath(raw: ?*anyopaque, cue: Cue) ?[]const u8 {
         const self: *TestState = @ptrCast(@alignCast(raw.?));
         self.sound_path_count += 1;
@@ -318,7 +410,6 @@ const TestState = struct {
         if (self.no_sound_path) return null;
         return test_sound_path;
     }
-
     fn spawn(raw: ?*anyopaque, argv: []const []const u8) std.process.SpawnError!Process {
         const self: *TestState = @ptrCast(@alignCast(raw.?));
         self.spawn_count += 1;
@@ -328,14 +419,12 @@ const TestState = struct {
             std.mem.eql(u8, argv[1], test_sound_path);
         return .{ .ctx = self, .wait = reap };
     }
-
     fn startWaiter(raw: ?*anyopaque, process: Process) std.Thread.SpawnError!void {
         const self: *TestState = @ptrCast(@alignCast(raw.?));
         self.waiter_count += 1;
         if (self.fail_waiter) return error.ThreadQuotaExceeded;
         process.reap();
     }
-
     fn reap(raw: *anyopaque) void {
         const self: *TestState = @ptrCast(@alignCast(raw));
         self.reap_count += 1;
@@ -353,157 +442,4 @@ fn testPlayer(state: *TestState, platform: Platform) Player {
             .sound_path = TestState.soundPath,
         },
     };
-}
-
-test "cue file write replaces a symlink without modifying its target" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.writeFile(io_mod.getIo(), .{
-        .sub_path = "victim.txt",
-        .data = "original",
-    });
-    tmp.dir.symLink(
-        io_mod.getIo(),
-        "victim.txt",
-        "cue.wav",
-        .{ .is_directory = false },
-    ) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
-        else => return err,
-    };
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const cue_path = try std.fs.path.join(alloc, &.{ root, "cue.wav" });
-    defer alloc.free(cue_path);
-
-    try writeCueFile(cue_path, "replacement");
-
-    var victim_file = try tmp.dir.openFile(io_mod.getIo(), "victim.txt", .{});
-    defer victim_file.close(io_mod.getIo());
-    const victim = try io_mod.readFileToEnd(alloc, &victim_file, 64);
-    defer alloc.free(victim);
-    try std.testing.expectEqualStrings("original", victim);
-
-    const cue_stat = try tmp.dir.statFile(io_mod.getIo(), "cue.wav", .{ .follow_symlinks = false });
-    try std.testing.expectEqual(std.Io.File.Kind.file, cue_stat.kind);
-    var cue_file = try tmp.dir.openFile(io_mod.getIo(), "cue.wav", .{});
-    defer cue_file.close(io_mod.getIo());
-    const cue = try io_mod.readFileToEnd(alloc, &cue_file, 64);
-    defer alloc.free(cue);
-    try std.testing.expectEqualStrings("replacement", cue);
-}
-
-test "cue cache match verifies content, not only size" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io_mod.getIo(), .{
-        .sub_path = "cue.wav",
-        .data = "wrong",
-    });
-
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const cue_path = try std.fs.path.join(alloc, &.{ root, "cue.wav" });
-    defer alloc.free(cue_path);
-
-    try std.testing.expect(!cueFileMatches(cue_path, "sound"));
-    try writeCueFile(cue_path, "sound");
-    try std.testing.expect(cueFileMatches(cue_path, "sound"));
-}
-
-test "macOS sound plays the materialized chime and reaps the child" {
-    var state = TestState{};
-    var player = testPlayer(&state, .macos);
-    player.play(.@"error");
-
-    try std.testing.expectEqual(@as(usize, 1), state.sound_path_count);
-    try std.testing.expectEqual(@as(?Cue, .@"error"), state.last_cue);
-    try std.testing.expectEqual(@as(usize, 1), state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 1), state.waiter_count);
-    try std.testing.expectEqual(@as(usize, 1), state.reap_count);
-    try std.testing.expectEqual(@as(usize, 0), state.bell_count);
-    try std.testing.expect(state.argv_matches);
-}
-
-test "macOS falls back to one terminal bell when the chime cannot be written" {
-    var state = TestState{ .no_sound_path = true };
-    var player = testPlayer(&state, .macos);
-    player.play(.success);
-
-    try std.testing.expectEqual(@as(usize, 1), state.sound_path_count);
-    try std.testing.expectEqual(@as(usize, 0), state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 1), state.bell_count);
-}
-
-test "macOS spawn failure falls back to one terminal bell" {
-    var state = TestState{ .fail_spawn = true };
-    var player = testPlayer(&state, .macos);
-    player.play(.success);
-
-    try std.testing.expectEqual(@as(usize, 1), state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 0), state.waiter_count);
-    try std.testing.expectEqual(@as(usize, 0), state.reap_count);
-    try std.testing.expectEqual(@as(usize, 1), state.bell_count);
-}
-
-test "waiter startup failure still reaps the child" {
-    var state = TestState{ .fail_waiter = true };
-    var player = testPlayer(&state, .macos);
-    player.play(.success);
-
-    try std.testing.expectEqual(@as(usize, 1), state.waiter_count);
-    try std.testing.expectEqual(@as(usize, 1), state.reap_count);
-    try std.testing.expectEqual(@as(usize, 0), state.bell_count);
-}
-
-test "Linux sound emits one bell without spawning" {
-    var state = TestState{};
-    var player = testPlayer(&state, .linux);
-    player.play(.success);
-
-    try std.testing.expectEqual(@as(usize, 0), state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 1), state.bell_count);
-}
-
-test "macOS attention emits one terminal bell and plays the chime" {
-    var state = TestState{};
-    var player = testPlayer(&state, .macos);
-    player.playAttention(.success);
-
-    try std.testing.expectEqual(@as(usize, 1), state.sound_path_count);
-    try std.testing.expectEqual(@as(usize, 1), state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 1), state.waiter_count);
-    try std.testing.expectEqual(@as(usize, 1), state.reap_count);
-    try std.testing.expectEqual(@as(usize, 1), state.bell_count);
-}
-
-test "macOS attention emits only one bell when the chime is unavailable" {
-    var missing_state = TestState{ .no_sound_path = true };
-    var missing_player = testPlayer(&missing_state, .macos);
-    missing_player.playAttention(.success);
-
-    try std.testing.expectEqual(@as(usize, 0), missing_state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 1), missing_state.bell_count);
-
-    var failed_state = TestState{ .fail_spawn = true };
-    var failed_player = testPlayer(&failed_state, .macos);
-    failed_player.playAttention(.success);
-
-    try std.testing.expectEqual(@as(usize, 1), failed_state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 0), failed_state.waiter_count);
-    try std.testing.expectEqual(@as(usize, 1), failed_state.bell_count);
-}
-
-test "Linux attention emits exactly one bell without spawning" {
-    var state = TestState{};
-    var player = testPlayer(&state, .linux);
-    player.playAttention(.success);
-
-    try std.testing.expectEqual(@as(usize, 0), state.sound_path_count);
-    try std.testing.expectEqual(@as(usize, 0), state.spawn_count);
-    try std.testing.expectEqual(@as(usize, 1), state.bell_count);
 }

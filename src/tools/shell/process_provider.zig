@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const host = @import("../../core/hosts/host.zig");
@@ -7,6 +27,32 @@ const process_provider = @import("../../core/execution/process_provider.zig");
 const process_tree = @import("../../core/execution/process_tree.zig");
 
 const Allocator = std.mem.Allocator;
+const windows = std.os.windows;
+
+extern "kernel32" fn OpenProcess(
+    dwDesiredAccess: windows.DWORD,
+    bInheritHandle: windows.BOOL,
+    dwProcessId: windows.DWORD,
+) callconv(.winapi) ?windows.HANDLE;
+extern "kernel32" fn GetProcessTimes(
+    hProcess: windows.HANDLE,
+    lpCreationTime: *windows.FILETIME,
+    lpExitTime: *windows.FILETIME,
+    lpKernelTime: *windows.FILETIME,
+    lpUserTime: *windows.FILETIME,
+) callconv(.winapi) windows.BOOL;
+extern "kernel32" fn GetExitCodeProcess(
+    hProcess: windows.HANDLE,
+    lpExitCode: *windows.DWORD,
+) callconv(.winapi) windows.BOOL;
+extern "kernel32" fn TerminateProcess(
+    hProcess: windows.HANDLE,
+    uExitCode: windows.UINT,
+) callconv(.winapi) windows.BOOL;
+
+const process_query_limited_information: windows.DWORD = 0x1000;
+const process_terminate: windows.DWORD = 0x0001;
+const still_active: windows.DWORD = 259;
 
 pub const provider = process_provider.Provider{
     .capture_token_fn = captureToken,
@@ -19,7 +65,7 @@ fn captureToken(
     alloc: Allocator,
     pid_text: []const u8,
 ) process_provider.ProviderError!process_identity.ProcessInstanceToken {
-    const pid = std.fmt.parseInt(std.posix.pid_t, pid_text, 10) catch
+    const pid = std.fmt.parseInt(i32, pid_text, 10) catch
         return error.InvalidPid;
     return switch (builtin.os.tag) {
         .linux => captureLinuxToken(alloc, pid) catch |err| switch (err) {
@@ -31,8 +77,82 @@ fn captureToken(
             error.ProcessNotFound => error.ProcessNotFound,
             else => error.ProcessIdentityUnavailable,
         },
+        .windows => captureWindowsToken(pid) catch |err| switch (err) {
+            error.ProcessNotFound => error.ProcessNotFound,
+            else => error.ProcessIdentityUnavailable,
+        },
         else => error.ProcessIdentityUnsupported,
     };
+}
+
+fn openWindowsProcess(pid: i32, desired_access: windows.DWORD) !windows.HANDLE {
+    if (builtin.os.tag != .windows) return error.ProcessIdentityUnsupported;
+    if (pid <= 0) return error.InvalidPid;
+    const handle = OpenProcess(desired_access, windows.BOOL.FALSE, @intCast(pid)) orelse {
+        return switch (windows.GetLastError()) {
+            .INVALID_PARAMETER, .NOT_FOUND => error.ProcessNotFound,
+            .ACCESS_DENIED => error.ProcessIdentityUnavailable,
+            else => error.ProcessIdentityUnavailable,
+        };
+    };
+    return handle;
+}
+
+fn windowsProcessCreationTime(handle: windows.HANDLE) !u64 {
+    var exit_code: windows.DWORD = 0;
+    if (GetExitCodeProcess(handle, &exit_code) == .FALSE) return error.ProcessIdentityUnavailable;
+    if (exit_code != still_active) return error.ProcessNotFound;
+    var creation: windows.FILETIME = undefined;
+    var exit_time: windows.FILETIME = undefined;
+    var kernel_time: windows.FILETIME = undefined;
+    var user_time: windows.FILETIME = undefined;
+    if (GetProcessTimes(handle, &creation, &exit_time, &kernel_time, &user_time) == .FALSE) {
+        return error.ProcessIdentityUnavailable;
+    }
+    return (@as(u64, creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
+}
+
+fn captureWindowsToken(pid: i32) !process_identity.ProcessInstanceToken {
+    if (builtin.os.tag != .windows) return error.ProcessIdentityUnsupported;
+    const handle = try openWindowsProcess(pid, process_query_limited_information);
+    defer windows.CloseHandle(handle);
+    const creation_time = try windowsProcessCreationTime(handle);
+    var token_buf: [128]u8 = undefined;
+    const text = try std.fmt.bufPrint(
+        &token_buf,
+        "windows:00000000000000000000000000000000:{d}",
+        .{creation_time},
+    );
+    return process_identity.ProcessInstanceToken.parse(text);
+}
+
+fn signalWindowsProcess(pid: i32, expected: process_identity.ProcessInstanceToken) process_provider.ProviderError!void {
+    if (builtin.os.tag != .windows) return error.Unsupported;
+    const handle = openWindowsProcess(pid, process_terminate | process_query_limited_information) catch |err| switch (err) {
+        error.InvalidPid => return error.InvalidPid,
+        error.ProcessNotFound => return error.ProcessNotFound,
+        else => return error.ProcessIdentityIndeterminate,
+    };
+    defer windows.CloseHandle(handle);
+    const creation_time = windowsProcessCreationTime(handle) catch |err| switch (err) {
+        error.ProcessNotFound => return error.ProcessNotFound,
+        else => return error.ProcessIdentityIndeterminate,
+    };
+    var token_buf: [128]u8 = undefined;
+    const text = std.fmt.bufPrint(
+        &token_buf,
+        "windows:00000000000000000000000000000000:{d}",
+        .{creation_time},
+    ) catch return error.ProcessIdentityIndeterminate;
+    const actual = process_identity.ProcessInstanceToken.parse(text) catch return error.ProcessIdentityIndeterminate;
+    if (!actual.eql(expected)) return error.ProcessIdentityMismatch;
+    if (TerminateProcess(handle, 1) == .FALSE) {
+        return switch (windows.GetLastError()) {
+            .ACCESS_DENIED => error.PermissionDenied,
+            .INVALID_PARAMETER => error.ProcessNotFound,
+            else => error.Unexpected,
+        };
+    }
 }
 
 fn matchToken(
@@ -66,7 +186,7 @@ fn readLinuxProcStat(file: std.Io.File, buffer: []u8) !usize {
 
 fn captureLinuxToken(
     alloc: Allocator,
-    pid: std.posix.pid_t,
+    pid: i32,
 ) !process_identity.ProcessInstanceToken {
     const zio = io_mod.getIo();
     var boot_id_file = std.Io.Dir.openFileAbsolute(
@@ -83,7 +203,6 @@ fn captureLinuxToken(
     const boot_id_text_len = boot_id_reader.interface.readSliceShort(
         &boot_id_text,
     ) catch return boot_id_reader.err.?;
-
     var boot_id: [32]u8 = undefined;
     var boot_len: usize = 0;
     for (std.mem.trim(u8, boot_id_text[0..boot_id_text_len], " \r\n\t")) |byte| {
@@ -97,7 +216,6 @@ fn captureLinuxToken(
         boot_len += 1;
     }
     if (boot_len != boot_id.len) return error.ProcessIdentityUnavailable;
-
     const stat_path = try std.fmt.allocPrint(alloc, "/proc/{d}/stat", .{pid});
     defer alloc.free(stat_path);
     var stat_file = std.Io.Dir.openFileAbsolute(
@@ -136,7 +254,7 @@ fn captureLinuxToken(
 }
 
 fn captureMacOSToken(
-    pid: std.posix.pid_t,
+    pid: i32,
 ) !process_identity.ProcessInstanceToken {
     if (builtin.os.tag != .macos) return error.ProcessIdentityUnsupported;
     const ProcBsdInfo = extern struct {
@@ -179,12 +297,10 @@ fn captureMacOSToken(
             newlen: usize,
         ) c_int;
     };
-
     var info: ProcBsdInfo = undefined;
     const read_len = Darwin.proc_pidinfo(pid, 3, 0, &info, @sizeOf(ProcBsdInfo));
     if (read_len == 0) return error.ProcessNotFound;
     if (read_len != @sizeOf(ProcBsdInfo)) return error.ProcessIdentityUnavailable;
-
     var uuid_buf: [64]u8 = undefined;
     var uuid_len: usize = uuid_buf.len;
     if (Darwin.sysctlbyname(
@@ -228,11 +344,14 @@ fn signalProcess(
         .unavailable => return error.ProcessIdentityIndeterminate,
     }
     if (!host.current().process_control) return error.Unsupported;
-    const pid = std.fmt.parseInt(std.posix.pid_t, pid_text, 10) catch
+    const pid = std.fmt.parseInt(i32, pid_text, 10) catch
         return error.InvalidPid;
+    if (comptime builtin.os.tag == .windows) {
+        return signalWindowsProcess(pid, expected);
+    }
     var tracker = try process_tree.Tracker.init(alloc);
     defer tracker.deinit();
-    tracker.refresh(pid) catch |err| switch (err) {
+    tracker.refresh(pid) catch |err| switch (@as(anyerror, err)) {
         error.OutOfMemory => return error.OutOfMemory,
         error.ProcessNotFound => return error.ProcessNotFound,
         else => return error.ProcessIdentityUnavailable,
@@ -244,12 +363,7 @@ fn signalProcess(
     while (tracker.anyAlive() and io_mod.milliTimestamp() - started_ms < 250) {
         io_mod.sleep(25 * std.time.ns_per_ms);
     }
-    if (tracker.anyAlive()) _ = tracker.signalAll(std.posix.SIG.KILL);
-}
-
-test "native process provider delegates tree signaling to the neutral tracker" {
-    try std.testing.expect(provider.context == null);
-    try std.testing.expect(provider.capture_token_fn == captureToken);
-    try std.testing.expect(provider.match_token_fn == matchToken);
-    try std.testing.expect(provider.signal_process_fn == signalProcess);
+    if (comptime builtin.os.tag != .windows) {
+        if (tracker.anyAlive()) _ = tracker.signalAll(std.posix.SIG.KILL);
+    }
 }

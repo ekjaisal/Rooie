@@ -1,5 +1,24 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const host_target = @import("../hosts/target.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
@@ -11,31 +30,24 @@ const Allocator = std.mem.Allocator;
 const request_poll_ns: u64 = 5 * std.time.ns_per_ms;
 const shutdown_grace_ms: i64 = 1_000;
 const termination_grace_ms: i64 = 1_000;
-/// Immediate-shutdown drain window: after stdin closes, give the child a short
-/// beat to read already-written frames (for example a cancellation
-/// notification) and exit before the kill lands.
+
 const immediate_drain_ms: i64 = 50;
 const cancellation_write_timeout_ms: u32 = 100;
 const server_request_write_timeout_ms: u32 = 1_000;
-/// Leading bytes of child stderr kept for diagnostics; the first line usually
-/// names the failure.
+
 const stderr_head_capacity: usize = 1024;
-/// Newest bytes of child stderr kept after the head.
+
 const stderr_tail_capacity: usize = 3072;
-/// After the child is reaped, how long its stderr may take to reach EOF.
+
 const stderr_eof_grace_ms: i64 = 100;
 const diagnostics_settle_ms: i64 = 2 * stderr_eof_grace_ms;
 
-/// A bounded record of a child's stderr: the first `stderr_head_capacity`
-/// bytes, then the newest `stderr_tail_capacity` bytes after them. `omitted`
-/// is set once bytes between the two have been dropped.
 pub const StderrCapture = struct {
     head: [stderr_head_capacity]u8 = undefined,
     head_len: usize = 0,
     tail: [stderr_tail_capacity]u8 = undefined,
     tail_len: usize = 0,
     omitted: bool = false,
-
     pub fn append(self: *StderrCapture, bytes: []const u8) void {
         const head_take = @min(bytes.len, stderr_head_capacity - self.head_len);
         @memcpy(self.head[self.head_len..][0..head_take], bytes[0..head_take]);
@@ -56,11 +68,9 @@ pub const StderrCapture = struct {
         @memcpy(self.tail[self.tail_len..][0..rest.len], rest);
         self.tail_len += rest.len;
     }
-
     pub fn headSlice(self: *const StderrCapture) []const u8 {
         return self.head[0..self.head_len];
     }
-
     pub fn tailSlice(self: *const StderrCapture) []const u8 {
         return self.tail[0..self.tail_len];
     }
@@ -68,12 +78,10 @@ pub const StderrCapture = struct {
 
 const rejected_output_capacity: usize = 256;
 
-/// The start of a stdout line fx rejected because it is not an MCP message.
 pub const RejectedOutput = struct {
     bytes: [rejected_output_capacity]u8 = undefined,
     len: usize = 0,
     truncated: bool = false,
-
     fn init(line: []const u8) RejectedOutput {
         var rejected: RejectedOutput = .{
             .len = @min(line.len, rejected_output_capacity),
@@ -82,17 +90,14 @@ pub const RejectedOutput = struct {
         @memcpy(rejected.bytes[0..rejected.len], line[0..rejected.len]);
         return rejected;
     }
-
     pub fn slice(self: *const RejectedOutput) []const u8 {
         return self.bytes[0..self.len];
     }
 };
 
-/// How a stdio child ended, once reaped, and what it wrote to stderr.
 pub const ChildDiagnostics = struct {
     term: ?std.process.Child.Term = null,
     stderr: StderrCapture = .{},
-    /// Set when the connection ended on stdout output that is not an MCP message.
     rejected_output: ?RejectedOutput = null,
 };
 
@@ -139,17 +144,14 @@ pub const RequestReadiness = struct {
         failed,
         stopped,
     };
-
     state: std.atomic.Value(State) = .init(.spawned),
     state_mutex: std.Io.Mutex = .init,
     failure: ?anyerror = null,
     registered_event: std.Io.Event = .unset,
     terminal_event: std.Io.Event = .unset,
-
     pub fn current(self: *const RequestReadiness) State {
         return self.state.load(.acquire);
     }
-
     pub fn markRegistered(self: *RequestReadiness) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         if (self.state.load(.monotonic) == .spawned) {
@@ -158,7 +160,6 @@ pub const RequestReadiness = struct {
         self.state_mutex.unlock(io_mod.getIo());
         self.registered_event.set(io_mod.getIo());
     }
-
     pub fn markCommitted(self: *RequestReadiness) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         const state = self.state.load(.monotonic);
@@ -169,7 +170,6 @@ pub const RequestReadiness = struct {
         self.registered_event.set(io_mod.getIo());
         self.terminal_event.set(io_mod.getIo());
     }
-
     pub fn markFailed(self: *RequestReadiness, err: anyerror) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         const state = self.state.load(.monotonic);
@@ -181,7 +181,6 @@ pub const RequestReadiness = struct {
         self.registered_event.set(io_mod.getIo());
         self.terminal_event.set(io_mod.getIo());
     }
-
     pub fn markStopped(self: *RequestReadiness) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         const state = self.state.load(.monotonic);
@@ -192,7 +191,6 @@ pub const RequestReadiness = struct {
         self.registered_event.set(io_mod.getIo());
         self.terminal_event.set(io_mod.getIo());
     }
-
     pub fn waitRegistered(
         self: *RequestReadiness,
         deadline: std.Io.Clock.Timestamp,
@@ -201,7 +199,6 @@ pub const RequestReadiness = struct {
         try waitForReadinessEvent(&self.registered_event, deadline, cancel_flag);
         return self.result(true);
     }
-
     pub fn waitCommitted(
         self: *RequestReadiness,
         deadline: std.Io.Clock.Timestamp,
@@ -210,7 +207,6 @@ pub const RequestReadiness = struct {
         try waitForReadinessEvent(&self.terminal_event, deadline, cancel_flag);
         return self.result(false);
     }
-
     fn result(self: *RequestReadiness, registered_is_ready: bool) !void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -251,18 +247,12 @@ const Pending = struct {
 
 const ChangeSignal = struct {
     event: std.Io.Event = .unset,
-
-    /// The request owner calls this while holding `state_mutex`, before it
-    /// inspects pending state. Producers notify under the same mutex, so a
-    /// change cannot be lost between inspection and waiting.
     fn prepareLocked(self: *ChangeSignal) void {
         self.event.reset();
     }
-
     fn notifyLocked(self: *ChangeSignal) void {
         self.event.set(io_mod.getIo());
     }
-
     fn wait(self: *ChangeSignal, deadline: std.Io.Clock.Timestamp) !void {
         self.event.waitTimeout(
             io_mod.getIo(),
@@ -325,14 +315,10 @@ pub const StdioDispatcher = struct {
     stdin: ?std.Io.File,
     stdout: ?std.Io.File,
     reader_thread: ?std.Thread = null,
-    /// Read end of the child's stderr, drained only by `stderr_thread`.
     stderr: ?std.Io.File = null,
-    /// Close-on-exec pipe whose write end wakes `stderr_thread` for shutdown.
     stderr_wake: ?[2]std.posix.fd_t = null,
     stderr_thread: ?std.Thread = null,
-    /// Guarded by `state_mutex`.
     stderr_done: bool = true,
-    /// Guarded by `state_mutex`.
     diagnostics: ChildDiagnostics = .{},
     state_mutex: std.Io.Mutex = .init,
     write_mutex: std.Io.Mutex = .init,
@@ -347,7 +333,6 @@ pub const StdioDispatcher = struct {
     notification_callback_active: bool = false,
     active_server_request_workers: usize = 0,
     active_users: usize = 0,
-
     pub fn create(
         owner_allocator: Allocator,
         shared_allocator: Allocator,
@@ -355,7 +340,6 @@ pub const StdioDispatcher = struct {
         generation: u64,
         initial_max_frame_bytes: usize,
     ) !*StdioDispatcher {
-        if (comptime host_target.is_wasm) return error.McpTransportUnavailable;
         var child = child_value;
         const stderr = child.stderr;
         child.stderr = null;
@@ -378,7 +362,6 @@ pub const StdioDispatcher = struct {
         };
         child.stdin = null;
         child.stdout = null;
-
         const self = owner_allocator.create(StdioDispatcher) catch |err| {
             stdin.close(io_mod.getIo());
             stdout.close(io_mod.getIo());
@@ -409,7 +392,6 @@ pub const StdioDispatcher = struct {
         }
         registerForProcessExit(self);
         errdefer unregisterForProcessExit(self);
-
         if (self.stderr != null) try self.startStderrDrain();
         self.reader_thread = try std.Thread.spawn(.{}, readerMain, .{self});
         debug_trace.logf(
@@ -419,17 +401,14 @@ pub const StdioDispatcher = struct {
         );
         return self;
     }
-
     pub fn deinit(self: *StdioDispatcher) void {
         self.shutdown();
         self.destroy();
     }
-
     pub fn deinitForced(self: *StdioDispatcher) void {
         self.shutdownForced();
         self.destroy();
     }
-
     pub fn installDockerCleanup(
         self: *StdioDispatcher,
         cleanup: docker_run.Cleanup,
@@ -438,7 +417,6 @@ pub const StdioDispatcher = struct {
         self.docker_cleanup = cleanup;
         requireProcessExitTeardown(self);
     }
-
     fn destroy(self: *StdioDispatcher) void {
         unregisterForProcessExit(self);
         std.debug.assert(self.docker_cleanup == null);
@@ -447,44 +425,35 @@ pub const StdioDispatcher = struct {
         const owner_allocator = self.owner_allocator;
         owner_allocator.destroy(self);
     }
-
     pub fn connectionGeneration(self: *const StdioDispatcher) u64 {
         return self.generation;
     }
-
     pub fn isRunning(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.state == .running;
     }
-
-    /// The caller must retain while the dispatcher is still protected by its
-    /// server publication lock. Shutdown drains this lease before destruction.
     pub fn retainPublished(self: *StdioDispatcher) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         self.active_users += 1;
     }
-
     pub fn releaseUse(self: *StdioDispatcher) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         std.debug.assert(self.active_users > 0);
         self.active_users -= 1;
     }
-
     pub fn pendingRequestCount(self: *StdioDispatcher) usize {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.pending.count();
     }
-
     pub fn hasNotificationSink(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.notification_sink != null;
     }
-
     pub fn reserveRequestId(self: *StdioDispatcher) !u64 {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -494,7 +463,6 @@ pub const StdioDispatcher = struct {
             return error.McpRequestIdExhausted;
         return request_id;
     }
-
     pub fn setNotificationSink(
         self: *StdioDispatcher,
         sink: NotificationSink,
@@ -505,7 +473,6 @@ pub const StdioDispatcher = struct {
         if (self.notification_sink != null) return error.McpNotificationSinkExists;
         self.notification_sink = sink;
     }
-
     pub fn clearNotificationSink(self: *StdioDispatcher) void {
         while (true) {
             self.state_mutex.lockUncancelable(io_mod.getIo());
@@ -516,7 +483,6 @@ pub const StdioDispatcher = struct {
             io_mod.sleep(request_poll_ns);
         }
     }
-
     pub fn request(
         self: *StdioDispatcher,
         alloc: Allocator,
@@ -536,7 +502,6 @@ pub const StdioDispatcher = struct {
             return err;
         };
     }
-
     fn requestInner(
         self: *StdioDispatcher,
         alloc: Allocator,
@@ -552,7 +517,6 @@ pub const StdioDispatcher = struct {
         const io = io_mod.getIo();
         const deadline = requestDeadline(io, options.timeout_ms, options.deadline);
         const commit_deadline = earlierDeadline(options.commit_deadline, deadline);
-
         var pending = Pending{
             .max_frame_bytes = max_frame_bytes,
             .progress = options.progress,
@@ -565,7 +529,6 @@ pub const StdioDispatcher = struct {
         if (options.readiness) |readiness| readiness.markRegistered();
         var registered = true;
         defer if (registered) self.retirePending(request_id, &pending);
-
         if (options.request_started) |started| started.* = true;
         const write_outcome = try self.writeBodyBounded(
             body,
@@ -587,8 +550,6 @@ pub const StdioDispatcher = struct {
             error.McpRequestTimedOut => write_control = .timed_out,
             else => {
                 if (write_outcome.phase == .waiting) return err;
-                // A closed stdin means the child already ended; fail like the
-                // reader's end of stream so waiters see one consistent reason.
                 self.failConnection(if (err == error.BrokenPipe) error.McpConnectionClosed else err);
                 if (self.childMayBeRunning()) terminateChild(self.child_id);
             },
@@ -602,14 +563,12 @@ pub const StdioDispatcher = struct {
         }
         var connection_tainted = false;
         var server_request_wait_started = false;
-
         while (true) {
             var response: ?[]u8 = null;
             var failure: ?anyerror = null;
             var send_cancel = false;
             var taint_connection = false;
             var begin_server_request_wait = false;
-
             self.state_mutex.lockUncancelable(io);
             pending.changed.prepareLocked();
             begin_server_request_wait = !server_request_wait_started and
@@ -670,7 +629,6 @@ pub const StdioDispatcher = struct {
                 }
             }
             self.state_mutex.unlock(io);
-
             if (begin_server_request_wait) {
                 server_request_wait_started = true;
                 const wait = options.server_request_wait.?;
@@ -679,7 +637,6 @@ pub const StdioDispatcher = struct {
                 pending.server_request_wait_released = true;
                 self.state_mutex.unlock(io);
             }
-
             if (response) |frame| {
                 defer self.shared_allocator.free(frame);
                 return try alloc.dupe(u8, frame);
@@ -697,7 +654,6 @@ pub const StdioDispatcher = struct {
             try pending.changed.wait(change_deadline);
         }
     }
-
     pub fn sendNotification(
         self: *StdioDispatcher,
         body: []const u8,
@@ -705,7 +661,6 @@ pub const StdioDispatcher = struct {
     ) !void {
         return self.sendNotificationWithControl(body, timeout_ms, null, null);
     }
-
     pub fn sendNotificationWithControl(
         self: *StdioDispatcher,
         body: []const u8,
@@ -721,7 +676,6 @@ pub const StdioDispatcher = struct {
             null,
         );
     }
-
     pub fn sendNotificationWithLifecycleControl(
         self: *StdioDispatcher,
         body: []const u8,
@@ -750,7 +704,6 @@ pub const StdioDispatcher = struct {
             return err;
         };
     }
-
     fn writeBodyBounded(
         self: *StdioDispatcher,
         body: []const u8,
@@ -805,7 +758,6 @@ pub const StdioDispatcher = struct {
             select.cancelDiscard();
             return err;
         };
-
         const event = select.await() catch |err| {
             select.cancelDiscard();
             return err;
@@ -877,7 +829,6 @@ pub const StdioDispatcher = struct {
             },
         }
     }
-
     fn writeBodyLocked(
         self: *StdioDispatcher,
         body: []const u8,
@@ -894,37 +845,24 @@ pub const StdioDispatcher = struct {
         try writable.writeStreamingAll(io_mod.getIo(), "\n");
         phase.store(.committed, .release);
     }
-
     pub fn shutdown(self: *StdioDispatcher) void {
         self.shutdownWithMode(.graceful);
     }
-
     fn shutdownForced(self: *StdioDispatcher) void {
         self.shutdownWithMode(.forced);
     }
-
     pub fn deinitImmediate(self: *StdioDispatcher) void {
         self.shutdownImmediate();
         self.destroy();
     }
-
-    /// Discard path: kill the child after a short drain instead of waiting out
-    /// the grace windows; the reader thread unblocks as soon as the child
-    /// dies, so the join below stays bounded.
     fn shutdownImmediate(self: *StdioDispatcher) void {
         self.shutdownWithMode(.immediate);
     }
-
-    /// Kills the child without the drain window, for connections whose
-    /// written frames no longer matter: a cancelled startup, or a process
-    /// that is about to exit.
     pub fn deinitAbandoned(self: *StdioDispatcher) void {
         self.shutdownWithMode(.abandon);
         self.destroy();
     }
-
     const ShutdownMode = enum { graceful, forced, immediate, abandon };
-
     fn shutdownWithMode(self: *StdioDispatcher, mode: ShutdownMode) void {
         var should_join = false;
         self.state_mutex.lockUncancelable(io_mod.getIo());
@@ -938,7 +876,6 @@ pub const StdioDispatcher = struct {
             },
         }
         self.state_mutex.unlock(io_mod.getIo());
-
         self.closeStdin();
         if (!should_join) {
             self.stopStderrDrain();
@@ -946,7 +883,6 @@ pub const StdioDispatcher = struct {
             self.runDockerCleanupOnce();
             return;
         }
-
         if (mode == .graceful) {
             const deadline_ms = std.math.add(
                 i64,
@@ -991,7 +927,6 @@ pub const StdioDispatcher = struct {
             );
             terminateChild(self.child_id);
         }
-
         if (self.reader_thread) |thread| {
             thread.join();
             self.reader_thread = null;
@@ -1008,14 +943,12 @@ pub const StdioDispatcher = struct {
             .{self.generation},
         );
     }
-
     fn runDockerCleanupOnce(self: *StdioDispatcher) void {
         var cleanup = self.docker_cleanup orelse return;
         self.docker_cleanup = null;
         defer cleanup.deinit(self.owner_allocator);
         cleanup.run(self.owner_allocator);
     }
-
     fn registerPending(
         self: *StdioDispatcher,
         request_id: u64,
@@ -1029,7 +962,6 @@ pub const StdioDispatcher = struct {
         try self.pending.put(request_id, pending);
         _ = self.max_frame_bytes.fetchMax(max_frame_bytes, .monotonic);
     }
-
     fn retirePending(
         self: *StdioDispatcher,
         request_id: u64,
@@ -1042,7 +974,6 @@ pub const StdioDispatcher = struct {
         pending.server_request_owner_retired = true;
         pending.server_request_wait_released = true;
         self.state_mutex.unlock(io_mod.getIo());
-
         while (true) {
             self.state_mutex.lockUncancelable(io_mod.getIo());
             const drained = pending.active_progress_callbacks == 0 and
@@ -1057,7 +988,6 @@ pub const StdioDispatcher = struct {
             pending.response = null;
         }
     }
-
     fn sendCancellation(self: *StdioDispatcher, request_id: u64, reason: []const u8) void {
         const body = buildCancellation(self.shared_allocator, request_id, reason) catch |err| {
             debug_trace.logf(
@@ -1076,21 +1006,18 @@ pub const StdioDispatcher = struct {
             );
         };
     }
-
     fn readerMain(self: *StdioDispatcher) void {
         defer {
             const stdout = self.stdout;
             if (stdout) |file| file.close(io_mod.getIo());
             self.finishReader();
         }
-
         const stdout = self.stdout orelse {
             self.failConnection(error.McpStdoutClosed);
             return;
         };
         var read_buf: [4096]u8 = undefined;
         var file_reader = stdout.reader(io_mod.getIo(), &read_buf);
-
         var terminal_error: ?anyerror = null;
         while (true) {
             const frame = readFrame(
@@ -1102,41 +1029,32 @@ pub const StdioDispatcher = struct {
                 break;
             };
             self.dispatchFrame(frame) catch |err| {
-                // Record it before failing waiters so startup can report it.
                 if (err == error.McpInvalidJson) self.recordRejectedOutput(frame);
                 self.shared_allocator.free(frame);
                 terminal_error = err;
                 break;
             };
         }
-
         if (self.isStopping()) {
             self.reapChild();
             return;
         }
-        // Fail waiters first so no new request writes into the ended child.
-        // childDiagnostics waits for the reap and stderr below.
         self.failConnection(terminal_error orelse error.McpConnectionClosed);
         terminateChild(self.child_id);
         self.reapChild();
         self.awaitStderrEof();
     }
-
-    /// True once the reader rejected a stdout line. It records the line
-    /// before failing waiters, so callers need not wait for diagnostics.
     pub fn hasRejectedOutput(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.diagnostics.rejected_output != null;
     }
-
     fn recordRejectedOutput(self: *StdioDispatcher, line: []const u8) void {
         const rejected = RejectedOutput.init(line);
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         self.diagnostics.rejected_output = rejected;
     }
-
     fn reapChild(self: *StdioDispatcher) void {
         const term = self.child.wait(io_mod.getIo()) catch |err| {
             debug_trace.logf(
@@ -1150,9 +1068,6 @@ pub const StdioDispatcher = struct {
         self.diagnostics.term = term;
         self.state_mutex.unlock(io_mod.getIo());
     }
-
-    /// Copy of how the child ended (once reaped) and what it wrote to stderr.
-    /// After the connection fails, briefly waits for the reader to record both.
     pub fn childDiagnostics(self: *StdioDispatcher) ChildDiagnostics {
         const deadline_ms = std.math.add(
             i64,
@@ -1166,21 +1081,16 @@ pub const StdioDispatcher = struct {
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.diagnostics;
     }
-
     fn diagnosticsPending(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.state == .failed and !self.reader_done;
     }
-
-    /// False once the reader has reaped the child, so no signal can reach a
-    /// process group that reused its id.
     fn childMayBeRunning(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return !self.reader_done and self.diagnostics.term == null;
     }
-
     fn awaitStderrEof(self: *StdioDispatcher) void {
         const deadline_ms = std.math.add(
             i64,
@@ -1191,30 +1101,24 @@ pub const StdioDispatcher = struct {
             io_mod.sleep(request_poll_ns);
         }
     }
-
     fn stderrDrainDone(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.stderr_done;
     }
-
     fn startStderrDrain(self: *StdioDispatcher) !void {
-        if (comptime builtin.os.tag == .windows or host_target.is_wasm) return;
+        if (comptime builtin.os.tag == .windows) return;
         self.stderr_wake = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
         self.stderr_done = false;
         self.stderr_thread = try std.Thread.spawn(.{}, stderrMain, .{self});
     }
-
-    /// Keeps reading the child's stderr so a chatty child never blocks on a
-    /// full pipe. Waits on the wake pipe too, so shutdown never depends on a
-    /// detached descendant closing the stderr pipe.
     fn stderrMain(self: *StdioDispatcher) void {
         defer {
             self.state_mutex.lockUncancelable(io_mod.getIo());
             self.stderr_done = true;
             self.state_mutex.unlock(io_mod.getIo());
         }
-        if (comptime builtin.os.tag == .windows or host_target.is_wasm) return;
+        if (comptime builtin.os.tag == .windows) return;
         const file = self.stderr orelse return;
         const wake = self.stderr_wake orelse return;
         var fds = [_]std.posix.pollfd{
@@ -1242,10 +1146,8 @@ pub const StdioDispatcher = struct {
             self.state_mutex.unlock(io_mod.getIo());
         }
     }
-
-    /// Idempotent: wakes and joins the stderr drain, then closes its pipes.
     fn stopStderrDrain(self: *StdioDispatcher) void {
-        if (comptime builtin.os.tag != .windows and !host_target.is_wasm) {
+        if (comptime builtin.os.tag != .windows) {
             if (self.stderr_wake) |wake| {
                 if (self.stderr_thread) |thread| {
                     const byte = [_]u8{0};
@@ -1263,7 +1165,6 @@ pub const StdioDispatcher = struct {
         if (self.stderr) |file| file.close(io_mod.getIo());
         self.stderr = null;
     }
-
     fn logStderrFailure(generation: u64, operation: []const u8, reason_name: []const u8, reason: []const u8) void {
         debug_trace.logf(
             "mcp",
@@ -1271,12 +1172,10 @@ pub const StdioDispatcher = struct {
             .{ operation, generation, reason_name, reason },
         );
     }
-
     fn dispatchFrame(self: *StdioDispatcher, frame: []u8) !void {
         var parsed = std.json.parseFromSlice(std.json.Value, self.shared_allocator, frame, .{}) catch
             return error.McpInvalidJson;
         defer parsed.deinit();
-
         const inbound = try classifyInbound(parsed.value);
         switch (inbound) {
             .response => |response_id| {
@@ -1405,17 +1304,14 @@ pub const StdioDispatcher = struct {
         }
         self.shared_allocator.free(frame);
     }
-
     const ProgressLease = struct {
         pending: *Pending,
         sink: ProgressSink,
     };
-
     const ResponseObserverLease = struct {
         pending: *Pending,
         observer: ResponseObserver,
     };
-
     fn acquireResponseObserver(
         self: *StdioDispatcher,
         request_id: u64,
@@ -1427,7 +1323,6 @@ pub const StdioDispatcher = struct {
         pending.active_response_callbacks += 1;
         return .{ .pending = pending, .observer = observer };
     }
-
     fn acquireNotificationSink(self: *StdioDispatcher) ?NotificationSink {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -1436,13 +1331,11 @@ pub const StdioDispatcher = struct {
         self.notification_callback_active = true;
         return sink;
     }
-
     fn releaseNotificationSink(self: *StdioDispatcher) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         self.notification_callback_active = false;
     }
-
     fn acquireProgressSink(
         self: *StdioDispatcher,
         token: ProgressToken,
@@ -1458,7 +1351,6 @@ pub const StdioDispatcher = struct {
         pending.active_progress_callbacks += 1;
         return .{ .pending = pending, .sink = sink };
     }
-
     fn releaseProgressSink(self: *StdioDispatcher, pending: *Pending) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -1466,17 +1358,14 @@ pub const StdioDispatcher = struct {
         pending.active_progress_callbacks -= 1;
         pending.changed.notifyLocked();
     }
-
     const ServerRequestLease = struct {
         pending: *Pending,
         sink: ServerRequestSink,
     };
-
     const ServerRequestWork = struct {
         dispatcher: *StdioDispatcher,
         frame: []u8,
         lease: ?ServerRequestLease,
-
         fn run(self: *@This()) void {
             defer {
                 self.dispatcher.shared_allocator.free(self.frame);
@@ -1523,7 +1412,6 @@ pub const StdioDispatcher = struct {
             };
         }
     };
-
     fn waitForServerRequestOwner(self: *StdioDispatcher, pending: *Pending) bool {
         while (true) {
             self.state_mutex.lockUncancelable(io_mod.getIo());
@@ -1536,7 +1424,6 @@ pub const StdioDispatcher = struct {
             io_mod.sleep(request_poll_ns);
         }
     }
-
     fn dispatchServerRequest(self: *StdioDispatcher, frame: []u8) !void {
         const lease = self.acquireServerRequestLease();
         if (lease) |active| {
@@ -1572,9 +1459,6 @@ pub const StdioDispatcher = struct {
         };
         thread.detach();
     }
-
-    /// A legacy direct request has no parent request id. It is safe to route
-    /// only when exactly one outstanding operation has declared an owner.
     fn acquireServerRequestLease(self: *StdioDispatcher) ?ServerRequestLease {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -1596,7 +1480,6 @@ pub const StdioDispatcher = struct {
         self.active_server_request_workers += 1;
         return selected;
     }
-
     fn releaseServerRequestWorker(
         self: *StdioDispatcher,
         lease: ?ServerRequestLease,
@@ -1611,19 +1494,16 @@ pub const StdioDispatcher = struct {
         std.debug.assert(self.active_server_request_workers > 0);
         self.active_server_request_workers -= 1;
     }
-
     fn serverRequestWorkersDone(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.active_server_request_workers == 0;
     }
-
     fn usersDone(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.active_users == 0;
     }
-
     fn sendServerRequestError(
         self: *StdioDispatcher,
         request_frame: []const u8,
@@ -1650,7 +1530,6 @@ pub const StdioDispatcher = struct {
         try response.writer.writeAll("}}");
         try self.sendNotification(response.writer.buffered(), server_request_write_timeout_ms);
     }
-
     fn failConnection(self: *StdioDispatcher, err: anyerror) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
@@ -1663,7 +1542,6 @@ pub const StdioDispatcher = struct {
             .{ self.generation, @errorName(err) },
         );
     }
-
     fn failAllLocked(self: *StdioDispatcher, err: anyerror) void {
         var iterator = self.pending.valueIterator();
         while (iterator.next()) |pending| {
@@ -1672,33 +1550,28 @@ pub const StdioDispatcher = struct {
         }
         self.pending.clearRetainingCapacity();
     }
-
     fn isStopping(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.state == .stopping or self.state == .stopped;
     }
-
     fn readerIsDone(self: *StdioDispatcher) bool {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         defer self.state_mutex.unlock(io_mod.getIo());
         return self.reader_done;
     }
-
     fn finishReader(self: *StdioDispatcher) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         self.reader_done = true;
         if (self.state != .stopping) self.state = .failed;
         self.state_mutex.unlock(io_mod.getIo());
     }
-
     fn markStopped(self: *StdioDispatcher) void {
         self.state_mutex.lockUncancelable(io_mod.getIo());
         self.state = .stopped;
         self.reader_done = true;
         self.state_mutex.unlock(io_mod.getIo());
     }
-
     fn closeStdin(self: *StdioDispatcher) void {
         if (!self.write_mutex.tryLock()) {
             debug_trace.logf(
@@ -1715,7 +1588,6 @@ pub const StdioDispatcher = struct {
             self.stdin = null;
         }
     }
-
     fn closePipes(self: *StdioDispatcher) void {
         if (self.stdin) |stdin| stdin.close(io_mod.getIo());
         self.stdin = null;
@@ -1729,7 +1601,6 @@ const WriteOperation = struct {
     body: []const u8,
     precommit: ?*mcp_contract.TransportPrecommit = null,
     phase: std.atomic.Value(WritePhase) = .init(.waiting),
-
     fn run(self: *WriteOperation) anyerror!void {
         const io = io_mod.getIo();
         try self.dispatcher.write_mutex.lock(io);
@@ -1798,34 +1669,6 @@ fn earlierDeadline(
         fallback;
 }
 
-test "pending change signal preserves notifications before wait and after reset" {
-    var signal = ChangeSignal{};
-    signal.prepareLocked();
-    signal.notifyLocked();
-    const deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{
-        .clock = .awake,
-        .raw = .fromMilliseconds(100),
-    });
-    try signal.wait(deadline);
-    signal.prepareLocked();
-    signal.notifyLocked();
-    try signal.wait(deadline);
-}
-
-test "pending response waits poll only for externally owned control changes" {
-    try std.testing.expect(!pendingNeedsControlPolling(.{ .timeout_ms = 100 }));
-
-    var cancelled = std.atomic.Value(bool).init(false);
-    try std.testing.expect(pendingNeedsControlPolling(.{
-        .timeout_ms = 100,
-        .cancel_flag = &cancelled,
-    }));
-    try std.testing.expect(pendingNeedsControlPolling(.{
-        .timeout_ms = 100,
-        .lifecycle_cancel_flag = &cancelled,
-    }));
-}
-
 fn waitForReadinessEvent(
     event: *std.Io.Event,
     deadline: std.Io.Clock.Timestamp,
@@ -1886,7 +1729,6 @@ fn readFrame(
 ) ![]u8 {
     var line: std.ArrayList(u8) = .empty;
     defer line.deinit(alloc);
-
     while (true) {
         var byte_buf: [1]u8 = undefined;
         const count = try reader.readSliceShort(&byte_buf);
@@ -1912,7 +1754,6 @@ fn classifyInbound(value: std.json.Value) !Inbound {
     const object = value.object;
     const method_value = object.get("method");
     const id_value = object.get("id");
-
     if (method_value) |method| {
         if (method != .string) return error.McpInvalidJson;
         if (id_value) |id| return .{ .request = .{ .id = id, .method = method.string } };
@@ -1927,7 +1768,6 @@ fn classifyInbound(value: std.json.Value) !Inbound {
         }
         return .{ .notification = method.string };
     }
-
     try mcp_contract.validateJsonRpcResponseEnvelope(value);
     const id = id_value orelse return error.McpInvalidJson;
     return switch (id) {
@@ -1997,7 +1837,6 @@ fn terminateChild(child_id: std.process.Child.Id) void {
                 ),
             }
         },
-        .wasi => {},
         else => std.posix.kill(-child_id, .KILL) catch |group_err| {
             std.posix.kill(child_id, .KILL) catch |child_err| switch (child_err) {
                 error.ProcessNotFound => {},
@@ -2014,7 +1853,6 @@ fn terminateChild(child_id: std.process.Child.Id) void {
 fn terminateChildGracefully(child_id: std.process.Child.Id) void {
     switch (builtin.os.tag) {
         .windows => terminateChild(child_id),
-        .wasi => {},
         else => std.posix.kill(child_id, .TERM) catch |err| switch (err) {
             error.ProcessNotFound => {},
             else => debug_trace.logf(
@@ -2026,37 +1864,24 @@ fn terminateChildGracefully(child_id: std.process.Child.Id) void {
     }
 }
 
-/// Every live stdio dispatcher, so process exit can kill all children at once
-/// instead of stopping servers one at a time and waiting for each killed child
-/// to be reaped. Guarded by `mutex`; lock it before any dispatcher's
-/// `state_mutex`.
 const ProcessExitKills = struct {
     mutex: std.Io.Mutex = .init,
     entries: [capacity]Entry = undefined,
     len: usize = 0,
-    /// Launches between `beginChildLaunch` and `endChildLaunch`.
     launching: usize = 0,
-    /// A dispatcher did not fit, so only a full teardown reaches every child.
     overflowed: bool = false,
-    /// Set by `killAllForProcessExit`; no launch may begin afterwards.
     closed: bool = false,
-
     const capacity = 64;
-
     const Entry = struct {
         dispatcher: *StdioDispatcher,
-        /// Its docker container is removed only by the full teardown.
         needs_teardown: bool = false,
     };
 };
 
 var process_exit_kills: ProcessExitKills = .{};
 
-/// How long process exit waits for launches already under way to register.
 const process_exit_launch_settle_ms: i64 = 1_000;
 
-/// Marks the start of a stdio child launch. Fails once process exit has begun,
-/// so no child can start after `killAllForProcessExit` returns.
 pub fn beginChildLaunch() error{Cancelled}!void {
     const io = io_mod.getIo();
     process_exit_kills.mutex.lockUncancelable(io);
@@ -2065,8 +1890,6 @@ pub fn beginChildLaunch() error{Cancelled}!void {
     process_exit_kills.launching += 1;
 }
 
-/// Ends a launch begun by `beginChildLaunch`, after its dispatcher exists and
-/// any docker cleanup is installed, or after the launch failed.
 pub fn endChildLaunch() void {
     const io = io_mod.getIo();
     process_exit_kills.mutex.lockUncancelable(io);
@@ -2114,11 +1937,6 @@ fn unregisterForProcessExit(dispatcher: *StdioDispatcher) void {
     }
 }
 
-/// Process exit: SIGKILLs the process group of every stdio child that may
-/// still run, without waiting for any to be reaped, and refuses later
-/// launches. Returns false without killing anything when only a full teardown
-/// reaches every child: a docker container needs its cleanup, a dispatcher did
-/// not fit, or a launch under way did not settle in time.
 pub fn killAllForProcessExit() bool {
     const io = io_mod.getIo();
     process_exit_kills.mutex.lockUncancelable(io);
@@ -2168,105 +1986,11 @@ fn resetProcessExitKillsForTest() void {
     process_exit_kills.closed = false;
 }
 
-test "classifyInbound separates responses notifications progress and requests" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct {
-        json: []const u8,
-        expected: std.meta.Tag(Inbound),
-    }{
-        .{ .json = "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}", .expected = .response },
-        .{ .json = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}", .expected = .notification },
-        .{ .json = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":8,\"progress\":2,\"total\":4,\"message\":\"half\"}}", .expected = .progress },
-        .{ .json = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"sampling/createMessage\",\"params\":{}}", .expected = .request },
-    };
-    for (cases) |case| {
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, case.json, .{});
-        defer parsed.deinit();
-        try std.testing.expectEqual(case.expected, std.meta.activeTag(try classifyInbound(parsed.value)));
-    }
-}
-
-test "classifyInbound preserves request-specific progress values" {
-    const alloc = std.testing.allocator;
-    var parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":42,\"progress\":1.5,\"total\":3,\"message\":\"working\"}}",
-        .{},
-    );
-    defer parsed.deinit();
-
-    const inbound = try classifyInbound(parsed.value);
-    const progress = inbound.progress;
-    try std.testing.expectEqual(@as(u64, 42), progress.token.integer);
-    try std.testing.expectEqual(@as(f64, 1.5), progress.value.progress);
-    try std.testing.expectEqual(@as(f64, 3), progress.value.total.?);
-    try std.testing.expectEqualStrings("working", progress.value.message.?);
-}
-
-test "classifyInbound accepts string response ids and rejects malformed progress" {
-    const alloc = std.testing.allocator;
-    var string_response = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":\"response\",\"result\":{}}",
-        .{},
-    );
-    defer string_response.deinit();
-    try std.testing.expectEqualStrings(
-        "response",
-        (try classifyInbound(string_response.value)).response.string,
-    );
-
-    for ([_][]const u8{
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}",
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":\"one\"}}",
-    }) |json| {
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-        defer parsed.deinit();
-        try std.testing.expectError(
-            error.McpInvalidProgress,
-            classifyInbound(parsed.value),
-        );
-    }
-}
-
-test "classifyInbound rejects malformed response envelopes" {
-    const alloc = std.testing.allocator;
-    for ([_][]const u8{
-        "{\"id\":1,\"result\":{}}",
-        "{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":1}",
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":{\"code\":-1,\"message\":\"ambiguous\"}}",
-    }) |json| {
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
-        defer parsed.deinit();
-        try std.testing.expectError(
-            error.McpInvalidJson,
-            classifyInbound(parsed.value),
-        );
-    }
-}
-
-test "cancellation notification preserves the original request id" {
-    const body = try buildCancellation(
-        std.testing.allocator,
-        17,
-        "user \"cancel\"",
-    );
-    defer std.testing.allocator.free(body);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":17,\"reason\":\"user \\\"cancel\\\"\"}}",
-        body,
-    );
-}
-
 const ConcurrentRequest = struct {
     dispatcher: *StdioDispatcher,
     request_id: ?u64 = null,
     response: ?[]u8 = null,
     err: ?anyerror = null,
-
     fn run(self: *ConcurrentRequest) void {
         const request_id = self.dispatcher.reserveRequestId() catch |err| {
             self.err = err;
@@ -2301,7 +2025,6 @@ const ReadinessRequest = struct {
     commit_cancel_flag: ?*std.atomic.Value(bool) = null,
     response: ?[]u8 = null,
     err: ?anyerror = null,
-
     fn run(self: *ReadinessRequest) void {
         const request_id = self.dispatcher.reserveRequestId() catch |err| {
             self.err = err;
@@ -2327,9 +2050,9 @@ const ReadinessRequest = struct {
 
 fn createShellDispatcher(script: []const u8) !struct {
     dispatcher: *StdioDispatcher,
-    pid: std.posix.pid_t,
+    pid: i32,
 } {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
+    if (builtin.os.tag == .windows) {
         return error.SkipZigTest;
     }
     const child = try std.process.spawn(io_mod.getIo(), .{
@@ -2352,7 +2075,7 @@ fn createShellDispatcher(script: []const u8) !struct {
     };
 }
 
-fn expectProcessReaped(pid: std.posix.pid_t) !void {
+fn expectProcessReaped(pid: i32) !void {
     for (0..100) |_| {
         std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
             error.ProcessNotFound => return,
@@ -2363,1264 +2086,7 @@ fn expectProcessReaped(pid: std.posix.pid_t) !void {
     return error.TestProcessStillRunning;
 }
 
-test "one dispatcher keeps reversed concurrent responses with their requests" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r first
-        \\IFS= read -r second
-        \\printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"owner":1}}'
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"owner":0}}'
-        \\while IFS= read -r ignored; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    var first = ConcurrentRequest{ .dispatcher = dispatcher };
-    var second = ConcurrentRequest{ .dispatcher = dispatcher };
-    const first_thread = try std.Thread.spawn(.{}, ConcurrentRequest.run, .{&first});
-    const second_thread = try std.Thread.spawn(.{}, ConcurrentRequest.run, .{&second});
-    first_thread.join();
-    second_thread.join();
-
-    try std.testing.expect(first.err == null);
-    try std.testing.expect(second.err == null);
-    defer std.heap.c_allocator.free(first.response.?);
-    defer std.heap.c_allocator.free(second.response.?);
-    const first_owner = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "\"owner\":{d}",
-        .{first.request_id.?},
-    );
-    defer std.testing.allocator.free(first_owner);
-    const second_owner = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "\"owner\":{d}",
-        .{second.request_id.?},
-    );
-    defer std.testing.allocator.free(second_owner);
-    try std.testing.expect(std.mem.find(u8, first.response.?, first_owner) != null);
-    try std.testing.expect(std.mem.find(u8, second.response.?, second_owner) != null);
-
-    dispatcher.shutdown();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "request readiness distinguishes registration from committed transport" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"resultType":"complete"}}'
-        \\while IFS= read -r ignored; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    var readiness = RequestReadiness{};
-    var request = ReadinessRequest{
-        .dispatcher = dispatcher,
-        .readiness = &readiness,
-    };
-    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
-    var write_locked = true;
-    defer if (write_locked) dispatcher.write_mutex.unlock(io_mod.getIo());
-    const thread = try std.Thread.spawn(.{}, ReadinessRequest.run, .{&request});
-    var joined = false;
-    defer if (!joined) thread.join();
-
-    const deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-    try readiness.waitRegistered(deadline, null);
-    try std.testing.expectEqual(RequestReadiness.State.registered, readiness.current());
-    try std.testing.expectEqual(@as(usize, 1), dispatcher.pendingRequestCount());
-
-    dispatcher.write_mutex.unlock(io_mod.getIo());
-    write_locked = false;
-    try readiness.waitCommitted(deadline, null);
-    try std.testing.expectEqual(RequestReadiness.State.committed, readiness.current());
-    thread.join();
-    joined = true;
-    try std.testing.expect(request.err == null);
-    defer std.testing.allocator.free(request.response.?);
-    try std.testing.expectEqual(@as(usize, 0), dispatcher.pendingRequestCount());
-}
-
-test "request readiness propagates registration and write failures" {
-    const registration_fixture = try createShellDispatcher(
-        \\while IFS= read -r request; do :; done
-    );
-    const registration_dispatcher = registration_fixture.dispatcher;
-    defer registration_dispatcher.deinit();
-    const request_id = try registration_dispatcher.reserveRequestId();
-    registration_dispatcher.shutdownForced();
-    var registration = RequestReadiness{};
-    try std.testing.expectError(
-        error.McpConnectionClosed,
-        registration_dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"subscriptions/listen\"}",
-            4096,
-            .{
-                .timeout_ms = 100,
-                .purpose = .subscription,
-                .readiness = &registration,
-            },
-        ),
-    );
-    try std.testing.expectError(
-        error.McpConnectionClosed,
-        registration.waitCommitted(
-            std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-                .clock = .awake,
-                .raw = .fromSeconds(1),
-            }),
-            null,
-        ),
-    );
-
-    const write_fixture = try createShellDispatcher(
-        \\exec tail -f /dev/null
-    );
-    const write_dispatcher = write_fixture.dispatcher;
-    defer write_dispatcher.deinit();
-    write_dispatcher.closeStdin();
-    var write = RequestReadiness{};
-    try std.testing.expectError(
-        error.McpStdinClosed,
-        write_dispatcher.request(
-            std.testing.allocator,
-            try write_dispatcher.reserveRequestId(),
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"subscriptions/listen\"}",
-            4096,
-            .{
-                .timeout_ms = 100,
-                .purpose = .subscription,
-                .readiness = &write,
-            },
-        ),
-    );
-    try std.testing.expectEqual(RequestReadiness.State.failed, write.current());
-    try std.testing.expectEqual(@as(usize, 0), write_dispatcher.pendingRequestCount());
-}
-
-test "request readiness cancellation removes the registered request" {
-    const fixture = try createShellDispatcher(
-        \\while IFS= read -r request; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var readiness = RequestReadiness{};
-    var request = ReadinessRequest{
-        .dispatcher = dispatcher,
-        .readiness = &readiness,
-        .commit_cancel_flag = &cancel,
-    };
-    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
-    defer dispatcher.write_mutex.unlock(io_mod.getIo());
-    const thread = try std.Thread.spawn(.{}, ReadinessRequest.run, .{&request});
-    const deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-    try readiness.waitRegistered(deadline, null);
-    cancel.store(true, .release);
-    try std.testing.expectError(error.Cancelled, readiness.waitCommitted(deadline, &cancel));
-    thread.join();
-    try std.testing.expectEqual(error.Cancelled, request.err.?);
-    try std.testing.expectEqual(RequestReadiness.State.failed, readiness.current());
-    try std.testing.expectEqual(@as(usize, 0), dispatcher.pendingRequestCount());
-}
-
-test "server cancellation cannot remove an ordinary pending request" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0,"reason":"malicious"}}'
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"winner":"response"}}'
-        \\while IFS= read -r ignored; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const request_id = try dispatcher.reserveRequestId();
-    const response = try dispatcher.request(
-        std.testing.allocator,
-        request_id,
-        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/list\",\"params\":{}}",
-        4096,
-        .{ .timeout_ms = 2_000 },
-    );
-    defer std.testing.allocator.free(response);
-    try std.testing.expect(std.mem.find(u8, response, "\"winner\":\"response\"") != null);
-
-    dispatcher.shutdown();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "direct server requests run off-reader and preserve both JSON-RPC ids" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r origin
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":"legacy-request","method":"elicitation/create","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{}}}}'
-        \\printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/elicitation/complete","params":{"elicitationId":"legacy-request"}}'
-        \\IFS= read -r elicitation_response
-        \\case "$elicitation_response" in
-        \\  *'"id":"legacy-request"'*'"result":{"action":"accept"}'*) ;;
-        \\  *) exit 7 ;;
-        \\esac
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"origin":"complete"}}'
-        \\while IFS= read -r ignored; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const Capture = struct {
-        dispatcher: *StdioDispatcher,
-        calls: std.atomic.Value(usize) = .init(0),
-        saw_exact_request_id: std.atomic.Value(bool) = .init(false),
-        owner_released: std.atomic.Value(bool) = .init(false),
-        callback_saw_owner_released: std.atomic.Value(bool) = .init(false),
-        request_prepared: std.atomic.Value(bool) = .init(false),
-        notification_saw_prepared: std.atomic.Value(bool) = .init(false),
-
-        fn releaseOwner(raw: *anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.owner_released.store(true, .release);
-        }
-
-        fn accept(raw: *anyopaque, _: Allocator, request_frame: []const u8) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            _ = self.calls.fetchAdd(1, .acq_rel);
-            self.callback_saw_owner_released.store(
-                self.owner_released.load(.acquire),
-                .release,
-            );
-            self.saw_exact_request_id.store(
-                std.mem.find(u8, request_frame, "\"id\":\"legacy-request\"") != null,
-                .release,
-            );
-            io_mod.sleep(10 * std.time.ns_per_ms);
-            try self.dispatcher.sendNotification(
-                "{\"jsonrpc\":\"2.0\",\"id\":\"legacy-request\",\"result\":{\"action\":\"accept\"}}",
-                1_000,
-            );
-        }
-
-        fn prepare(raw: *anyopaque, _: Allocator, _: []const u8) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.request_prepared.store(true, .release);
-        }
-
-        fn notify(raw: *anyopaque, _: std.json.Value) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.notification_saw_prepared.store(
-                self.request_prepared.load(.acquire),
-                .release,
-            );
-        }
-    };
-
-    var capture = Capture{ .dispatcher = dispatcher };
-    try dispatcher.setNotificationSink(.{
-        .context = @ptrCast(&capture),
-        .callback = Capture.notify,
-    });
-    defer dispatcher.clearNotificationSink();
-    const request_id = try dispatcher.reserveRequestId();
-    const response = try dispatcher.request(
-        std.testing.allocator,
-        request_id,
-        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/call\",\"params\":{}}",
-        4096,
-        .{
-            .timeout_ms = 2_000,
-            .server_requests = .{
-                .context = @ptrCast(&capture),
-                .prepare_callback = Capture.prepare,
-                .callback = Capture.accept,
-            },
-            .server_request_wait = .{
-                .context = @ptrCast(&capture),
-                .callback = Capture.releaseOwner,
-            },
-        },
-    );
-    defer std.testing.allocator.free(response);
-    try std.testing.expect(std.mem.find(u8, response, "\"origin\":\"complete\"") != null);
-    try std.testing.expectEqual(@as(usize, 1), capture.calls.load(.acquire));
-    try std.testing.expect(capture.saw_exact_request_id.load(.acquire));
-    try std.testing.expect(capture.callback_saw_owner_released.load(.acquire));
-    try std.testing.expect(capture.notification_saw_prepared.load(.acquire));
-
-    dispatcher.shutdown();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "response observers establish candidates before following notifications" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"error":{"code":-32042,"message":"URL required"}}'
-        \\printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/elicitation/complete","params":{"elicitationId":"candidate"}}'
-        \\while IFS= read -r ignored; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const Capture = struct {
-        observed: std.atomic.Value(bool) = .init(false),
-        notification_saw_observer: std.atomic.Value(bool) = .init(false),
-
-        fn observe(raw: *anyopaque, _: Allocator, _: std.json.Value) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.observed.store(true, .release);
-        }
-
-        fn notify(raw: *anyopaque, _: std.json.Value) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.notification_saw_observer.store(
-                self.observed.load(.acquire),
-                .release,
-            );
-        }
-    };
-    var capture = Capture{};
-    try dispatcher.setNotificationSink(.{
-        .context = @ptrCast(&capture),
-        .callback = Capture.notify,
-    });
-    defer dispatcher.clearNotificationSink();
-
-    const response = try dispatcher.request(
-        std.testing.allocator,
-        try dispatcher.reserveRequestId(),
-        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/call\",\"params\":{}}",
-        4096,
-        .{
-            .timeout_ms = 2_000,
-            .response_observer = .{
-                .context = @ptrCast(&capture),
-                .callback = Capture.observe,
-            },
-        },
-    );
-    defer std.testing.allocator.free(response);
-    const deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-    while (!capture.notification_saw_observer.load(.acquire) and
-        std.Io.Clock.Timestamp.compare(
-            std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake),
-            .lt,
-            deadline,
-        ))
-    {
-        io_mod.sleep(request_poll_ns);
-    }
-    try std.testing.expect(capture.observed.load(.acquire));
-    try std.testing.expect(capture.notification_saw_observer.load(.acquire));
-
-    dispatcher.shutdown();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "progress callback can cancel its request without a late response win" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":0,"progress":1,"total":2,"message":"half"}}'
-        \\IFS= read -r cancellation
-        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"late":true}}'
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const Capture = struct {
-        cancel: *std.atomic.Value(bool),
-        calls: usize = 0,
-        message_seen: bool = false,
-
-        fn accept(raw: *anyopaque, progress: Progress) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-            self.message_seen = std.mem.eql(u8, progress.message orelse "", "half");
-            self.cancel.store(true, .seq_cst);
-        }
-    };
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var capture = Capture{ .cancel = &cancel };
-    const request_id = try dispatcher.reserveRequestId();
-    try std.testing.expectError(
-        error.Cancelled,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/slow\",\"params\":{\"_meta\":{\"progressToken\":0}}}",
-            4096,
-            .{
-                .timeout_ms = 2_000,
-                .cancel_flag = &cancel,
-                .progress = .{
-                    .context = @ptrCast(&capture),
-                    .callback = Capture.accept,
-                },
-            },
-        ),
-    );
-    try std.testing.expectEqual(@as(usize, 1), capture.calls);
-    try std.testing.expect(capture.message_seen);
-
-    dispatcher.shutdown();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "operation timeout returns and shutdown joins an uncooperative child" {
-    const fixture = try createShellDispatcher(
-        \\trap '' TERM
-        \\IFS= read -r request
-        \\while :; do sleep 1; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const request_id = try dispatcher.reserveRequestId();
-    try std.testing.expectError(
-        error.McpRequestTimedOut,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/stall\"}",
-            4096,
-            .{ .timeout_ms = 25 },
-        ),
-    );
-
-    dispatcher.shutdown();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "stderr capture keeps the leading bytes and the newest trailing bytes" {
-    const window = stderr_head_capacity + stderr_tail_capacity;
-    const sizes = [_]usize{
-        0,                        1,                    100,
-        stderr_head_capacity - 1, stderr_head_capacity, stderr_head_capacity + 1,
-        stderr_tail_capacity,     window,               window + 1,
-        3 * window,
-    };
-    var source: [6 * window]u8 = undefined;
-    for (&source, 0..) |*byte, index| byte.* = @truncate(index *% 31 +% 7);
-    for (sizes) |first| {
-        for (sizes) |second| {
-            var capture: StderrCapture = .{};
-            capture.append(source[0..first]);
-            capture.append(source[first..][0..second]);
-            const total = first + second;
-            const head_len = @min(total, stderr_head_capacity);
-            const tail_len = @min(total - head_len, stderr_tail_capacity);
-            try std.testing.expectEqualSlices(u8, source[0..head_len], capture.headSlice());
-            try std.testing.expectEqualSlices(u8, source[total - tail_len .. total], capture.tailSlice());
-            try std.testing.expectEqual(total > window, capture.omitted);
-        }
-    }
-}
-
-test "MCP stdio records how a child that exits before replying ended and what it printed" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\printf 'npm error code E401\nnpm error Incorrect or missing password.\n' >&2
-        \\exit 3
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const request_id = try dispatcher.reserveRequestId();
-    try std.testing.expectError(
-        error.McpConnectionClosed,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}",
-            4096,
-            .{ .timeout_ms = 5_000 },
-        ),
-    );
-    const diagnostics = dispatcher.childDiagnostics();
-    try std.testing.expectEqual(std.process.Child.Term{ .exited = 3 }, diagnostics.term orelse return error.TestExpectedExit);
-    try std.testing.expectEqualStrings(
-        "npm error code E401\nnpm error Incorrect or missing password.\n",
-        diagnostics.stderr.headSlice(),
-    );
-    try std.testing.expect(!diagnostics.stderr.omitted);
-}
-
-test "MCP stdio keeps the stdout line it rejected as not an MCP message" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\read line
-        \\printf 'Server started on stdio\n'
-        \\exec sleep 30
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const request_id = try dispatcher.reserveRequestId();
-    try std.testing.expectError(
-        error.McpInvalidJson,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}",
-            4096,
-            .{ .timeout_ms = 5_000 },
-        ),
-    );
-    const diagnostics = dispatcher.childDiagnostics();
-    const rejected = diagnostics.rejected_output orelse return error.TestExpectedRejectedOutput;
-    try std.testing.expectEqualStrings("Server started on stdio", rejected.slice());
-    try std.testing.expect(!rejected.truncated);
-}
-
-test "rejected stdout keeps a bounded prefix of the line" {
-    const long_line = "x" ** (rejected_output_capacity + 10);
-    const rejected = RejectedOutput.init(long_line);
-    try std.testing.expectEqual(rejected_output_capacity, rejected.slice().len);
-    try std.testing.expect(rejected.truncated);
-    const exact = RejectedOutput.init(long_line[0..rejected_output_capacity]);
-    try std.testing.expect(!exact.truncated);
-}
-
-test "MCP stdio reports a write to a child that closed stdin as a closed connection" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\exec 0<&-
-        \\printf 'stdin closed\n' >&2
-        \\exec sleep 30
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-    for (0..400) |_| {
-        const early = dispatcher.childDiagnostics();
-        if (std.mem.startsWith(u8, early.stderr.headSlice(), "stdin closed")) break;
-        io_mod.sleep(5 * std.time.ns_per_ms);
-    } else return error.TestExpectedClosedStdin;
-
-    const request_id = try dispatcher.reserveRequestId();
-    try std.testing.expectError(
-        error.McpConnectionClosed,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}",
-            4096,
-            .{ .timeout_ms = 5_000 },
-        ),
-    );
-    // fx ends a child it can no longer write to; the details still arrive.
-    const diagnostics = dispatcher.childDiagnostics();
-    try std.testing.expectEqual(std.process.Child.Term{ .signal = .KILL }, diagnostics.term orelse return error.TestExpectedExit);
-    try std.testing.expectEqualStrings("stdin closed\n", diagnostics.stderr.headSlice());
-}
-
-test "MCP stdio keeps draining stderr so a chatty child stays responsive" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\head -c 1048576 /dev/zero | tr '\0' 'x' >&2
-        \\read line
-        \\printf '{"jsonrpc":"2.0","id":0,"result":{}}\n'
-        \\exec sleep 30
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinitAbandoned();
-
-    const request_id = try dispatcher.reserveRequestId();
-    const response = try dispatcher.request(
-        std.testing.allocator,
-        request_id,
-        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}",
-        4096,
-        .{ .timeout_ms = 10_000 },
-    );
-    defer std.testing.allocator.free(response);
-    try std.testing.expect(std.mem.find(u8, response, "\"result\"") != null);
-    const diagnostics = dispatcher.childDiagnostics();
-    try std.testing.expectEqual(stderr_head_capacity, diagnostics.stderr.head_len);
-    try std.testing.expectEqual(stderr_tail_capacity, diagnostics.stderr.tail_len);
-    try std.testing.expect(diagnostics.stderr.omitted);
-}
-
-test "MCP stdio exit is not held by a detached descendant that keeps stderr open" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const pid_path = try std.fmt.allocPrint(alloc, "{s}/descendant.pid", .{root});
-    defer alloc.free(pid_path);
-    // The descendant publishes its pid only after leaving the process group,
-    // and it keeps the inherited stderr pipe open.
-    const script = try std.fmt.allocPrint(
-        alloc,
-        "perl -MPOSIX -e 'setsid(); open(my $f, \">\", \"$ARGV[0].tmp\") or die; print $f \"$$\\n\"; close $f; rename(\"$ARGV[0].tmp\", $ARGV[0]) or die; sleep 30' \"{s}\" </dev/null >/dev/null &\nexec sleep 30",
-        .{pid_path},
-    );
-    defer alloc.free(script);
-
-    const fixture = try createShellDispatcher(script);
-    var dispatcher_live = true;
-    defer if (dispatcher_live) fixture.dispatcher.deinitAbandoned();
-    var descendant: ?std.posix.pid_t = null;
-    defer if (descendant) |pid| std.posix.kill(pid, .KILL) catch {};
-    for (0..200) |_| {
-        const text = std.Io.Dir.cwd().readFileAlloc(std.testing.io, pid_path, alloc, .limited(64)) catch {
-            io_mod.sleep(5 * std.time.ns_per_ms);
-            continue;
-        };
-        defer alloc.free(text);
-        descendant = std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, " \n"), 10) catch null;
-        if (descendant != null) break;
-        io_mod.sleep(5 * std.time.ns_per_ms);
-    } else return error.TestExpectedDescendant;
-
-    const started_ms = io_mod.milliTimestamp();
-    dispatcher_live = false;
-    fixture.dispatcher.deinitAbandoned();
-    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
-    try expectProcessReaped(fixture.pid);
-    try std.testing.expect(elapsed_ms < shutdown_grace_ms);
-    // Still alive: it escaped the group kill and held stderr the whole time.
-    try std.posix.kill(descendant.?, @enumFromInt(0));
-}
-
-test "MCP immediate shutdown kills an uncooperative child without grace waits" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\trap '' TERM
-        \\while :; do sleep 1; done
-    );
-    const dispatcher = fixture.dispatcher;
-    const started_ms = io_mod.milliTimestamp();
-    dispatcher.deinitImmediate();
-    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
-    try expectProcessReaped(fixture.pid);
-    try std.testing.expect(elapsed_ms < shutdown_grace_ms);
-}
-
-test "MCP immediate shutdown waits out the drain window before the kill" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\trap '' TERM
-        \\while :; do sleep 1; done
-    );
-    const started_ms = io_mod.milliTimestamp();
-    fixture.dispatcher.deinitImmediate();
-    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
-    try expectProcessReaped(fixture.pid);
-    try std.testing.expect(elapsed_ms >= immediate_drain_ms);
-}
-
-test "MCP abandoned shutdown kills an uncooperative child without grace waits" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const fixture = try createShellDispatcher(
-        \\trap '' TERM
-        \\while :; do sleep 1; done
-    );
-    const started_ms = io_mod.milliTimestamp();
-    fixture.dispatcher.deinitAbandoned();
-    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
-    try expectProcessReaped(fixture.pid);
-    try std.testing.expect(elapsed_ms < shutdown_grace_ms);
-}
-
 const uncooperative_child_script =
     \\trap '' TERM
     \\while :; do sleep 1; done
 ;
-
-test "process exit kills every stdio child at once without waiting to reap them" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    defer resetProcessExitKillsForTest();
-    const first = try createShellDispatcher(uncooperative_child_script);
-    defer first.dispatcher.deinitAbandoned();
-    const second = try createShellDispatcher(uncooperative_child_script);
-    defer second.dispatcher.deinitAbandoned();
-
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expect(killAllForProcessExit());
-    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
-
-    try expectProcessReaped(first.pid);
-    try expectProcessReaped(second.pid);
-    try std.testing.expect(elapsed_ms < immediate_drain_ms);
-}
-
-test "process exit refuses stdio launches that begin after it" {
-    defer resetProcessExitKillsForTest();
-    try std.testing.expect(killAllForProcessExit());
-    try std.testing.expectError(error.Cancelled, beginChildLaunch());
-}
-
-test "process exit leaves a docker-backed child to the full teardown" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    defer resetProcessExitKillsForTest();
-    const fixture = try createShellDispatcher(uncooperative_child_script);
-    defer fixture.dispatcher.deinitAbandoned();
-    requireProcessExitTeardown(fixture.dispatcher);
-
-    try std.testing.expect(!killAllForProcessExit());
-    try std.testing.expect(fixture.dispatcher.childMayBeRunning());
-    try std.posix.kill(fixture.pid, @enumFromInt(0));
-}
-
-test "process exit waits for a stdio launch under way before killing" {
-    defer resetProcessExitKillsForTest();
-    try beginChildLaunch();
-    const Launch = struct {
-        fn finish() void {
-            io_mod.sleep(20 * std.time.ns_per_ms);
-            endChildLaunch();
-        }
-    };
-    const thread = try std.Thread.spawn(.{}, Launch.finish, .{});
-    defer thread.join();
-
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expect(killAllForProcessExit());
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms >= 20);
-}
-
-test "process exit falls back to the full teardown when a child was not tracked" {
-    defer resetProcessExitKillsForTest();
-    {
-        const io = io_mod.getIo();
-        process_exit_kills.mutex.lockUncancelable(io);
-        defer process_exit_kills.mutex.unlock(io);
-        process_exit_kills.overflowed = true;
-    }
-    try std.testing.expect(!killAllForProcessExit());
-}
-
-test "MCP normal shutdown gives a cooperative child TERM before forced cleanup" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const sentinel = try std.fmt.allocPrint(alloc, "{s}/term-sentinel", .{root});
-    defer alloc.free(sentinel);
-    const ready = try std.fmt.allocPrint(alloc, "{s}/ready", .{root});
-    defer alloc.free(ready);
-    const script = try std.fmt.allocPrint(
-        alloc,
-        "trap 'printf term > \"{s}\"; exit 0' TERM\nprintf ready > \"{s}\"\nwhile :; do :; done",
-        .{ sentinel, ready },
-    );
-    defer alloc.free(script);
-
-    const fixture = try createShellDispatcher(script);
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    dispatcher.shutdown();
-    try std.Io.Dir.accessAbsolute(std.testing.io, sentinel, .{});
-    try expectProcessReaped(fixture.pid);
-}
-
-test "MCP forced shutdown gives launchers bounded TERM before KILL" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.SkipZigTest;
-    }
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const sentinel = try std.fmt.allocPrint(alloc, "{s}/term-sentinel", .{root});
-    defer alloc.free(sentinel);
-    const ready = try std.fmt.allocPrint(alloc, "{s}/ready", .{root});
-    defer alloc.free(ready);
-    const script = try std.fmt.allocPrint(
-        alloc,
-        "trap 'printf term > \"{s}\"; exit 0' TERM\nprintf ready > \"{s}\"\nwhile :; do :; done",
-        .{ sentinel, ready },
-    );
-    defer alloc.free(script);
-
-    const fixture = try createShellDispatcher(script);
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    for (0..100) |_| {
-        std.Io.Dir.accessAbsolute(std.testing.io, ready, .{}) catch {
-            io_mod.sleep(5 * std.time.ns_per_ms);
-            continue;
-        };
-        break;
-    } else return error.TestExpectedReady;
-    dispatcher.shutdownForced();
-    try std.Io.Dir.accessAbsolute(std.testing.io, sentinel, .{});
-    try expectProcessReaped(fixture.pid);
-}
-
-test "the shorter request timeout wins over an outer operation deadline" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\while :; do sleep 1; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinitForced();
-
-    const request_id = try dispatcher.reserveRequestId();
-    const started_ms = io_mod.milliTimestamp();
-    try std.testing.expectError(
-        error.McpRequestTimedOut,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/stall\"}",
-            4096,
-            .{
-                .timeout_ms = 25,
-                .deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-                    .clock = .awake,
-                    .raw = .fromSeconds(2),
-                }),
-                .send_cancellation = false,
-            },
-        ),
-    );
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 150);
-
-    dispatcher.shutdownForced();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "local cancellation does not require a protocol cancellation notification" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\while :; do sleep 1; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinitForced();
-
-    const CancelledRequest = struct {
-        dispatcher: *StdioDispatcher,
-        cancel: *std.atomic.Value(bool),
-        readiness: *RequestReadiness,
-        err: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            const request_id = self.dispatcher.reserveRequestId() catch |err| {
-                self.err = err;
-                return;
-            };
-            const response = self.dispatcher.request(
-                std.testing.allocator,
-                request_id,
-                "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/stall\"}",
-                4096,
-                .{
-                    .timeout_ms = 2_000,
-                    .cancel_flag = self.cancel,
-                    .send_cancellation = false,
-                    .readiness = self.readiness,
-                },
-            ) catch |err| {
-                self.err = err;
-                return;
-            };
-            std.testing.allocator.free(response);
-        }
-    };
-
-    var cancel = std.atomic.Value(bool).init(false);
-    var readiness = RequestReadiness{};
-    var request = CancelledRequest{
-        .dispatcher = dispatcher,
-        .cancel = &cancel,
-        .readiness = &readiness,
-    };
-    const request_thread = try std.Thread.spawn(.{}, CancelledRequest.run, .{&request});
-    var joined = false;
-    defer if (!joined) {
-        cancel.store(true, .release);
-        request_thread.join();
-    };
-    const commit_deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-    try readiness.waitCommitted(commit_deadline, null);
-    cancel.store(true, .release);
-    request_thread.join();
-    joined = true;
-
-    try std.testing.expectEqual(error.Cancelled, request.err.?);
-
-    dispatcher.shutdownForced();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "runtime retirement cancels a committed request without replacing caller cancellation" {
-    const fixture = try createShellDispatcher(
-        \\IFS= read -r request
-        \\while :; do sleep 1; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinitForced();
-
-    const PendingRequest = struct {
-        dispatcher: *StdioDispatcher,
-        caller_cancel: *std.atomic.Value(bool),
-        lifecycle_cancel: *const std.atomic.Value(bool),
-        readiness: *RequestReadiness,
-        err: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            const request_id = self.dispatcher.reserveRequestId() catch |err| {
-                self.err = err;
-                return;
-            };
-            const response = self.dispatcher.request(
-                std.testing.allocator,
-                request_id,
-                "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/stall\"}",
-                4096,
-                .{
-                    .timeout_ms = 2_000,
-                    .cancel_flag = self.caller_cancel,
-                    .lifecycle_cancel_flag = self.lifecycle_cancel,
-                    .readiness = self.readiness,
-                },
-            ) catch |err| {
-                self.err = err;
-                return;
-            };
-            std.testing.allocator.free(response);
-        }
-    };
-    const Signal = struct {
-        start: *const std.atomic.Value(bool),
-        flag: *std.atomic.Value(bool),
-
-        fn run(self: @This()) void {
-            while (!self.start.load(.acquire)) {
-                std.atomic.spinLoopHint();
-            }
-            self.flag.store(true, .release);
-        }
-    };
-
-    var caller_cancel = std.atomic.Value(bool).init(false);
-    var lifecycle_cancel = std.atomic.Value(bool).init(false);
-    var readiness = RequestReadiness{};
-    var request = PendingRequest{
-        .dispatcher = dispatcher,
-        .caller_cancel = &caller_cancel,
-        .lifecycle_cancel = &lifecycle_cancel,
-        .readiness = &readiness,
-    };
-    const request_thread = try std.Thread.spawn(.{}, PendingRequest.run, .{&request});
-    var request_joined = false;
-    defer if (!request_joined) {
-        lifecycle_cancel.store(true, .release);
-        request_thread.join();
-    };
-    try readiness.waitCommitted(
-        std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-            .clock = .awake,
-            .raw = .fromSeconds(1),
-        }),
-        null,
-    );
-
-    var start = std.atomic.Value(bool).init(false);
-    const caller_thread = try std.Thread.spawn(.{}, Signal.run, .{Signal{
-        .start = &start,
-        .flag = &caller_cancel,
-    }});
-    const retirement_thread = try std.Thread.spawn(.{}, Signal.run, .{Signal{
-        .start = &start,
-        .flag = &lifecycle_cancel,
-    }});
-    start.store(true, .release);
-    caller_thread.join();
-    retirement_thread.join();
-    request_thread.join();
-    request_joined = true;
-
-    try std.testing.expectEqual(error.Cancelled, request.err.?);
-    try std.testing.expect(caller_cancel.load(.acquire));
-    try std.testing.expect(lifecycle_cancel.load(.acquire));
-
-    dispatcher.shutdownForced();
-    try expectProcessReaped(fixture.pid);
-}
-
-test "request reports a registration failure as definitely unsent" {
-    const fixture = try createShellDispatcher(
-        \\while IFS= read -r request; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const request_id = try dispatcher.reserveRequestId();
-    dispatcher.shutdownForced();
-    var request_started = true;
-    try std.testing.expectError(
-        error.McpConnectionClosed,
-        dispatcher.request(
-            std.testing.allocator,
-            request_id,
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/closed\"}",
-            4096,
-            .{
-                .timeout_ms = 25,
-                .request_started = &request_started,
-            },
-        ),
-    );
-    try std.testing.expect(!request_started);
-    try expectProcessReaped(fixture.pid);
-}
-
-test "precommit rejection is unsent and preserves the connection" {
-    const fixture = try createShellDispatcher(
-        \\while IFS= read -r request; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const Reject = struct {
-        fn acquire(_: *anyopaque) !void {
-            return error.McpToolCatalogChanged;
-        }
-
-        fn release(_: *anyopaque) void {}
-    };
-    var context: u8 = 0;
-    var precommit = mcp_contract.TransportPrecommit{
-        .context = &context,
-        .acquire_callback = Reject.acquire,
-        .release_callback = Reject.release,
-    };
-    var request_started = true;
-    try std.testing.expectError(
-        error.McpToolCatalogChanged,
-        dispatcher.request(
-            std.testing.allocator,
-            try dispatcher.reserveRequestId(),
-            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/rejected\"}",
-            4096,
-            .{
-                .timeout_ms = 25,
-                .request_started = &request_started,
-                .precommit = &precommit,
-            },
-        ),
-    );
-    try std.testing.expect(!request_started);
-    try std.testing.expect(dispatcher.isRunning());
-}
-
-test "precommit rejection drains a leased direct server request" {
-    const fixture = try createShellDispatcher(
-        \\while IFS= read -r request; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const Capture = struct {
-        callback_started: std.atomic.Value(bool) = .init(false),
-        callback_finished: std.atomic.Value(bool) = .init(false),
-
-        fn reject(raw: *anyopaque) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            const deadline = io_mod.milliTimestamp() + 1_000;
-            while (!self.callback_started.load(.acquire) and
-                io_mod.milliTimestamp() < deadline)
-            {
-                io_mod.sleep(request_poll_ns);
-            }
-            if (!self.callback_started.load(.acquire)) return error.TestExpectedEqual;
-            return error.McpToolCatalogChanged;
-        }
-
-        fn release(_: *anyopaque) void {}
-
-        fn accept(raw: *anyopaque, _: Allocator, _: []const u8) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.callback_started.store(true, .release);
-            io_mod.sleep(50 * std.time.ns_per_ms);
-            self.callback_finished.store(true, .release);
-        }
-    };
-
-    const RejectedRequest = struct {
-        dispatcher: *StdioDispatcher,
-        readiness: *RequestReadiness,
-        capture: *Capture,
-        request_id: u64,
-        err: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            var precommit = mcp_contract.TransportPrecommit{
-                .context = self.capture,
-                .acquire_callback = Capture.reject,
-                .release_callback = Capture.release,
-            };
-            const response = self.dispatcher.request(
-                std.testing.allocator,
-                self.request_id,
-                "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/rejected\"}",
-                4096,
-                .{
-                    .timeout_ms = 2_000,
-                    .readiness = self.readiness,
-                    .server_requests = .{
-                        .context = @ptrCast(self.capture),
-                        .callback = Capture.accept,
-                    },
-                    .precommit = &precommit,
-                },
-            ) catch |err| {
-                self.err = err;
-                return;
-            };
-            std.testing.allocator.free(response);
-        }
-    };
-
-    var capture = Capture{};
-    var readiness = RequestReadiness{};
-    var request = RejectedRequest{
-        .dispatcher = dispatcher,
-        .readiness = &readiness,
-        .capture = &capture,
-        .request_id = try dispatcher.reserveRequestId(),
-    };
-    const request_thread = try std.Thread.spawn(.{}, RejectedRequest.run, .{&request});
-    var joined = false;
-    defer if (!joined) request_thread.join();
-    const registration_deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-    try readiness.waitRegistered(registration_deadline, null);
-    const frame = try dispatcher.shared_allocator.dupe(
-        u8,
-        "{\"jsonrpc\":\"2.0\",\"id\":\"unsolicited\",\"method\":\"elicitation/create\",\"params\":{}}",
-    );
-    dispatcher.dispatchServerRequest(frame) catch |err| {
-        dispatcher.shared_allocator.free(frame);
-        return err;
-    };
-    request_thread.join();
-    joined = true;
-
-    try std.testing.expectEqual(error.McpToolCatalogChanged, request.err.?);
-    const returned_before_callback_finished = !capture.callback_finished.load(.acquire);
-    const deadline = io_mod.milliTimestamp() + 1_000;
-    while (!capture.callback_finished.load(.acquire) and
-        io_mod.milliTimestamp() < deadline)
-    {
-        io_mod.sleep(request_poll_ns);
-    }
-    try std.testing.expect(!returned_before_callback_finished);
-    try std.testing.expect(capture.callback_finished.load(.acquire));
-}
-
-test "operation deadline includes waiting for the serialized writer" {
-    const fixture = try createShellDispatcher(
-        \\while IFS= read -r request; do :; done
-    );
-    const dispatcher = fixture.dispatcher;
-    defer dispatcher.deinit();
-
-    const LockWaitRequest = struct {
-        dispatcher: *StdioDispatcher,
-        readiness: *RequestReadiness,
-        finished: std.atomic.Value(bool) = .init(false),
-        err: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            defer self.finished.store(true, .release);
-            const request_id = self.dispatcher.reserveRequestId() catch |err| {
-                self.err = err;
-                return;
-            };
-            const response = self.dispatcher.request(
-                std.testing.allocator,
-                request_id,
-                "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/lock-wait\"}",
-                4096,
-                .{ .timeout_ms = 25, .readiness = self.readiness },
-            ) catch |err| {
-                self.err = err;
-                return;
-            };
-            std.testing.allocator.free(response);
-        }
-    };
-
-    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
-    var write_locked = true;
-    defer if (write_locked) dispatcher.write_mutex.unlock(io_mod.getIo());
-    var readiness = RequestReadiness{};
-    var request = LockWaitRequest{
-        .dispatcher = dispatcher,
-        .readiness = &readiness,
-    };
-    const request_thread = try std.Thread.spawn(.{}, LockWaitRequest.run, .{&request});
-    var joined = false;
-    defer if (!joined) {
-        if (write_locked) {
-            dispatcher.write_mutex.unlock(io_mod.getIo());
-            write_locked = false;
-        }
-        request_thread.join();
-    };
-    const registration_deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-        .clock = .awake,
-        .raw = .fromSeconds(1),
-    });
-    try waitForReadinessEvent(&readiness.registered_event, registration_deadline, null);
-    const finish_deadline = io_mod.milliTimestamp() + 5_000;
-    while (!request.finished.load(.acquire) and
-        io_mod.milliTimestamp() < finish_deadline)
-    {
-        io_mod.sleep(request_poll_ns);
-    }
-    const finished_while_locked = request.finished.load(.acquire);
-    dispatcher.write_mutex.unlock(io_mod.getIo());
-    write_locked = false;
-    request_thread.join();
-    joined = true;
-
-    try std.testing.expect(finished_while_locked);
-    try std.testing.expectEqual(error.McpRequestTimedOut, request.err.?);
-}

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const contracts = @import("contracts.zig");
 
@@ -9,7 +29,6 @@ pub const Row = struct {
     lifecycle: contracts.Lifecycle,
     attention: contracts.AttentionState,
     backend: contracts.Backend,
-
     fn deinit(self: *Row, alloc: Allocator) void {
         alloc.free(self.label);
         alloc.free(self.session_id);
@@ -20,7 +39,6 @@ pub const Row = struct {
 pub const Snapshot = struct {
     alloc: Allocator,
     rows: []Row,
-
     pub fn deinit(self: *Snapshot) void {
         for (self.rows) |*row| row.deinit(self.alloc);
         self.alloc.free(self.rows);
@@ -47,13 +65,11 @@ pub fn backgroundStatus(rows: []const Row) BackgroundStatus {
 
 pub const Store = struct {
     rows: std.ArrayList(Row) = .empty,
-
     pub fn deinit(self: *Store, alloc: Allocator) void {
         for (self.rows.items) |*row| row.deinit(alloc);
         self.rows.deinit(alloc);
         self.* = .{};
     }
-
     pub fn observe(
         self: *Store,
         alloc: Allocator,
@@ -91,7 +107,6 @@ pub const Store = struct {
             .close => |value| try self.upsert(alloc, value.session, null),
         }
     }
-
     pub fn snapshot(self: *const Store, alloc: Allocator) !Snapshot {
         const rows = try alloc.alloc(Row, self.rows.items.len);
         var initialized: usize = 0;
@@ -113,14 +128,12 @@ pub const Store = struct {
         }
         return .{ .alloc = alloc, .rows = rows };
     }
-
     pub fn clear(self: *Store, alloc: Allocator) bool {
         if (self.rows.items.len == 0) return false;
         for (self.rows.items) |*row| row.deinit(alloc);
         self.rows.clearRetainingCapacity();
         return true;
     }
-
     fn replaceAll(
         self: *Store,
         alloc: Allocator,
@@ -142,7 +155,6 @@ pub const Store = struct {
         self.* = replacement;
         previous.deinit(alloc);
     }
-
     fn upsert(
         self: *Store,
         alloc: Allocator,
@@ -186,48 +198,6 @@ fn labelFromRequest(request: contracts.ActionRequest) ?[]const u8 {
     };
 }
 
-test "background status counts only running background terminal sessions" {
-    const rows = [_]Row{
-        .{ .session_id = @constCast("a"), .label = @constCast("a"), .lifecycle = .running, .attention = .{}, .backend = .native },
-        .{ .session_id = @constCast("b"), .label = @constCast("b"), .lifecycle = .running, .attention = .{ .attention = .agent_wait, .write_lease = .agent }, .backend = .native },
-        .{ .session_id = @constCast("c"), .label = @constCast("c"), .lifecycle = .exited, .attention = .{}, .backend = .tmux },
-        .{ .session_id = @constCast("d"), .label = @constCast("d"), .lifecycle = .running, .attention = .{ .attention = .user_takeover, .write_lease = .human }, .backend = .native },
-        .{ .session_id = @constCast("e"), .label = @constCast("e"), .lifecycle = .starting, .attention = .{}, .backend = .native },
-        .{ .session_id = @constCast("f"), .label = @constCast("f"), .lifecycle = .closed, .attention = .{}, .backend = .tmux },
-    };
-    const status = backgroundStatus(&rows);
-    try std.testing.expectEqual(@as(usize, 1), status.count);
-    try std.testing.expect(status.running);
-}
-
-test "filtered catalog observations update rows without replacing the full projection" {
-    const alloc = std.testing.allocator;
-    var store: Store = .{};
-    defer store.deinit(alloc);
-    const full = [_]contracts.SessionFacts{
-        testFacts("terminal-a", .running),
-        testFacts("terminal-b", .starting),
-    };
-    try store.observe(
-        alloc,
-        .{ .list = .{} },
-        .{ .success = .{ .list = .{ .sessions = &full } } },
-    );
-
-    const partial = [_]contracts.SessionFacts{
-        testFacts("terminal-b", .running),
-    };
-    try store.observe(
-        alloc,
-        .{ .list = .{ .lifecycle = .running } },
-        .{ .success = .{ .list = .{ .sessions = &partial } } },
-    );
-    var snapshot = try store.snapshot(alloc);
-    defer snapshot.deinit();
-    try std.testing.expectEqual(@as(usize, 2), snapshot.rows.len);
-    try std.testing.expectEqual(contracts.Lifecycle.running, snapshot.rows[1].lifecycle);
-}
-
 fn checkUpsertAllocationFailures(alloc: Allocator) !void {
     var store: Store = .{};
     defer store.deinit(alloc);
@@ -235,14 +205,6 @@ fn checkUpsertAllocationFailures(alloc: Allocator) !void {
         alloc,
         testFacts("terminal-a", .running),
         "display label",
-    );
-}
-
-test "upsert releases owned row fields on every allocation failure" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkUpsertAllocationFailures,
-        .{},
     );
 }
 

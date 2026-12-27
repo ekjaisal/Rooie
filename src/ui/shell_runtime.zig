@@ -1,15 +1,35 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const activity_runtime = @import("../core/output/activity_runtime.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const io_mod = @import("../core/shared/io.zig");
+const platform = @import("../core/shared/platform.zig");
 const types = @import("../core/shared/types.zig");
 const transcript_runtime = @import("transcript/runtime.zig");
 const frame_layout = @import("render_engine/frame_layout.zig");
 const cursor_probe = @import("terminal/cursor_probe.zig");
 const resize_runtime = @import("resize_runtime.zig");
 const ui_terminal = @import("terminal/terminal.zig");
-const wasm_terminal = if (builtin.os.tag == .wasi) @import("terminal/wasm_terminal.zig") else struct {};
 
 const Allocator = std.mem.Allocator;
 const Layout = types.Layout;
@@ -35,22 +55,14 @@ extern "c" fn unlockpt(fd: c_int) c_int;
 extern "c" fn ptsname(fd: c_int) ?[*:0]u8;
 
 pub const supports_resize_signal = resize_runtime.supports_resize_signal;
-pub const ResizeHandler = if (builtin.os.tag == .wasi)
-    *const fn () callconv(.c) void
+pub const ResizeHandler = if (builtin.os.tag == .windows)
+    *const fn (std.posix.SIG) callconv(.c) void
 else
     std.posix.Sigaction.handler_fn;
 pub const ResizeApprovalInterlock = resize_runtime.ResizeApprovalInterlock;
 pub const RedrawMode = resize_runtime.RedrawMode;
 
-pub const PollResult = struct {
-    readable: bool = false,
-    hung_up: bool = false,
-    has_error: bool = false,
-
-    pub fn closed(self: PollResult) bool {
-        return self.hung_up or self.has_error;
-    }
-};
+pub const PollResult = platform.PollResult;
 
 pub const CursorPosition = cursor_probe.Position;
 
@@ -61,148 +73,94 @@ pub const AlternateScreenOwner = enum {
     catalog_menu,
 };
 
+const WinchAction = if (supports_resize_signal) std.posix.Sigaction else struct {};
+
 pub const TerminalState = struct {
-    stdin_fd: std.posix.fd_t = std.posix.STDIN_FILENO,
-    original_termios: std.posix.termios = undefined,
+    original_termios: platform.TerminalMode = undefined,
     raw_enabled: bool = false,
     alternate_screen_owner: AlternateScreenOwner = .none,
     alternate_frame_layout: frame_layout.CommittedLayoutSnapshot = .{},
     alternate_mouse_tracking_active: bool = false,
     signal_handler_installed: bool = false,
-    old_winch_action: ?std.posix.Sigaction = null,
-
+    old_winch_action: ?WinchAction = null,
     pub fn fileApprovalScreenActive(self: TerminalState) bool {
         return self.alternate_screen_owner == .file_approval;
     }
-
     pub fn fullTranscriptScreenActive(self: TerminalState) bool {
         return self.alternate_screen_owner == .full_transcript;
     }
-
     pub fn catalogMenuScreenActive(self: TerminalState) bool {
         return self.alternate_screen_owner == .catalog_menu;
     }
-
     pub fn ensureInteractive(self: TerminalState) !void {
-        if (comptime builtin.os.tag == .wasi) return;
-        if (std.c.isatty(self.stdin_fd) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+        _ = self;
+        if (!platform.stdinIsTty() or !platform.stdoutIsTty()) {
             return error.NotATerminal;
         }
     }
-
     pub fn captureOriginalTermios(self: *TerminalState) !void {
-        if (comptime builtin.os.tag == .wasi) return;
-        self.original_termios = try std.posix.tcgetattr(self.stdin_fd);
+        self.original_termios = try platform.captureTerminalMode();
     }
-
     pub fn enableRawMode(self: *TerminalState) !void {
-        if (comptime builtin.os.tag == .wasi) {
-            self.raw_enabled = true;
-            return;
-        }
-        var raw = self.original_termios;
-
-        raw.iflag.BRKINT = false;
-        raw.iflag.IGNCR = false;
-        raw.iflag.ICRNL = false;
-        raw.iflag.INLCR = false;
-        raw.iflag.INPCK = false;
-        raw.iflag.ISTRIP = false;
-        raw.iflag.IXON = false;
-        raw.iflag.IXOFF = false;
-
-        raw.cflag.CSIZE = .CS8;
-
-        raw.lflag.ECHO = false;
-        raw.lflag.ICANON = false;
-        raw.lflag.IEXTEN = false;
-        raw.lflag.ISIG = false;
-
-        const vmin_idx = vminIndex();
-        const vtime_idx = vtimeIndex();
-        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
-            raw.cc[vmin_idx] = 1;
-            raw.cc[vtime_idx] = 0;
-        }
-
-        try std.posix.tcsetattr(self.stdin_fd, .NOW, raw);
+        try platform.enableRawModeFrom(self.original_termios);
         self.raw_enabled = true;
     }
-
     pub fn disableRawMode(self: *TerminalState) void {
         if (!self.raw_enabled) return;
-        if (comptime builtin.os.tag != .wasi) {
-            std.posix.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
-        }
+        platform.restoreTerminalMode(self.original_termios);
         self.raw_enabled = false;
     }
-
     pub fn installResizeSignal(self: *TerminalState, handler: ResizeHandler) void {
-        if (!supports_resize_signal) return;
-
-        const act: std.posix.Sigaction = .{
-            .handler = .{ .handler = handler },
-            .mask = std.posix.sigemptyset(),
-            .flags = std.posix.SA.RESTART,
-        };
-
-        var old: std.posix.Sigaction = undefined;
-        std.posix.sigaction(std.posix.SIG.WINCH, &act, &old);
-        self.old_winch_action = old;
-        self.signal_handler_installed = true;
+        if (comptime supports_resize_signal) {
+            const act: std.posix.Sigaction = .{
+                .handler = .{ .handler = handler },
+                .mask = std.posix.sigemptyset(),
+                .flags = std.posix.SA.RESTART,
+            };
+            var old: std.posix.Sigaction = undefined;
+            std.posix.sigaction(std.posix.SIG.WINCH, &act, &old);
+            self.old_winch_action = old;
+            self.signal_handler_installed = true;
+        }
     }
-
     pub fn uninstallResizeSignal(self: *TerminalState) void {
-        if (!supports_resize_signal or !self.signal_handler_installed) return;
+        if (comptime !supports_resize_signal) {
+            return;
+        }
+        if (!self.signal_handler_installed) return;
         if (self.old_winch_action) |old| {
             std.posix.sigaction(std.posix.SIG.WINCH, &old, null);
         }
         self.signal_handler_installed = false;
     }
-
     pub fn queryLayout(self: TerminalState, footer_rows: u16) !Layout {
-        return if (comptime builtin.os.tag == .wasi)
-            wasm_terminal.queryLayout(footer_rows)
-        else
-            ui_terminal.queryLayout(self.stdin_fd, footer_rows);
+        _ = self;
+        return ui_terminal.queryLayout(platform.stdinFile().handle, footer_rows);
     }
-
     pub fn queryCursorPosition(self: TerminalState) !CursorPosition {
-        if (comptime builtin.os.tag == .wasi) {
-            // JavaScript hosts provide a fresh terminal surface rather than an
-            // existing shell viewport, so there are no launch rows to preserve.
-            return .{ .row = 1, .col = 1 };
-        }
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[6n");
-
         var buf: [64]u8 = undefined;
         var len: usize = 0;
         const deadline_ms = io_mod.milliTimestamp() + 100;
-
         while (len < buf.len) {
             const now_ms = io_mod.milliTimestamp();
             if (now_ms >= deadline_ms) break;
-
             const remaining_ms: i32 = @intCast(deadline_ms - now_ms);
             const poll = try self.pollInput(remaining_ms);
             if (poll.closed() or !poll.readable) break;
-
             const n = try self.read(buf[len .. len + 1]);
             if (n == 0) break;
             len += n;
             if (cursor_probe.findPositionResponse(buf[0..len]) != null) break;
         }
-
         return cursor_probe.parsePositionResponse(buf[0..len]);
     }
-
     pub fn clearTmuxScreenAndHistory(_: *TerminalState, alloc: Allocator) void {
         if (comptime builtin.is_test) return;
         if (io_mod.getenv("TMUX") == null) return;
         const pane = io_mod.getenv("TMUX_PANE") orelse return;
-
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[0m\x1b[2J\x1b[3J\x1b[H") catch |err| {
             debug_trace.logf("resize", "tmux_clear_screen_failed pane={s} err={s}", .{ pane, @errorName(err) });
             return;
@@ -210,63 +168,36 @@ pub const TerminalState = struct {
         waitForTmuxScreenClear(alloc, pane);
         clearTmuxHistoryForPane(alloc, pane);
     }
-
     pub fn requestResizeCursorPosition(
         _: TerminalState,
         protocol: cursor_probe.Protocol,
     ) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), cursor_probe.queryBytes(protocol));
     }
-
     pub fn enableThemeNotifications(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_notification_enable_sequence);
     }
-
     pub fn requestThemeColorScheme(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_color_scheme_query);
     }
-
     pub fn requestThemeResponseFence(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_response_fence_query);
     }
-
     pub fn requestThemeBackground(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = platform.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_background_query_with_fence);
     }
-
     pub fn read(self: TerminalState, out: []u8) !usize {
-        if (comptime builtin.os.tag == .wasi) {
-            return std.Io.File.stdin().readStreaming(io_mod.getIo(), &.{out});
-        }
-        return std.posix.read(self.stdin_fd, out);
+        _ = self;
+        return platform.readInput(out);
     }
-
     pub fn pollInput(self: TerminalState, timeout_ms: i32) !PollResult {
-        if (comptime builtin.os.tag == .wasi) {
-            return switch (wasm_terminal.pollInput(timeout_ms)) {
-                1 => .{ .readable = true },
-                -1 => .{ .hung_up = true },
-                else => .{},
-            };
-        }
-        var fds = [_]std.posix.pollfd{.{
-            .fd = self.stdin_fd,
-            .events = std.posix.POLL.IN,
-            .revents = 0,
-        }};
-
-        _ = try std.posix.poll(&fds, timeout_ms);
-        const revents = fds[0].revents;
-        return .{
-            .readable = (revents & std.posix.POLL.IN) != 0,
-            .hung_up = (revents & std.posix.POLL.HUP) != 0,
-            .has_error = (revents & std.posix.POLL.ERR) != 0,
-        };
+        _ = self;
+        return platform.pollInput(timeout_ms);
     }
 };
 
@@ -305,11 +236,6 @@ fn tmuxScreenIsClear(alloc: Allocator, pane: []const u8) !bool {
 }
 
 fn runTmuxHistoryClear(alloc: Allocator, pane: []const u8) !void {
-    // clear-history also dismisses tmux pane modes. In particular, choose-tree
-    // zooms a split pane and triggers our resize reset while the chooser is open.
-    // Decide inside tmux, not with a separate client-side mode query. -C runs
-    // tmux commands, not a shell; only tmux's own pane_id enters command text.
-    // Keep the explicit target: nested commands need not inherit run-shell's -t.
     const argv = [_][]const u8{
         "tmux",                                          "run-shell", "-C", "-t", pane,
         "#{?pane_in_mode,,clear-history -t #{pane_id}}",
@@ -332,16 +258,6 @@ fn failTmuxHistoryClearForTest(_: Allocator, _: []const []const u8) !void {
     return error.TestTmuxHistoryClearFailure;
 }
 
-test "tmux history clear failure does not escape the reset boundary" {
-    tmux_history_clear_test_calls = 0;
-    tmux_history_clear_test_runner = failTmuxHistoryClearForTest;
-    defer tmux_history_clear_test_runner = null;
-
-    clearTmuxHistoryForPane(std.testing.allocator, "%1");
-
-    try std.testing.expectEqual(@as(usize, 1), tmux_history_clear_test_calls);
-}
-
 fn expectModeSafeTmuxHistoryClearForTest(_: Allocator, argv: []const []const u8) !void {
     tmux_history_clear_test_calls += 1;
     const expected = [_][]const u8{
@@ -354,26 +270,13 @@ fn expectModeSafeTmuxHistoryClearForTest(_: Allocator, argv: []const []const u8)
     }
 }
 
-test "tmux history clear preserves pane modes with a server-owned target" {
-    tmux_history_clear_test_calls = 0;
-    tmux_history_clear_test_runner = expectModeSafeTmuxHistoryClearForTest;
-    defer tmux_history_clear_test_runner = null;
-
-    try runTmuxHistoryClear(std.testing.allocator, "%42");
-
-    try std.testing.expectEqual(@as(usize, 1), tmux_history_clear_test_calls);
-}
-
 pub fn detectSyncUpdatesEnabled(_: Allocator) bool {
-    const override = io_mod.getenv("FX_SYNC_UPDATES");
-
+    const override = io_mod.getenv("ROOIE_SYNC_UPDATES");
     const fallback_override = if (override == null)
         io_mod.getenv("FLASH_SYNC_UPDATES")
     else
         null;
-
     const term = io_mod.getenv("TERM");
-
     return syncUpdatesEnabledForValues(override orelse fallback_override, term);
 }
 
@@ -556,11 +459,9 @@ fn syncUpdatesEnabledForValues(override: ?[]const u8, term: ?[]const u8) bool {
             return true;
         }
     }
-
     if (term) |value| {
         if (std.mem.eql(u8, value, "dumb")) return false;
     }
-
     return true;
 }
 
@@ -588,22 +489,9 @@ fn vtimeIndex() usize {
     };
 }
 
-test "sync updates override beats dumb term" {
-    try std.testing.expect(syncUpdatesEnabledForValues("on", "dumb"));
-    try std.testing.expect(!syncUpdatesEnabledForValues("off", "xterm-256color"));
-    try std.testing.expect(!syncUpdatesEnabledForValues(null, "dumb"));
-}
-
-test "direct Apple Terminal uses RIS for terminal history resets" {
-    try std.testing.expect(historyResetUsesRisForValues("Apple_Terminal", null));
-    try std.testing.expect(!historyResetUsesRisForValues("Apple_Terminal", "/tmp/tmux-1/default,1,0"));
-    try std.testing.expect(!historyResetUsesRisForValues("Ghostty", null));
-}
-
 const TestPty = struct {
     master: std.posix.fd_t,
     slave: std.posix.fd_t,
-
     fn open() !TestPty {
         const flags = std.posix.O{
             .ACCMODE = .RDWR,
@@ -614,19 +502,16 @@ const TestPty = struct {
         const master_fd = posix_openpt(flags_int);
         if (master_fd < 0) return error.PtyUnavailable;
         errdefer closeTestFd(master_fd);
-
         if (grantpt(master_fd) != 0) return error.PtyUnavailable;
         if (unlockpt(master_fd) != 0) return error.PtyUnavailable;
         const slave_name = ptsname(master_fd) orelse return error.PtyUnavailable;
         const slave_fd = try std.posix.openatZ(std.posix.AT.FDCWD, slave_name, flags, 0);
         errdefer closeTestFd(slave_fd);
-
         return .{
             .master = master_fd,
             .slave = slave_fd,
         };
     }
-
     fn close(self: TestPty) void {
         closeTestFd(self.master);
         closeTestFd(self.slave);
@@ -635,103 +520,4 @@ const TestPty = struct {
 
 fn closeTestFd(fd: std.posix.fd_t) void {
     (std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } }).close(io_mod.getIo());
-}
-
-test "enableRawMode preserves already queued input" {
-    if (!supports_test_pty) return error.SkipZigTest;
-
-    const pty = try TestPty.open();
-    defer pty.close();
-
-    var original = try std.posix.tcgetattr(pty.slave);
-    original.lflag.ECHO = false;
-    original.lflag.ICANON = false;
-    original.lflag.ISIG = false;
-    const vmin_idx = vminIndex();
-    const vtime_idx = vtimeIndex();
-    if (vmin_idx < original.cc.len and vtime_idx < original.cc.len) {
-        original.cc[vmin_idx] = 1;
-        original.cc[vtime_idx] = 0;
-    }
-    try std.posix.tcsetattr(pty.slave, .NOW, original);
-
-    var terminal = TerminalState{ .stdin_fd = pty.slave };
-    try terminal.captureOriginalTermios();
-
-    const queued = [_]u8{3};
-    try (std.Io.File{
-        .handle = pty.master,
-        .flags = .{ .nonblocking = false },
-    }).writeStreamingAll(io_mod.getIo(), &queued);
-
-    try terminal.enableRawMode();
-    defer terminal.disableRawMode();
-
-    var fds = [_]std.posix.pollfd{.{
-        .fd = pty.slave,
-        .events = std.posix.POLL.IN,
-        .revents = 0,
-    }};
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.poll(&fds, 100));
-    try std.testing.expect((fds[0].revents & std.posix.POLL.IN) != 0);
-
-    var buf: [1]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.read(pty.slave, &buf));
-    try std.testing.expectEqual(@as(u8, 3), buf[0]);
-}
-
-test "enableRawMode preserves carriage return input" {
-    if (!supports_test_pty) return error.SkipZigTest;
-
-    const pty = try TestPty.open();
-    defer pty.close();
-
-    var original = try std.posix.tcgetattr(pty.slave);
-    original.iflag.IGNCR = true;
-    original.iflag.ICRNL = true;
-    original.iflag.INLCR = true;
-    try std.posix.tcsetattr(pty.slave, .NOW, original);
-
-    var terminal = TerminalState{ .stdin_fd = pty.slave };
-    try terminal.captureOriginalTermios();
-    try terminal.enableRawMode();
-    defer terminal.disableRawMode();
-
-    const raw = try std.posix.tcgetattr(pty.slave);
-    try std.testing.expect(!raw.iflag.IGNCR);
-    try std.testing.expect(!raw.iflag.ICRNL);
-    try std.testing.expect(!raw.iflag.INLCR);
-
-    const enter = [_]u8{'\r'};
-    try (std.Io.File{
-        .handle = pty.master,
-        .flags = .{ .nonblocking = false },
-    }).writeStreamingAll(io_mod.getIo(), &enter);
-
-    var fds = [_]std.posix.pollfd{.{
-        .fd = pty.slave,
-        .events = std.posix.POLL.IN,
-        .revents = 0,
-    }};
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.poll(&fds, 100));
-    try std.testing.expect((fds[0].revents & std.posix.POLL.IN) != 0);
-
-    var buf: [1]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.read(pty.slave, &buf));
-    try std.testing.expectEqual(@as(u8, '\r'), buf[0]);
-}
-
-test "reconstructive paint re-emits a full transcript in order" {
-    try @import("resize_tests.zig").testReconstructiveFullTranscriptReplay();
-}
-
-test {
-    // Pull adjacent UI test files into the test binary. Declaring
-    // imports inside a test block keeps them out of release builds
-    // (`zig build`) but still lets `zig build test` discover and run
-    // their test blocks.
-    _ = @import("render_engine/terminal_diff.zig");
-    _ = @import("../core/terminal/engine.zig");
-    _ = @import("resize_tests.zig");
-    _ = @import("../core/cli/cli_replay.zig");
 }

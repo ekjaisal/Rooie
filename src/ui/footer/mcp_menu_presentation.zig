@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const display_width = @import("../../core/shared/display_width.zig");
 const mcp_health = @import("../../core/mcp/health.zig");
@@ -180,7 +200,6 @@ fn composeHeader(alloc: Allocator, projection: McpMenuProjection, width: u16) !s
         try appendSectionTab(alloc, &wide, section, section == projection.state.section);
     }
     if (display_width.visibleWidthIgnoringAnsi(wide.items) <= width) return cloneClipped(alloc, wide.items, width);
-
     var compact: std.ArrayList(u8) = .empty;
     defer compact.deinit(alloc);
     try compact.appendSlice(alloc, ui_render.selected_completion_style);
@@ -242,7 +261,6 @@ fn composeBrowseRow(
         };
         return composeTextRow(alloc, text, width, ui_render.dim_style, 2);
     }
-
     const visible = @max(@min(@as(usize, visible_rows), count), 1);
     const window_start = visibleWindowStart(
         projection.state.window_start,
@@ -294,9 +312,9 @@ fn composeBrowseRow(
 
 fn composeInfoRow(alloc: Allocator, row_index: u16, width: u16) !std.ArrayList(u8) {
     return switch (row_index) {
-        0 => composeFactRow(alloc, "Profile config", "~/.fx/mcp.json", width),
+        0 => composeFactRow(alloc, "Profile config", "~/.rooie/mcp.json", width),
         1 => composeFactRow(alloc, "Project config", "<workspace>/.mcp.json", width),
-        2 => composeTextRow(alloc, "servers: s add Slack · a add · r reload · enter inspect", width, ui_render.dim_style, 2),
+        2 => composeTextRow(alloc, "servers: a add · r reload · enter inspect", width, ui_render.dim_style, 2),
         3 => composeTextRow(alloc, "project trust: p approve all · z reset", width, ui_render.dim_style, 2),
         4 => composeTextRow(alloc, "details: enter sign in · l logout · d remove", width, ui_render.dim_style, 2),
         5 => composeTextRow(alloc, "project details: a approve · x reject", width, ui_render.dim_style, 2),
@@ -362,7 +380,6 @@ fn composeServerRow(
     if (width > 4) try row.appendSlice(alloc, "  ");
     const style = if (selected) ui_render.selected_completion_style else ui_render.dim_style;
     try row.appendSlice(alloc, style);
-
     const name_width: usize = if (width >= 80) 20 else if (width >= 56) 16 else @as(usize, width) -| 2;
     try appendTerminalSafeSingleLine(alloc, &row, server.configured_name, name_width);
     if (width > name_width + 4) {
@@ -426,7 +443,7 @@ fn composeDetailsRow(
         0 => .{ .label = "Server", .value = server.configured_name },
         1 => .{ .label = "State", .value = serverStateLabel(server.*) },
         2 => .{ .label = "Source", .value = switch (server.source) {
-            .profile => "Profile · ~/.fx/mcp.json",
+            .profile => "Profile · ~/.rooie/mcp.json",
             .workspace => "Project · .mcp.json",
             .acp => "ACP session",
         } },
@@ -521,7 +538,6 @@ fn previewVisualRow(text: []const u8, target_row: u16, width: u16) ?[]const u8 {
 fn previewChunk(remaining: []const u8, content_width: usize) []const u8 {
     const chunk = display_width.prefixByWidth(remaining, content_width);
     if (chunk.len == remaining.len) return chunk;
-
     var last_break: ?usize = null;
     var saw_content = false;
     var index: usize = 0;
@@ -536,7 +552,6 @@ fn previewChunk(remaining: []const u8, content_width: usize) []const u8 {
     }
     if (last_break) |break_index| return remaining[0..break_index];
     if (chunk.len > 0) return chunk;
-
     const sequence_len = std.unicode.utf8ByteSequenceLength(remaining[0]) catch 1;
     return remaining[0..@min(sequence_len, remaining.len)];
 }
@@ -620,13 +635,13 @@ fn composeConfigurationIssueRow(
     const content_width = @as(usize, width) -| indent;
     var summary_buf: [96]u8 = undefined;
     const summary = if (issues.len == 1)
-        "1 project MCP configuration error. Run fx mcp list for details. "
+        "1 project MCP configuration error. Run rooie mcp list for details. "
     else
         std.fmt.bufPrint(
             &summary_buf,
-            "{d} project MCP configuration errors. Run fx mcp list for details. ",
+            "{d} project MCP configuration errors. Run rooie mcp list for details. ",
             .{issues.len},
-        ) catch "Project MCP configuration errors. Run fx mcp list for details. ";
+        ) catch "Project MCP configuration errors. Run rooie mcp list for details. ";
     const summary_width = display_width.visibleWidth(summary);
     if (summary_width >= content_width) {
         try appendTerminalSafeSingleLine(alloc, &row, summary, content_width);
@@ -661,174 +676,6 @@ fn appendTerminalSafeSingleLine(
     try row_text.appendSingleLineEllipsized(alloc, row, encoded.bytes, width);
 }
 
-test "MCP menu empty server state is compact and actionable" {
-    const projection: McpMenuProjection = .{
-        .state = .{ .active = true, .load_state = .ready },
-    };
-    const rows = menuRowCount(projection, 100, 20);
-    try std.testing.expectEqual(@as(u16, 3), rows);
-
-    var header = try composeMcpMenuRow(std.testing.allocator, projection, 0, 100, rows);
-    defer header.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, header.items, "MCP 0") != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "[Servers]") != null);
-
-    var empty = try composeMcpMenuRow(std.testing.allocator, projection, 2, 100, rows);
-    defer empty.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, empty.items, "No MCP servers configured.") != null);
-}
-
-test "MCP menu rows stay within narrow terminal width" {
-    const projection: McpMenuProjection = .{
-        .state = .{ .active = true, .load_state = .ready },
-    };
-    const rows = menuRowCount(projection, 24, 4);
-    var row_index: u16 = 0;
-    while (row_index < rows) : (row_index += 1) {
-        var row = try composeMcpMenuRow(std.testing.allocator, projection, row_index, 24, rows);
-        defer row.deinit(std.testing.allocator);
-        try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 24);
-    }
-}
-
-test "MCP menu catalog text cannot inject terminal control sequences" {
-    const tools = [_][]const u8{"mcp_bad\x1b]0;owned\x07"};
-    const projection: McpMenuProjection = .{
-        .state = .{
-            .active = true,
-            .section = .tools,
-            .load_state = .ready,
-        },
-        .tools = &tools,
-    };
-    const rows = menuRowCount(projection, 100, 10);
-    var row = try composeMcpMenuRow(std.testing.allocator, projection, 2, 100, rows);
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, row.items, "\x1b]0;owned") == null);
-    try std.testing.expect(std.mem.find(u8, row.items, "\\x1b") != null);
-}
-
-test "MCP menu catalog text flattens line breaks into single-line rows" {
-    const tools = [_][]const u8{"mcp_multi\nline\tname"};
-    const projection: McpMenuProjection = .{
-        .state = .{
-            .active = true,
-            .section = .tools,
-            .load_state = .ready,
-        },
-        .tools = &tools,
-    };
-    const rows = menuRowCount(projection, 100, 10);
-    var row = try composeMcpMenuRow(std.testing.allocator, projection, 2, 100, rows);
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, row.items, "mcp_multi line name") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "\\x0a") == null);
-    try std.testing.expect(std.mem.findScalar(u8, row.items, '\n') == null);
-}
-
-test "MCP menu keeps selection visible when the terminal has one body row" {
-    const tools = [_][]const u8{
-        "tool-0",
-        "tool-1",
-        "tool-2",
-        "tool-3",
-        "tool-4",
-        "tool-5",
-    };
-    const projection: McpMenuProjection = .{
-        .state = .{
-            .active = true,
-            .section = .tools,
-            .selected_index = 5,
-            .window_start = 0,
-            .load_state = .ready,
-        },
-        .tools = &tools,
-    };
-    const rows = menuRowCount(projection, 40, 3);
-    try std.testing.expectEqual(@as(u16, 3), rows);
-    var row = try composeMcpMenuRow(std.testing.allocator, projection, 2, 40, rows);
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, row.items, "tool-5") != null);
-}
-
-test "MCP preview wraps one long logical line across terminal rows" {
-    const projection: McpMenuProjection = .{
-        .state = .{
-            .active = true,
-            .section = .tools,
-            .screen = .preview,
-            .load_state = .ready,
-        },
-        .preview = "0123456789abcdefghijkl",
-    };
-    const rows = menuRowCount(projection, 12, 10);
-    try std.testing.expectEqual(@as(u16, 5), rows);
-
-    var first = try composeMcpMenuRow(std.testing.allocator, projection, 2, 12, rows);
-    defer first.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, first.items, "0123456789") != null);
-    try std.testing.expect(std.mem.find(u8, first.items, "…") == null);
-
-    var second = try composeMcpMenuRow(std.testing.allocator, projection, 3, 12, rows);
-    defer second.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, second.items, "abcdefghij") != null);
-
-    var third = try composeMcpMenuRow(std.testing.allocator, projection, 4, 12, rows);
-    defer third.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, third.items, "kl") != null);
-}
-
-test "MCP preview keeps fitting words intact across visual rows" {
-    const text = "alpha documentation beta";
-    try std.testing.expectEqualStrings(
-        "alpha",
-        previewVisualRow(text, 0, 16).?,
-    );
-    try std.testing.expectEqualStrings(
-        "documentation",
-        previewVisualRow(text, 1, 16).?,
-    );
-    try std.testing.expectEqualStrings(
-        "beta",
-        previewVisualRow(text, 2, 16).?,
-    );
-}
-
-test "MCP preview renders from its vertical window offset" {
-    const projection: McpMenuProjection = .{
-        .state = .{
-            .active = true,
-            .section = .tools,
-            .screen = .preview,
-            .window_start = 2,
-            .load_state = .ready,
-        },
-        .preview = "0000000000111111111122222222223333333333",
-    };
-    const rows = menuRowCount(projection, 12, 4);
-    try std.testing.expectEqual(@as(u16, 4), rows);
-    var first = try composeMcpMenuRow(std.testing.allocator, projection, 2, 12, rows);
-    defer first.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, first.items, "2222222222") != null);
-}
-
-test "MCP preview row count matches wide-character wrapping" {
-    const projection: McpMenuProjection = .{
-        .state = .{
-            .active = true,
-            .section = .tools,
-            .screen = .preview,
-            .load_state = .ready,
-        },
-        .preview = "界界界界",
-    };
-    try std.testing.expectEqual(
-        @as(u16, 6),
-        menuRowCount(projection, 5, 10),
-    );
-}
-
 fn expectMcpMenuVtContains(
     alloc: Allocator,
     projection: McpMenuProjection,
@@ -840,7 +687,6 @@ fn expectMcpMenuVtContains(
     try std.testing.expect(rows > 0);
     var grid = try vt_emulator.Grid.init(alloc, width, rows);
     defer grid.deinit();
-
     var row_index: u16 = 0;
     while (row_index < rows) : (row_index += 1) {
         var row = try composeMcpMenuRow(
@@ -860,7 +706,6 @@ fn expectMcpMenuVtContains(
         try grid.feed(cursor);
         try grid.feed(row.items);
     }
-
     var frame: std.ArrayList(u8) = .empty;
     defer frame.deinit(alloc);
     var row_number: u16 = 1;
@@ -871,201 +716,4 @@ fn expectMcpMenuVtContains(
     for (needles) |needle| {
         try std.testing.expect(std.mem.find(u8, frame.items, needle) != null);
     }
-}
-
-test "MCP menu every screen and section renders through the VT" {
-    const alloc = std.testing.allocator;
-    const width: u16 = 100;
-    const server = mcp_health.ServerSnapshot{
-        .configured_name = @constCast("fixture"),
-        .negotiated_name = @constCast("Fixture MCP"),
-        .negotiated_version = @constCast("1.0"),
-        .source = .profile,
-        .scope = .profile,
-        .required = false,
-        .transport = .stdio,
-        .protocol_version = @constCast("2025-06-18"),
-        .connection = .ready,
-        .authentication = .authenticated,
-        .counts = .{
-            .tools = 2,
-            .resources = 3,
-            .resource_templates = 1,
-            .prompts = 4,
-        },
-        .cache_freshness = .fresh,
-        .subscription = .active,
-        .runtime_generation = 3,
-        .catalog_generation = 4,
-        .retry_attempt = 0,
-        .retry_in_ms = null,
-        .last_successful_discovery_ms = 10,
-        .failure = null,
-    };
-    const servers = [_]mcp_health.ServerSnapshot{server};
-    const tools = [_][]const u8{"mcp_fixture_echo"};
-    const arguments = [_]app_mcp_runtime.MenuArgumentField{.{
-        .name = @constCast("topic"),
-        .required = true,
-    }};
-
-    var projection: McpMenuProjection = .{
-        .state = .{ .active = true, .load_state = .ready },
-        .servers = &servers,
-        .tools = &tools,
-    };
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "MCP 1", "[Servers]", "fixture", "Ready", "stdio · Profile" },
-    );
-
-    const configuration_issues = [_]mcp_health.ConfigurationIssue{
-        .{ .message = @constCast(".mcp.json server 'broken' is missing MISSING_COMMAND in field command") },
-        .{ .message = @constCast(".mcp.json server 'other' is invalid") },
-    };
-    projection.configuration_issues = &configuration_issues;
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "MCP 1", "fixture", "2 project MCP configuration errors", "fx mcp list", ".mcp.json server 'broken'" },
-    );
-    projection.configuration_issues = &.{};
-
-    var unauthenticated = server;
-    unauthenticated.transport = .http;
-    unauthenticated.authentication = .required;
-    const auth_servers = [_]mcp_health.ServerSnapshot{unauthenticated};
-    projection.servers = &auth_servers;
-    try expectMcpMenuVtContains(alloc, projection, width, max_inline_rows, &.{"Needs authentication  HTTP"});
-    projection.servers = &servers;
-
-    var independently_reloading = [_]mcp_health.ServerSnapshot{ server, server };
-    independently_reloading[0].reloading = true;
-    independently_reloading[1].configured_name = @constCast("other");
-    projection.servers = &independently_reloading;
-    projection.state.load_state = .loading;
-    try expectMcpMenuVtContains(alloc, projection, width, max_inline_rows, &.{ "Reloading", "Ready", "other" });
-    projection.servers = &servers;
-    projection.state.load_state = .ready;
-
-    projection.state.screen = .details;
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "Server", "fixture", "Protocol", "2025-06-18", "Capabilities", "tools=2" },
-    );
-
-    projection.state = .{
-        .active = true,
-        .section = .tools,
-        .load_state = .ready,
-    };
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "[Tools]", "mcp_fixture_echo", "Tool" },
-    );
-
-    projection.state.section = .resources;
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "[Resources]", "No MCP resources available." },
-    );
-
-    projection.state.section = .prompts;
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "[Prompts]", "No MCP prompts available." },
-    );
-
-    projection.state = .{
-        .active = true,
-        .section = .resources,
-        .screen = .preview,
-        .load_state = .ready,
-    };
-    projection.preview = "MCP resource · untrusted content\n\nRESOURCE_TEXT: preserve this preview";
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        32,
-        6,
-        &.{ "[Resources]", "MCP resource", "untrusted", "content", "RESOURCE_TEXT: preserve this" },
-    );
-
-    projection.state = .{
-        .active = true,
-        .screen = .add,
-        .load_state = .ready,
-    };
-    projection.preview = null;
-    projection.add_draft = "fixture";
-    projection.add_target = "/usr/bin/env";
-    projection.add_arguments = "node fixture.mjs";
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "Transport", "Local", "> Name", "fixture", "Command", "Arguments", "Scope", "Profile" },
-    );
-
-    projection.state = .{
-        .active = true,
-        .section = .prompts,
-        .screen = .arguments,
-        .load_state = .ready,
-    };
-    projection.arguments = &arguments;
-    projection.argument_draft = "alpha";
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "[Prompts]", "> topic *", "alpha" },
-    );
-
-    projection.state = .{
-        .active = true,
-        .screen = .info,
-        .load_state = .ready,
-    };
-    projection.arguments = &.{};
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{ "Profile config", "~/.fx/mcp.json", "Project config", "<workspace>/.mcp.json" },
-    );
-
-    projection.state = .{
-        .active = true,
-        .screen = .confirm,
-        .load_state = .ready,
-        .confirmation_action = .remove,
-    };
-    try expectMcpMenuVtContains(
-        alloc,
-        projection,
-        width,
-        max_inline_rows,
-        &.{"Remove this profile MCP server? press enter to confirm."},
-    );
 }

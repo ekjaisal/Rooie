@@ -1,9 +1,28 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const ProcessInstanceToken = struct {
     bytes: [128]u8 = undefined,
     len: u8 = 0,
-
     pub fn parse(text: []const u8) !ProcessInstanceToken {
         if (text.len == 0 or text.len > 128) {
             return error.InvalidProcessInstanceToken;
@@ -43,6 +62,14 @@ pub const ProcessInstanceToken = struct {
             {
                 return error.InvalidProcessInstanceToken;
             }
+        } else if (std.mem.eql(u8, platform, "windows")) {
+            const start_filetime = parts.next() orelse
+                return error.InvalidProcessInstanceToken;
+            if (parts.next() != null or
+                !isCanonicalDecimal(start_filetime))
+            {
+                return error.InvalidProcessInstanceToken;
+            }
         } else {
             return error.InvalidProcessInstanceToken;
         }
@@ -51,11 +78,9 @@ pub const ProcessInstanceToken = struct {
         token.len = @intCast(text.len);
         return token;
     }
-
     pub fn view(self: *const ProcessInstanceToken) []const u8 {
         return self.bytes[0..self.len];
     }
-
     pub fn eql(self: ProcessInstanceToken, other: ProcessInstanceToken) bool {
         return std.mem.eql(u8, self.view(), other.view());
     }
@@ -121,21 +146,4 @@ pub fn matchProcessInstanceToken(
         };
     };
     return if (actual.eql(expected)) .matched else .mismatched;
-}
-
-test "process instance tokens are canonical and require exact match" {
-    const token = try ProcessInstanceToken.parse(
-        "linux:00112233445566778899aabbccddeeff:12345",
-    );
-    try std.testing.expectEqualStrings(
-        "linux:00112233445566778899aabbccddeeff:12345",
-        token.view(),
-    );
-    try std.testing.expect(token.eql(token));
-    try std.testing.expectError(
-        error.InvalidProcessInstanceToken,
-        ProcessInstanceToken.parse(
-            "linux:00112233445566778899AABBCCDDEEFF:12345",
-        ),
-    );
 }

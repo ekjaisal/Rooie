@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const server_connection = @import("server_connection.zig");
 const tool_snapshot = @import("tool_snapshot.zig");
 const feature_snapshot = @import("feature_snapshot.zig");
@@ -44,7 +64,6 @@ pub const Context = struct {
     auth_generation: u64,
     requests_seen: std.atomic.Value(usize) = .init(0),
     completion_window_generation: ?u64 = null,
-
     pub fn initHttp(
         catalog_mutex: *std.Io.RwLock,
         completions: *legacy_url_completion.State,
@@ -68,7 +87,6 @@ pub const Context = struct {
             cancel_flag,
         );
     }
-
     pub fn initStdio(
         catalog_mutex: *std.Io.RwLock,
         completions: *legacy_url_completion.State,
@@ -92,7 +110,6 @@ pub const Context = struct {
             cancel_flag,
         );
     }
-
     fn initCommon(
         catalog_mutex: *std.Io.RwLock,
         completions: *legacy_url_completion.State,
@@ -130,7 +147,6 @@ pub const Context = struct {
             .auth_generation = server.auth_generation.load(.acquire),
         };
     }
-
     pub fn sink(self: *Context) ?mcp_contract.ServerRequestSink {
         if (!self.wire.isLegacy() or !self.capabilities.any()) return null;
         return .{
@@ -139,7 +155,6 @@ pub const Context = struct {
             .callback = handleLegacyServerRequest,
         };
     }
-
     pub fn responseObserver(self: *Context) ?mcp_contract.ResponseObserver {
         if (self.wire != .legacy_mcp_2025_11 or
             !self.capabilities.url)
@@ -148,7 +163,6 @@ pub const Context = struct {
         }
         return .{ .context = @ptrCast(self), .callback = observeLegacyResponse };
     }
-
     pub fn completionSink(self: *Context) ?mcp_contract.NotificationSink {
         if (self.wire != .legacy_mcp_2025_11 or self.transport != .http or
             !self.capabilities.url)
@@ -160,7 +174,6 @@ pub const Context = struct {
             .callback = handleLegacyOperationCompletionNotification,
         };
     }
-
     fn source(self: *const Context) tool_subscription.NotificationSource {
         return .{
             .server_name = self.server.config.name,
@@ -169,12 +182,10 @@ pub const Context = struct {
             .auth_generation = self.auth_generation,
         };
     }
-
     fn sourceStateLocked(self: *const Context) legacy_url_completion.SourceState {
         if (self.completions.runtime_generation != self.runtime_generation) return .stale;
         return self.server.legacySourceState(self.connection_generation, self.client_generation, self.auth_generation);
     }
-
     fn registerCandidates(self: *Context, ids: []const []const u8) !void {
         self.catalog_mutex.lockSharedUncancelable(io_mod.getIo());
         defer self.catalog_mutex.unlockShared(io_mod.getIo());
@@ -182,7 +193,6 @@ pub const Context = struct {
         defer self.completions.legacy_url_waiter_mutex.unlock(io_mod.getIo());
         return self.completions.registerCandidatesLocked(self.source(), self.runtime_generation, self.completion_window_generation, ids, self.sourceStateLocked(), operation_control.awakeMillis(io_mod.getIo()));
     }
-
     pub fn beginCompletionWindow(self: *Context) !void {
         if (self.transport != .http or self.responseObserver() == null) return;
         self.catalog_mutex.lockSharedUncancelable(io_mod.getIo());
@@ -192,7 +202,6 @@ pub const Context = struct {
         if (self.sourceStateLocked() != .current) return error.Cancelled;
         self.completion_window_generation = try self.completions.beginWindowLocked(self.source(), self.runtime_generation);
     }
-
     pub fn endCompletionWindow(self: *Context) void {
         const generation = self.completion_window_generation orelse return;
         self.completion_window_generation = null;
@@ -202,7 +211,6 @@ pub const Context = struct {
             generation,
         );
     }
-
     fn sendFrame(self: *Context, alloc: Allocator, frame: []const u8) !void {
         const deadline = self.deadlineTimestamp();
         return switch (self.transport) {
@@ -224,7 +232,6 @@ pub const Context = struct {
             ),
         };
     }
-
     fn bindingCurrent(self: *const Context) !bool {
         const deadline = self.deadlineTimestamp();
         try lockRwSharedUntil(
@@ -242,7 +249,6 @@ pub const Context = struct {
             self.server.auth_generation.load(.acquire) == self.auth_generation and
             self.server.legacyWire() == self.wire;
     }
-
     pub fn inputOrigin(self: *const Context) tool_mcp_runtime.InputOrigin {
         return .{
             .wire = self.wire,
@@ -258,15 +264,12 @@ pub const Context = struct {
             .lifecycle_cancel_flag = self.server.cancellation(),
         };
     }
-
     fn beginInputWait(self: *Context) void {
         self.deadline_gate.pauseUntil(operation_control.timestampMillis(operation_control.elicitationDeadline(io_mod.getIo())));
     }
-
     fn endInputWait(self: *Context) void {
         self.deadline_gate.resumeAt(operation_control.awakeMillis(io_mod.getIo()), self.server.config.operation_timeout_ms);
     }
-
     fn deadlineTimestamp(self: *const Context) std.Io.Clock.Timestamp {
         return .{
             .clock = .awake,
@@ -275,7 +278,6 @@ pub const Context = struct {
             ),
         };
     }
-
     pub fn directTerminal(self: *const Context) ?tool_mcp_runtime.InputCompletion {
         if (self.requests_seen.load(.acquire) == 0) return null;
         const responder = self.responder orelse return null;
@@ -419,7 +421,6 @@ fn handleLegacyServerRequest(
     if (!binding_current) {
         return sendLegacyServerRequestError(context, alloc, id, -32603, "Elicitation owner changed");
     }
-
     var input_requests: std.Io.Writer.Allocating = .init(alloc);
     defer input_requests.deinit();
     try input_requests.writer.writeAll("{\"legacy\":{\"method\":\"elicitation/create\",\"params\":");
@@ -454,7 +455,6 @@ fn handleLegacyServerRequest(
     defer alloc.free(response_json);
     _ = elicitation.validateResponse(alloc, request, response_json, .{}) catch
         return sendLegacyServerRequestError(context, alloc, id, -32603, "Invalid elicitation response");
-
     var frame: std.Io.Writer.Allocating = .init(alloc);
     defer frame.deinit();
     try frame.writer.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
@@ -509,7 +509,6 @@ pub const CatalogGuard = union(enum) {
 pub const Coordination = struct {
     catalog_mutex: *std.Io.RwLock,
     completions: *legacy_url_completion.State,
-
     pub fn registerWaiter(
         self: Coordination,
         server: *McpServer,
@@ -534,7 +533,6 @@ pub const Coordination = struct {
             self.completions.fenceEarlyLegacyUrlCompletionsLocked(waiter);
         }
     }
-
     pub fn interact(
         self: Coordination,
         alloc: Allocator,
@@ -578,7 +576,6 @@ pub const Coordination = struct {
         };
         try self.registerWaiter(server, &waiter);
         defer self.completions.unregisterLegacyUrlWaiter(&waiter);
-
         const consent_responses = try responder.callback(
             responder.context,
             alloc,
@@ -596,14 +593,12 @@ pub const Coordination = struct {
         };
         const consent_decision = elicitation.decideLegacyUrlRetry(consent, .none);
         if (consent_decision != .await_completion) return consent_decision;
-
         if (waiter.signal.status.load(.acquire) == .completed) {
             if (!try self.bindingCurrent(server, waiter.binding, catalog_guard, deadline, cancel_flag)) {
                 return .cancelled;
             }
             return .retry;
         }
-
         if (responder.legacy_url_manual_completion) {
             const completion_responses = try responder.callback(
                 responder.context,
@@ -641,13 +636,11 @@ pub const Coordination = struct {
                 try io_mod.getIo().sleep(.fromMilliseconds(10), .awake);
             }
         }
-
         if (!try self.bindingCurrent(server, waiter.binding, catalog_guard, deadline, cancel_flag)) {
             return .cancelled;
         }
         return .retry;
     }
-
     pub fn bindingCurrent(
         self: Coordination,
         server: *McpServer,

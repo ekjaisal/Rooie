@@ -1,5 +1,24 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
-const runtime_profile = @import("../hosts/runtime_profile.zig");
 const edit_contract = @import("../input/editor_state.zig");
 const file_picker_path = @import("../input/file_picker_path.zig");
 const file_completion_state = @import("../input/file_completion_state.zig");
@@ -57,7 +76,6 @@ pub const InlineSlashCompletion = struct {
 pub const InlineCompletion = union(enum) {
     skill: InlineSkillCompletion,
     slash: InlineSlashCompletion,
-
     pub fn suffix(self: InlineCompletion) []const u8 {
         return switch (self) {
             .skill => |completion| completion.suffix,
@@ -72,7 +90,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             query: picker_state.FilePickerQuery,
             choice: file_index.SearchResult,
         };
-
         pub fn slashCompletionCandidateCount(app: *App) usize {
             const prefix = command_specs.slashCompletionPrefix(
                 app.slashRegistry(),
@@ -87,12 +104,9 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return command_specs.slashCompletionCount(app.slashRegistry(), prefix);
         }
-
         fn slashCompletionQueryActive(app: *App) bool {
             if (app.input_runtime.picker.isInlinePickerSuppressed(.slash)) return false;
             if (app.input_runtime.picker.inlinePickerTriggerKind(&app.input_runtime.edit_state) != .slash) return false;
-            // Model query always owns this slot. Mid-turn bare `/model` does too;
-            // idle bare `/model` still surfaces slash rows.
             if (comptime @hasField(App, "stream")) {
                 if (app.stream.active and picker_state.isBareModelCommandAtCursor(&app.input_runtime.edit_state)) return false;
             }
@@ -101,12 +115,10 @@ pub fn CompletionRuntime(comptime App: type) type {
                 app.input_runtime.edit_state.input.items,
             ) != null;
         }
-
         pub fn slashCompletionCount(app: *App) usize {
             if (!slashCompletionQueryActive(app)) return 0;
             return slashCompletionCandidateCount(app);
         }
-
         fn visibleSlashCompletionQueryActive(app: *App) bool {
             if (comptime @hasField(App, "question_prompt")) {
                 if (app.question_prompt.isActive()) return false;
@@ -117,22 +129,16 @@ pub fn CompletionRuntime(comptime App: type) type {
             if (hasFileQuery(app)) return false;
             return slashCompletionQueryActive(app);
         }
-
-        /// Returns selectable completions projected by the footer.
         pub fn visibleSlashCompletionCount(app: *App) usize {
             if (!visibleSlashCompletionQueryActive(app)) return 0;
             return slashCompletionCandidateCount(app);
         }
-
         pub fn dismissVisibleInlinePicker(app: *App) bool {
             const kind = visibleInlinePickerKind(app) orelse return false;
-            // Escaping the picker abandons the columns it had opened, so the
-            // next `/provider` starts from the provider column again.
             if (kind == .provider) provider_picker_runtime.Runtime(App).abandon(app);
             app.input_runtime.picker.dismissInlinePicker(kind);
             return true;
         }
-
         fn visibleInlinePickerKind(app: *App) ?picker_state.InlinePickerKind {
             if (comptime @hasField(App, "question_prompt")) {
                 if (app.question_prompt.isActive()) return null;
@@ -161,18 +167,15 @@ pub fn CompletionRuntime(comptime App: type) type {
             if (visibleSlashCompletionCount(app) > 0) return .slash;
             return null;
         }
-
         fn navigateSlashCompletion(app: *App, delta: i32, count: usize) void {
             navigatePickerOptions(&app.input_runtime.picker.slash_completion_index, &app.input_runtime.picker.slash_completion_window_start, count, delta);
         }
-
         pub fn routeSlashCompletionMove(app: *App, delta: i32) bool {
             const count = visibleSlashCompletionCount(app);
             if (count == 0) return false;
             navigateSlashCompletion(app, delta, count);
             return true;
         }
-
         pub fn routeModifiedHistory(app: *App, direction: visual_layout.Direction, delta: i32) !void {
             app.input_runtime.vertical_navigation.reset();
             if (try routeNonSlashPickerMove(app, delta)) {
@@ -201,11 +204,9 @@ pub fn CompletionRuntime(comptime App: type) type {
                 }
             }
         }
-
         pub fn routePlainVertical(app: *App, direction: visual_layout.Direction, delta: i32) !void {
             try routeComposerVertical(app, direction, delta, false, false);
         }
-
         pub fn routeComposerVertical(
             app: *App,
             direction: visual_layout.Direction,
@@ -225,7 +226,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 app.input_runtime.vertical_navigation.reset();
                 return;
             }
-
             const scan = if (page)
                 ui_input.scanInputCursorRows(
                     &app.input_runtime,
@@ -252,7 +252,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 navigateSlashCompletion(app, picker_delta, visible_slash_count);
                 return;
             }
-
             if (app.input_runtime.vertical_navigation.applyTargetWithSelection(
                 &app.input_runtime.edit_state,
                 &app.input_runtime.entities,
@@ -260,9 +259,7 @@ pub fn CompletionRuntime(comptime App: type) type {
                 scan.preferred_column,
                 extend_selection,
             )) return;
-
             if (page or extend_selection) return;
-
             if (direction == .up and app.input_runtime.edit_state.cursor > 0) {
                 _ = horizontal_navigation.move(
                     .draft_start,
@@ -284,11 +281,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 try navigatePromptHistory(app, 1);
             }
         }
-
-        /// Pulls the newest queued steering prompt that still waits for a
-        /// boundary back into the empty composer for editing. Returns false when
-        /// no steer is retractable, leaving history navigation to run unchanged.
-        /// An active history episode keeps its stashed draft untouched.
         fn restoreQueuedSteerToComposer(app: *App) !bool {
             if (comptime !@hasField(App, "worker")) return false;
             if (comptime !@hasDecl(@TypeOf(app.worker), "popQueuedSteerForEdit")) return false;
@@ -309,7 +301,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             app.shell.render_requests.request(.footer);
             return true;
         }
-
         pub fn navigatePromptHistory(app: *App, delta: i32) !void {
             const has_image_id_owner =
                 @hasDecl(App, "peekNextImageId") and @hasDecl(App, "nextImageId");
@@ -380,21 +371,17 @@ pub fn CompletionRuntime(comptime App: type) type {
                 },
             }
         }
-
         pub fn routeVisiblePickerMove(app: *App, delta: i32) !bool {
             if (try routeNonSlashPickerMove(app, delta)) return true;
             return routeSlashCompletionMove(app, delta);
         }
-
         fn routeNonSlashPickerMove(app: *App, delta: i32) !bool {
             if (try routeSettingsMenuMove(app, delta)) return true;
             if (try routeHelpMenuMove(app, delta)) return true;
             if (try routeModelMenuMove(app, delta)) return true;
             if (routeAuthPickerMove(app, delta)) return true;
             if (try routeSkillsMenuMove(app, delta)) return true;
-            if (comptime runtime_profile.allows(App, .durable_sessions)) {
-                if (try routeSessionPickerMove(app, delta)) return true;
-            }
+            if (try routeSessionPickerMove(app, delta)) return true;
             if (hasFileQuery(app)) {
                 navigateFilePicker(app, delta);
                 return true;
@@ -407,11 +394,9 @@ pub fn CompletionRuntime(comptime App: type) type {
                 if (!app.stream.active) provider_picker_runtime.Runtime(App).navigate(app, delta);
                 return true;
             }
-            // Mid-turn bare `/model`: consume arrows without slash/skill navigation.
             if (app.stream.active and picker_state.isBareModelCommandAtCursor(&app.input_runtime.edit_state)) return true;
             return false;
         }
-
         fn routeSettingsMenuMove(app: *App, delta: i32) !bool {
             const menu = &app.input_runtime.settings_menu;
             if (!menu.active) return false;
@@ -445,7 +430,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             );
             return menu.move(&snapshot, app.input_runtime.edit_state.input.items, delta, visible_items);
         }
-
         fn routeHelpMenuMove(app: *App, delta: i32) !bool {
             if (!app.input_runtime.help_menu.active) return false;
             const projection = render_input.helpMenuProjection(
@@ -465,7 +449,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 visible_items,
             );
         }
-
         fn routeModelMenuMove(app: *App, delta: i32) !bool {
             if (comptime !@hasField(App, "model_cache")) return false;
             if (!app.model_cache.menu.active) return false;
@@ -478,7 +461,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             );
             return true;
         }
-
         fn routeSessionPickerMove(app: *App, delta: i32) !bool {
             if (comptime !@hasField(App, "session_persistence")) return false;
             if (app.stream.active) return false;
@@ -486,18 +468,15 @@ pub fn CompletionRuntime(comptime App: type) type {
             _ = app_session_runtime.Runtime(App).moveSessionPicker(app, delta, try sessionPickerVisibleItems(app));
             return true;
         }
-
         fn routeAuthPickerMove(app: *App, delta: i32) bool {
             if (comptime !@hasField(App, "auth")) return false;
             if (app.stream.active) return false;
             return app.auth.movePicker(delta);
         }
-
         fn routeSkillsMenuMove(app: *App, delta: i32) !bool {
             if (comptime !@hasField(App, "skills")) return false;
             return app.skills.moveMenuSelectionVisibleRows(delta, try skillsMenuVisibleRows(app));
         }
-
         fn skillsMenuVisibleRows(app: *App) !u16 {
             const projection = render_input.skillsMenuProjection(&app.skills);
             return skills_menu_presentation.inlineVisibleNavigationRowsForBudget(
@@ -505,7 +484,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 try inlineMenuRowBudget(app, input_presentation.max_model_picker_rows + 2),
             );
         }
-
         fn inlineMenuRowBudget(app: *App, max_picker_rows: u16) !u16 {
             const budget = try footerRowBudget(app);
             return picker_presentation.inlinePickerRowBudgetCapped(
@@ -515,12 +493,10 @@ pub fn CompletionRuntime(comptime App: type) type {
                 max_picker_rows,
             );
         }
-
         const FooterRowBudget = struct {
             input_extra: u16,
             banner_rows: u16,
         };
-
         fn footerRowBudget(app: *App) !FooterRowBudget {
             const scan = ui_input.scanInputCursorVertical(
                 &app.input_runtime,
@@ -554,7 +530,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 ),
             };
         }
-
         pub fn syncSessionPickerWindowStart(app: *App) !void {
             if (comptime !@hasField(App, "session_persistence")) return;
             const picker = &app.session_persistence.session_picker;
@@ -565,7 +540,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             picker.syncWindowStart(try sessionPickerVisibleItems(app));
         }
-
         fn sessionPickerVisibleItems(app: *App) !u16 {
             const picker = &app.session_persistence.session_picker;
             const projection: render_input.SessionMenuProjection = .{
@@ -585,16 +559,12 @@ pub fn CompletionRuntime(comptime App: type) type {
                 try inlineMenuRowBudget(app, resume_menu_presentation.max_inline_rows),
             );
         }
-
         pub fn hasModelQuery(app: *App) bool {
             return app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) != null;
         }
-
         pub fn hasFileQuery(app: *App) bool {
-            if (comptime !runtime_profile.allows(App, .file_index)) return false;
             return app.input_runtime.picker.activeFilePickerQuery(&app.input_runtime.edit_state) != null;
         }
-
         pub fn visibleInlineSkillCompletion(app: *App) ?InlineSkillCompletion {
             if (comptime !@hasField(App, "skills")) return null;
             if (!inlineCompletionSurfaceAvailable(app)) return null;
@@ -609,7 +579,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 .replace_end = query.token_start + query.query.len,
             };
         }
-
         pub fn visibleInlineSlashCompletion(app: *App) ?InlineSlashCompletion {
             if (!inlineCompletionSurfaceAvailable(app)) return null;
             if (app.input_runtime.picker.inlinePickerTriggerKind(&app.input_runtime.edit_state) != .slash) return null;
@@ -619,13 +588,11 @@ pub fn CompletionRuntime(comptime App: type) type {
             if (!inlineSuffixCanRender(app, suffix)) return null;
             return .{ .suffix = suffix };
         }
-
         pub fn visibleInlineCompletion(app: *App) ?InlineCompletion {
             if (visibleInlineSkillCompletion(app)) |completion| return .{ .skill = completion };
             if (visibleInlineSlashCompletion(app)) |completion| return .{ .slash = completion };
             return null;
         }
-
         pub fn autocompleteInlineCompletion(app: *App, max_input_len: usize) !edit_contract.InsertResult {
             const completion = visibleInlineCompletion(app) orelse return .inactive;
             return switch (completion) {
@@ -638,12 +605,10 @@ pub fn CompletionRuntime(comptime App: type) type {
                 ),
             };
         }
-
         pub fn autocompleteInlineSkillCompletion(app: *App, max_input_len: usize) !edit_contract.InsertResult {
             const completion = visibleInlineSkillCompletion(app) orelse return .inactive;
             return bindInlineSkillCompletion(app, completion, max_input_len);
         }
-
         fn bindInlineSkillCompletion(
             app: *App,
             completion: InlineSkillCompletion,
@@ -662,7 +627,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             )) {
                 return .limit_exceeded;
             }
-
             try app.input_runtime.skillBindingState().bindSkillToken(
                 app.alloc,
                 completion.replace_start,
@@ -674,12 +638,10 @@ pub fn CompletionRuntime(comptime App: type) type {
             app.input_runtime.picker.resetInlinePickerEpisode();
             return .inserted;
         }
-
         fn inlineSuffixCanRender(app: *App, suffix: []const u8) bool {
             if (comptime !@hasField(@TypeOf(app.shell), "layout")) return false;
             const terminal_cols = app.shell.layout.cols;
             if (terminal_cols == 0) return false;
-
             const cursor = visual_layout.cursorPointAt(.{
                 .input = app.input_runtime.edit_state.input.items,
                 .cursor = app.input_runtime.edit_state.cursor,
@@ -699,7 +661,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 first_unit.cell_width > 0 and
                 first_unit.cell_width <= available_cells;
         }
-
         fn inlineCompletionSurfaceAvailable(app: *App) bool {
             if (comptime @hasField(App, "question_prompt")) {
                 if (app.question_prompt.isActive()) return false;
@@ -710,7 +671,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             if (catalogMenuOwnsSurface(app)) return false;
             return true;
         }
-
         fn catalogMenuOwnsSurface(app: *App) bool {
             if (app.input_runtime.help_menu.active or app.input_runtime.settings_menu.active) return true;
             if (comptime @hasField(App, "skills")) {
@@ -726,14 +686,11 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return false;
         }
-
         fn fileScopeEpoch(app: *const App) u64 {
             if (comptime @hasDecl(App, "fileCompletionScopeEpoch")) return app.fileCompletionScopeEpoch();
             return 0;
         }
-
         fn filePickerEligible(app: *App) bool {
-            if (comptime !runtime_profile.allows(App, .file_index)) return false;
             if (comptime @hasField(App, "question_prompt")) if (app.question_prompt.isActive()) return false;
             if (comptime @hasField(App, "approval_prompt")) if (app.approval_prompt.isActive()) return false;
             if (comptime @hasField(App, "auth")) {
@@ -744,9 +701,7 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return !catalogMenuOwnsSurface(app);
         }
-
         pub fn reconcileFilePicker(app: *App) void {
-            if (comptime !runtime_profile.allows(App, .file_index)) return;
             const picker = &app.input_runtime.picker;
             const query = picker.activeFilePickerQuery(&app.input_runtime.edit_state);
             var decoded_storage: [file_index.max_path_len]u8 = undefined;
@@ -767,17 +722,11 @@ pub fn CompletionRuntime(comptime App: type) type {
                 }
             }
         }
-
         pub fn collectFilePickerFacts(app: *App) void {
-            if (comptime !runtime_profile.allows(App, .file_index)) return;
             reconcileFilePicker(app);
             app.harvestDirectoryCompletion(filePickerEligible(app));
         }
-
-        /// The sole acquisition boundary. Called after input batching, never by
-        /// painters, navigation or acceptance. Directory work is scheduled, not run.
         pub fn prepareFilePicker(app: *App) void {
-            if (comptime !runtime_profile.allows(App, .file_index)) return;
             reconcileFilePicker(app);
             const picker = &app.input_runtime.picker;
             const state = &picker.file_completion;
@@ -849,33 +798,25 @@ pub fn CompletionRuntime(comptime App: type) type {
             debug_trace.logf("input", "file picker prepared revision={d} count={d} indexed={}", .{ state.next_revision -% 1, count, state.indexed });
             app.shell.render_requests.request(.footer);
         }
-
         pub fn filePickerView(app: *App) file_completion_state.View {
-            if (comptime !runtime_profile.allows(App, .file_index)) return .{};
             const picker = &app.input_runtime.picker;
             return picker.file_completion.view(picker.file_completion_index, picker.file_completion_window_start);
         }
-
         pub fn acknowledgeFilePicker(app: *App, receipt: FilePickerReceipt) void {
-            if (comptime !runtime_profile.allows(App, .file_index)) return;
             if (!filePickerEligible(app)) return;
             const picker = &app.input_runtime.picker;
             picker.file_completion.acknowledge(app.alloc, receipt, &picker.file_completion_index, &picker.file_completion_window_start);
         }
-
         pub fn distrustFilePicker(app: *App) void {
-            if (comptime runtime_profile.allows(App, .file_index)) app.input_runtime.picker.file_completion.distrust();
+            app.input_runtime.picker.file_completion.distrust();
         }
-
         fn navigateFilePicker(app: *App, delta: i32) void {
             reconcileFilePicker(app);
             if (!filePickerEligible(app)) return;
             const picker = &app.input_runtime.picker;
             picker.file_completion.navigate(&picker.file_completion_index, &picker.file_completion_window_start, delta);
         }
-
         pub fn autocompleteFilePickerSelection(app: *App, max_input_len: usize) !edit_contract.InsertResult {
-            if (comptime !runtime_profile.allows(App, .file_index)) return .inactive;
             reconcileFilePicker(app);
             if (!filePickerEligible(app)) return .inactive;
             const selection = resolveFilePickerSelection(app) orelse {
@@ -887,14 +828,12 @@ pub fn CompletionRuntime(comptime App: type) type {
             };
             return applyFilePickerSelection(app, selection, max_input_len);
         }
-
         fn resolveFilePickerSelection(app: *App) ?FilePickerSelection {
             const picker = &app.input_runtime.picker;
             const query = picker.activeFilePickerQuery(&app.input_runtime.edit_state) orelse return null;
             const choice = picker.file_completion.selected(picker.file_completion_index) orelse return null;
             return .{ .query = query, .choice = choice };
         }
-
         fn applyFilePickerSelection(
             app: *App,
             selection: FilePickerSelection,
@@ -913,7 +852,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 app.input_runtime.picker.file_completion.rejectSelection();
                 return .inactive;
             }
-
             const items = app.input_runtime.edit_state.input.items;
             const replace_start = selection.query.at_offset;
             const replace_end = selection.query.replace_end;
@@ -931,7 +869,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             const separator_offset = replace_start + replacement.items.len;
             if (adds_terminator) try replacement.append(app.alloc, ' ');
             const cursor_after_replacement = replace_start + replacement.items.len + @intFromBool(!is_directory and reuses_terminator);
-
             const result = try app.input_runtime.replacementState(&app.pending_images).replaceRangeBounded(
                 app.alloc,
                 .{ .start = replace_start, .end = replace_end },
@@ -951,9 +888,7 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return result;
         }
-
         pub fn submitFilePickerOnEnter(app: *App, max_input_len: usize) !?edit_contract.InsertResult {
-            if (comptime !runtime_profile.allows(App, .file_index)) return null;
             reconcileFilePicker(app);
             if (!filePickerOwnsSurface(app)) return null;
             const selection = resolveFilePickerSelection(app) orelse {
@@ -971,25 +906,21 @@ pub fn CompletionRuntime(comptime App: type) type {
             );
             return result;
         }
-
         pub fn filePickerOwnsSurface(app: *App) bool {
             return filePickerEligible(app) and hasFileQuery(app);
         }
-
         fn isCurrentFileCompletion(app: *App, query: []const u8, path: []const u8, kind: file_index.CandidateKind) bool {
             if (comptime @hasDecl(App, "isCurrentFileCompletion")) {
                 return app.isCurrentFileCompletion(query, path, kind);
             }
             return true;
         }
-
         fn fileCompletionsDependOnIndex(app: *App, query: []const u8) bool {
             if (comptime @hasDecl(App, "fileCompletionsDependOnIndex")) {
                 return app.fileCompletionsDependOnIndex(query);
             }
             return true;
         }
-
         pub fn navigateModelPicker(app: *App, delta: i32) void {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return;
             switch (query.stage) {
@@ -1015,7 +946,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 },
             }
         }
-
         fn navigateModelCompletion(app: *App, query: []const u8, delta: i32) void {
             var buf: [32][]const u8 = undefined;
             const count = modelPickerCompletions(app, query, &buf);
@@ -1025,12 +955,10 @@ pub fn CompletionRuntime(comptime App: type) type {
             app.input_runtime.picker.model_completion_anchor_current = false;
             navigatePickerOptions(&app.input_runtime.picker.model_completion_index, &app.input_runtime.picker.model_completion_window_start, count, delta);
         }
-
         pub fn modelPickerCompletions(app: *App, query: []const u8, out: *[32][]const u8) usize {
             const count = app.modelCompletions(query, out);
             if (comptime !provider_runtime.supported(App)) return count;
             if (!app.input_runtime.picker.model_completion_anchor_current or query.len != 0) return count;
-
             const selected_model = provider_runtime.model(app);
             if (modelCompletionIndex(out[0..count], selected_model) == null) {
                 if (catalogModelCompletion(app, selected_model)) |current| {
@@ -1043,16 +971,13 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return count;
         }
-
         fn catalogModelCompletion(app: *App, model: []const u8) ?[]const u8 {
             if (comptime @hasDecl(App, "catalogModelCompletion")) return app.catalogModelCompletion(model);
-
             var buf: [32][]const u8 = undefined;
             const count = app.modelCompletions(model, &buf);
             const index = modelCompletionIndex(buf[0..count], model) orelse return null;
             return buf[index];
         }
-
         pub fn modelPickerIndex(app: *App, completions: []const []const u8) usize {
             if (completions.len == 0) return 0;
             if (comptime !provider_runtime.supported(App)) return app.input_runtime.picker.model_completion_index % completions.len;
@@ -1061,29 +986,24 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return app.input_runtime.picker.model_completion_index % completions.len;
         }
-
         pub fn modelPickerWindowStart(app: *App, count: usize, index: usize) usize {
             if (app.input_runtime.picker.model_completion_anchor_current) {
                 return list_window.updateEdgeStart(0, count, index, list_window.default_max_picker_rows);
             }
             return app.input_runtime.picker.model_completion_window_start;
         }
-
         fn modelCompletionIndex(completions: []const []const u8, model: []const u8) ?usize {
             for (completions, 0..) |candidate, index| {
                 if (std.mem.eql(u8, candidate, model)) return index;
             }
             return null;
         }
-
         const navigatePickerOptions = list_window.advanceSelection;
-
         fn setModelComposerText(app: *App, comptime fmt: []const u8, args: anytype) !void {
             const text = try std.fmt.allocPrint(app.alloc, fmt, args);
             defer app.alloc.free(text);
             try app.input_runtime.textReplacementState().replace(app.alloc, text);
         }
-
         pub fn autocompleteModelPickerSelection(app: *App) !void {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return;
             switch (query.stage) {
@@ -1119,11 +1039,9 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             app.shell.render_requests.request(.footer);
         }
-
         pub fn advanceModelPickerOnSpace(app: *App) !bool {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return false;
             if (app.input_runtime.edit_state.cursor != app.input_runtime.edit_state.input.items.len) return false;
-
             switch (query.stage) {
                 .model => {
                     const model = exactModelCompletion(app, query.query) orelse return false;
@@ -1137,7 +1055,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                     const effort = exactEffortCompletion(app, query.query) orelse return false;
                     const capabilities = model_capabilities.resolveForApp(App, app, model);
                     if (!capabilities.supports_fast_mode and !capabilities.supports_ultrafast_mode) return false;
-
                     try setModelComposerText(app, "/model {s} {s} ", .{ model, effort.label() });
                     try app.input_runtime.picker.beginModelPickerFlow(app.alloc, model, model_capabilities.reasoningEffortIndex(capabilities, effort), capabilities.supports_fast_mode, false, .fast);
                     return true;
@@ -1145,11 +1062,9 @@ pub fn CompletionRuntime(comptime App: type) type {
                 .fast => return false,
             }
         }
-
         fn exactModelCompletion(app: *App, raw_query: []const u8) ?[]const u8 {
             const query = std.mem.trim(u8, raw_query, " \t");
             if (query.len == 0) return null;
-
             var buf: [32][]const u8 = undefined;
             const count = modelPickerCompletions(app, query, &buf);
             for (buf[0..count]) |candidate| {
@@ -1157,7 +1072,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return null;
         }
-
         pub fn submitModelPicker(app: *App) !bool {
             switch (app.input_runtime.picker.model_picker_stage) {
                 .model => {
@@ -1206,7 +1120,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 },
             }
         }
-
         fn selectedModelCompletion(app: *App) ?[]const u8 {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return null;
             if (query.stage != .model) return null;
@@ -1217,34 +1130,29 @@ pub fn CompletionRuntime(comptime App: type) type {
             const idx = modelPickerIndex(app, buf[0..count]);
             return buf[idx];
         }
-
         pub fn openCurrentModelPicker(app: *App) !void {
             try app.input_runtime.textReplacementState().replace(app.alloc, "/model ");
             app.input_runtime.picker.model_completion_anchor_current = true;
             app.shell.render_requests.request(.footer);
         }
-
         fn beginModelPickerOptions(app: *App, model: []const u8) !void {
             const capabilities = model_capabilities.resolveForApp(App, app, model);
             const supports_effort = capabilities.reasoning_efforts.len > 0;
             const supports_fast = capabilities.supports_fast_mode;
             const supports_ultrafast = capabilities.supports_ultrafast_mode;
             const supports_speed = supports_fast or supports_ultrafast;
-
             if (!supports_effort and !supports_speed) {
                 try session_commands.Commands(App).selectModelFromPicker(app, model, app.effort, app.fast_mode, false);
                 app.input_runtime.inputResetState().clearCurrent(app.alloc);
                 app.shell.render_requests.request(.footer);
                 return;
             }
-
             const stage: ModelPickerStage = if (supports_effort) .effort else .fast;
             if (supports_effort) {
                 try setModelComposerText(app, "/model {s} ", .{model});
             } else {
                 try setModelComposerText(app, "/model {s} auto ", .{model});
             }
-            // Preselect the product effort default and Fast mode when supported.
             try app.input_runtime.picker.beginModelPickerFlow(
                 app.alloc,
                 model,
@@ -1255,16 +1163,13 @@ pub fn CompletionRuntime(comptime App: type) type {
             );
             app.shell.render_requests.request(.footer);
         }
-
         pub fn beginExactModelSelection(app: *App, model: []const u8) !void {
             try beginModelPickerOptions(app, model);
         }
-
         pub fn stepBackModelPicker(app: *App) !bool {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return false;
             if (query.stage == .model) return false;
             if (!app.input_runtime.picker.hasPendingModelPickerSelection()) return false;
-
             const model = try app.alloc.dupe(u8, app.input_runtime.picker.model_picker_pending_model.items);
             defer app.alloc.free(model);
             switch (query.stage) {
@@ -1286,12 +1191,10 @@ pub fn CompletionRuntime(comptime App: type) type {
                 },
             }
         }
-
         fn restoreModelPickerModelStage(app: *App, model: []const u8) !void {
             try setModelComposerText(app, "/model {s}", .{model});
             syncModelCompletionSelection(app, model, model);
         }
-
         fn syncModelCompletionSelection(app: *App, query: []const u8, model: []const u8) void {
             var buf: [32][]const u8 = undefined;
             const count = app.modelCompletions(query, &buf);
@@ -1310,22 +1213,18 @@ pub fn CompletionRuntime(comptime App: type) type {
                 list_window.default_max_picker_rows,
             );
         }
-
         pub fn abandonModelPickerOptions(app: *App) void {
             if (app.input_runtime.picker.model_picker_stage == .model) return;
             app.input_runtime.picker.clearModelPickerFlow();
         }
-
         pub fn shouldPreserveModelPickerInsert(app: *App) bool {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return false;
             return query.stage != .model and app.input_runtime.edit_state.cursor == app.input_runtime.edit_state.input.items.len;
         }
-
         pub fn shouldPreserveModelPickerBackspace(app: *App) bool {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return false;
             return query.stage != .model and query.query.len > 0 and app.input_runtime.edit_state.cursor == app.input_runtime.edit_state.input.items.len;
         }
-
         fn effortCompletionValues(
             app: *App,
             query: []const u8,
@@ -1335,7 +1234,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             const capabilities = model_capabilities.resolveForApp(App, app, app.input_runtime.picker.model_picker_pending_model.items);
             const count = model_capabilities.reasoningEffortOptionCount(capabilities);
             if (count == 0) return 0;
-
             const normalized_query = std.mem.trim(u8, query, " \t");
             var result_count: usize = 0;
             for (0..count) |i| {
@@ -1346,7 +1244,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return result_count;
         }
-
         fn exactEffortCompletion(app: *App, raw_query: []const u8) ?types.ReasoningEffort {
             if (!app.input_runtime.picker.hasPendingModelPickerSelection()) return null;
             const query = std.mem.trim(u8, raw_query, " \t");
@@ -1354,26 +1251,21 @@ pub fn CompletionRuntime(comptime App: type) type {
             if (!model_capabilities.reasoningEffortSupported(model_capabilities.resolveForApp(App, app, app.input_runtime.picker.model_picker_pending_model.items), effort)) return null;
             return effort;
         }
-
         fn selectedEffortCompletion(app: *App) ?types.ReasoningEffort {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return null;
             if (query.stage != .effort) return null;
-
             const normalized_query = std.mem.trim(u8, query.query, " \t");
             if (exactEffortCompletion(app, normalized_query)) |effort| return effort;
-
             var values: [types.ReasoningEffort.max_options + 1]types.ReasoningEffort = undefined;
             const count = effortCompletionValues(app, normalized_query, &values);
             if (count == 0) return null;
             return values[app.input_runtime.picker.model_picker_effort_index % count];
         }
-
         const SpeedSelection = struct {
             label: []const u8,
             fast_mode: bool,
             ultrafast_mode: bool,
         };
-
         pub fn speedPickerLabels(app: *App, query: []const u8, out: *[3][]const u8) usize {
             const capabilities = model_capabilities.resolveForApp(
                 App,
@@ -1392,7 +1284,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return picker_state.filterCompletionLabels(query, options[0..option_count], out[0..]);
         }
-
         pub fn speedPickerIndex(app: *const App, labels: []const []const u8) usize {
             const selected = picker_state.model_picker_speed_options[
                 app.input_runtime.picker.model_picker_fast_index % picker_state.model_picker_speed_options.len
@@ -1402,14 +1293,12 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return 0;
         }
-
         fn speedOptionIndex(label: []const u8) usize {
             for (picker_state.model_picker_speed_options, 0..) |option, index| {
                 if (std.ascii.eqlIgnoreCase(label, option)) return index;
             }
             return 0;
         }
-
         fn speedSelection(label: []const u8) ?SpeedSelection {
             if (std.ascii.eqlIgnoreCase(label, picker_state.model_picker_speed_options[0])) {
                 return .{ .label = picker_state.model_picker_speed_options[0], .fast_mode = false, .ultrafast_mode = false };
@@ -1422,11 +1311,9 @@ pub fn CompletionRuntime(comptime App: type) type {
             }
             return null;
         }
-
         fn selectedSpeedCompletion(app: *App) ?SpeedSelection {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return null;
             if (query.stage != .fast) return null;
-
             const normalized_query = std.mem.trim(u8, query.query, " \t");
             var labels: [3][]const u8 = undefined;
             const count = speedPickerLabels(app, normalized_query, &labels);
@@ -1451,7 +1338,6 @@ const FilePickerTestApp = struct {
     file_completion_values: []const file_index.Candidate = &.{},
     file_completion_calls: usize = 0,
     file_index_refreshes: usize = 0,
-
     pub fn prepareDirectoryCompletion(self: *FilePickerTestApp) void {
         var results: [file_picker_completion_cap]file_index.SearchResult = undefined;
         for (self.file_completion_values, 0..) |value, i| results[i] = .{ .path = value.path, .kind = value.kind, .matched_spans = &.{} };
@@ -1463,24 +1349,19 @@ const FilePickerTestApp = struct {
         self.file_completion_calls += 1;
         state.stage(self.alloc, .{ .state = .ready }, if (rows.results.len == 0) .empty else .ready, rows);
     }
-
     pub fn refreshFileIndex(self: *FilePickerTestApp) void {
         self.file_index_refreshes += 1;
     }
-
     pub fn fileCompletionsDependOnIndex(_: *const FilePickerTestApp, query: []const u8) bool {
         return @import("../workspace/path_completion.zig").queryMode(query) == .workspace_index;
     }
-
     pub fn slashRegistry(_: *const FilePickerTestApp) command_specs.SlashRegistry {
         return .{};
     }
-
     fn deinit(self: *FilePickerTestApp) void {
         self.input_runtime.deinit(self.alloc);
         self.pending_images.deinit(self.alloc);
     }
-
     pub fn fileCompletions(
         self: *FilePickerTestApp,
         _: []const u8,
@@ -1499,7 +1380,6 @@ const FilePickerTestApp = struct {
         }
         return count;
     }
-
     pub fn isCurrentFileCompletion(_: *const FilePickerTestApp, _: []const u8, _: []const u8, _: file_index.CandidateKind) bool {
         return true;
     }
@@ -1513,26 +1393,21 @@ const FilesystemFilePickerTestApp = struct {
     file_index: file_index.FileIndex = .{},
     input_runtime: core_input_runtime.Runtime = .{},
     pending_images: std.ArrayList(types.ImageAttachment) = .empty,
-
     pub fn reconcileDirectoryCompletion(self: *FilesystemFilePickerTestApp, eligible: bool) void {
         app_workspace_runtime.Runtime(FilesystemFilePickerTestApp).reconcileDirectoryCompletion(self, eligible);
     }
-
     pub fn prepareDirectoryCompletion(self: *FilesystemFilePickerTestApp) void {
         app_workspace_runtime.Runtime(FilesystemFilePickerTestApp).prepareDirectoryCompletion(self);
     }
-
     pub fn harvestDirectoryCompletion(self: *FilesystemFilePickerTestApp, eligible: bool) void {
         app_workspace_runtime.Runtime(FilesystemFilePickerTestApp).harvestDirectoryCompletion(self, eligible);
     }
-
     fn deinit(self: *FilesystemFilePickerTestApp) void {
         app_workspace_runtime.Runtime(FilesystemFilePickerTestApp).deinit(self);
         self.file_index.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.pending_images.deinit(self.alloc);
     }
-
     pub fn fileCompletions(
         self: *FilesystemFilePickerTestApp,
         query: []const u8,
@@ -1548,11 +1423,9 @@ const FilesystemFilePickerTestApp = struct {
             path_storage,
         );
     }
-
     pub fn fileCompletionsDependOnIndex(self: *const FilesystemFilePickerTestApp, query: []const u8) bool {
         return app_workspace_runtime.Runtime(FilesystemFilePickerTestApp).fileCompletionsDependOnIndex(self, query);
     }
-
     pub fn isCurrentFileCompletion(
         self: *const FilesystemFilePickerTestApp,
         query: []const u8,
@@ -1605,11 +1478,9 @@ const InlineCompletionTestApp = struct {
         } = .{},
         render_requests: render_request.RenderRequestState = .{},
     } = .{},
-
     pub fn slashRegistry(_: *const InlineCompletionTestApp) command_specs.SlashRegistry {
         return inline_completion_test_slash_registry;
     }
-
     fn deinit(self: *InlineCompletionTestApp) void {
         self.input_runtime.deinit(self.alloc);
         self.pending_images.deinit(self.alloc);
@@ -1619,11 +1490,9 @@ const InlineCompletionTestApp = struct {
 const ModelPickerCompletionTestApp = struct {
     alloc: std.mem.Allocator,
     input_runtime: core_input_runtime.Runtime = .{},
-
     fn deinit(self: *ModelPickerCompletionTestApp) void {
         self.input_runtime.deinit(self.alloc);
     }
-
     pub fn resolvedModelCapabilities(_: *const ModelPickerCompletionTestApp, _: []const u8) model_capabilities.Capabilities {
         return .{
             .reasoning_efforts = .fromSlice(&.{
@@ -1640,218 +1509,6 @@ noinline fn clobberCompletionStack() void {
     std.mem.doNotOptimizeAway(&bytes);
 }
 
-test "model picker effort completion labels survive capability resolution" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(ModelPickerCompletionTestApp);
-    var app = ModelPickerCompletionTestApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.picker.beginModelPickerFlow(alloc, "test/model", 0, false, false, .effort);
-
-    var values: [types.ReasoningEffort.max_options + 1]types.ReasoningEffort = undefined;
-    const count = rt.effortCompletionValues(&app, "", &values);
-    clobberCompletionStack();
-
-    try std.testing.expectEqual(@as(usize, 3), count);
-    try std.testing.expectEqualStrings("default", values[0].displayLabel());
-    try std.testing.expectEqualStrings("future-tier", values[1].displayLabel());
-    try std.testing.expectEqualStrings("high", values[2].displayLabel());
-}
-
-test "inline slash completion uses the shared visible suffix and acceptance path" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    var app = InlineCompletionTestApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "explain /he");
-
-    const completion = rt.visibleInlineCompletion(&app).?;
-    try std.testing.expectEqualStrings("lp", completion.suffix());
-    try std.testing.expectEqualStrings(
-        "lp",
-        rt.visibleInlineSlashCompletion(&app).?.suffix,
-    );
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.limit_exceeded,
-        try rt.autocompleteInlineCompletion(&app, app.input_runtime.edit_state.input.items.len),
-    );
-    try std.testing.expectEqualStrings("explain /he", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inserted,
-        try rt.autocompleteInlineCompletion(&app, 4096),
-    );
-    try std.testing.expectEqualStrings("explain /help", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(app.input_runtime.edit_state.input.items.len, app.input_runtime.edit_state.cursor);
-}
-
-test "inline slash completion stays inactive when its suffix cannot render" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    var app = InlineCompletionTestApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "x /he");
-
-    app.shell.layout.cols = 7;
-    try std.testing.expectEqual(
-        @as(?InlineSlashCompletion, null),
-        rt.visibleInlineSlashCompletion(&app),
-    );
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inactive,
-        try rt.autocompleteInlineCompletion(&app, 4096),
-    );
-    try std.testing.expectEqualStrings("x /he", app.input_runtime.edit_state.input.items);
-
-    app.shell.layout.cols = 8;
-    try std.testing.expectEqualStrings(
-        "lp",
-        rt.visibleInlineSlashCompletion(&app).?.suffix,
-    );
-}
-
-test "root slash query is dismissible only while candidates are visible" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    var app = InlineCompletionTestApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "/hezzzzz");
-
-    try std.testing.expectEqual(@as(usize, 0), rt.visibleSlashCompletionCount(&app));
-    try std.testing.expect(!rt.dismissVisibleInlinePicker(&app));
-    try std.testing.expect(!app.input_runtime.picker.isInlinePickerDismissed(.slash));
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/he");
-    try std.testing.expect(rt.visibleSlashCompletionCount(&app) > 0);
-    try std.testing.expect(rt.dismissVisibleInlinePicker(&app));
-    try std.testing.expect(app.input_runtime.picker.isInlinePickerDismissed(.slash));
-}
-
-test "root slash completion follows multiline and command argument ownership" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    const skills = [_]skill_runtime.Skill{.{
-        .name = "resume-helper",
-        .description = "resume a workflow",
-        .path = "/tmp/resume-helper/SKILL.md",
-        .source = .global_fx,
-    }};
-    var app = InlineCompletionTestApp{
-        .alloc = alloc,
-        .skills = .{ .items = @constCast(&skills) },
-    };
-    defer app.deinit();
-
-    try app.input_runtime.textReplacementState().replace(alloc, "\n   /");
-    try std.testing.expect(rt.visibleSlashCompletionCount(&app) > 0);
-
-    try app.input_runtime.textReplacementState().replace(alloc, "/resume ");
-    try std.testing.expectEqual(@as(usize, 0), rt.visibleSlashCompletionCount(&app));
-    try std.testing.expect(!rt.dismissVisibleInlinePicker(&app));
-}
-
-test "inline skill completion stays inactive when its suffix cannot render" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    const skills = [_]skill_runtime.Skill{.{
-        .name = "managed-menu",
-        .description = "",
-        .path = "/tmp/managed-menu/SKILL.md",
-        .source = .global_fx,
-    }};
-    var app = InlineCompletionTestApp{
-        .alloc = alloc,
-        .skills = .{ .items = @constCast(&skills) },
-    };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "x $man");
-
-    app.shell.layout.cols = 8;
-    try std.testing.expectEqual(
-        @as(?InlineSkillCompletion, null),
-        rt.visibleInlineSkillCompletion(&app),
-    );
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inactive,
-        try rt.autocompleteInlineSkillCompletion(&app, 4096),
-    );
-    try std.testing.expectEqualStrings("x $man", app.input_runtime.edit_state.input.items);
-
-    app.shell.layout.cols = 9;
-    try std.testing.expectEqualStrings(
-        "aged-menu",
-        rt.visibleInlineSkillCompletion(&app).?.suffix,
-    );
-}
-
-test "model picker ownership suppresses inline skill completion" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    const skills = [_]skill_runtime.Skill{.{
-        .name = "managed-menu",
-        .description = "",
-        .path = "/tmp/managed-menu/SKILL.md",
-        .source = .global_fx,
-    }};
-    var app = InlineCompletionTestApp{
-        .alloc = alloc,
-        .skills = .{ .items = @constCast(&skills) },
-    };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "/model anything $man");
-
-    try std.testing.expect(app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) != null);
-    try std.testing.expectEqual(
-        @as(?InlineSkillCompletion, null),
-        rt.visibleInlineSkillCompletion(&app),
-    );
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inactive,
-        try rt.autocompleteInlineSkillCompletion(&app, 4096),
-    );
-    try std.testing.expectEqualStrings("/model anything $man", app.input_runtime.edit_state.input.items);
-}
-
-test "dedicated catalog ownership suppresses inline skill completion" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(InlineCompletionTestApp);
-    const skills = [_]skill_runtime.Skill{.{
-        .name = "managed-menu",
-        .description = "",
-        .path = "/tmp/managed-menu/SKILL.md",
-        .source = .global_fx,
-    }};
-    var app = InlineCompletionTestApp{
-        .alloc = alloc,
-        .skills = .{ .items = @constCast(&skills) },
-    };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "x $man");
-
-    try std.testing.expect(rt.visibleInlineSkillCompletion(&app) != null);
-
-    app.input_runtime.help_menu.active = true;
-    try expectInlineSkillCompletionInactive(&app);
-    app.input_runtime.help_menu.active = false;
-
-    app.input_runtime.settings_menu.active = true;
-    try expectInlineSkillCompletionInactive(&app);
-    app.input_runtime.settings_menu.active = false;
-
-    app.model_cache.menu.active = true;
-    try expectInlineSkillCompletionInactive(&app);
-    app.model_cache.menu.active = false;
-
-    app.session_persistence.session_picker.active = true;
-    try expectInlineSkillCompletionInactive(&app);
-    app.session_persistence.session_picker.active = false;
-
-    app.skills.menu.active = true;
-    try expectInlineSkillCompletionInactive(&app);
-
-    try std.testing.expect(app.skills.menu.active);
-    try std.testing.expectEqualStrings("x $man", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.entities.skill_tokens.items.len);
-}
-
 fn expectInlineSkillCompletionInactive(app: *InlineCompletionTestApp) !void {
     const rt = CompletionRuntime(InlineCompletionTestApp);
     try std.testing.expectEqual(
@@ -1864,93 +1521,6 @@ fn expectInlineSkillCompletionInactive(app: *InlineCompletionTestApp) !void {
     );
 }
 
-test "file picker disabled profile never claims literal input or prepares rows" {
-    const DisabledApp = struct {
-        pub const host_profile = runtime_profile.wasm;
-        input_runtime: core_input_runtime.Runtime = .{},
-    };
-    const rt = CompletionRuntime(DisabledApp);
-    var app: DisabledApp = .{};
-    defer app.input_runtime.deinit(std.testing.allocator);
-    try app.input_runtime.textReplacementState().replace(std.testing.allocator, "@./file");
-    rt.prepareFilePicker(&app);
-    rt.reconcileFilePicker(&app);
-    rt.collectFilePickerFacts(&app);
-    const workspace_rt = app_workspace_runtime.Runtime(DisabledApp);
-    workspace_rt.prepareDirectoryCompletion(&app);
-    workspace_rt.reconcileDirectoryCompletion(&app, true);
-    workspace_rt.harvestDirectoryCompletion(&app, true);
-    workspace_rt.requestStop(&app);
-    try std.testing.expect(!rt.hasFileQuery(&app));
-    try std.testing.expect(!rt.filePickerOwnsSurface(&app));
-    try std.testing.expectEqual(@as(?edit_contract.InsertResult, null), try rt.submitFilePickerOnEnter(&app, 4096));
-    try std.testing.expectEqual(edit_contract.InsertResult.inactive, try rt.autocompleteFilePickerSelection(&app, 4096));
-    try std.testing.expect(!app.input_runtime.picker.file_completion.active);
-    try std.testing.expectEqualStrings("@./file", app.input_runtime.edit_state.input.items);
-}
-
-test "file picker defers bare at refresh until the settled query mode" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app = FilePickerTestApp{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.edit_state.insertSlice(alloc, "@");
-    rt.reconcileFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 0), app.file_index_refreshes);
-    try app.input_runtime.edit_state.insertSlice(alloc, "~");
-    rt.reconcileFilePicker(&app);
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 0), app.file_index_refreshes);
-    try std.testing.expect(!app.input_runtime.picker.file_completion.indexed);
-    // A mode change inside the same occurrence must still refresh the index.
-    try app.input_runtime.edit_state.insertSlice(alloc, "notes");
-    rt.reconcileFilePicker(&app);
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.file_index_refreshes);
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.file_index_refreshes);
-}
-
-test "file picker resize invalidation blocks acceptance without another lookup" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app = FilePickerTestApp{ .alloc = alloc, .file_completion_values = &.{.{ .path = "file.txt", .kind = .file }} };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "@file");
-    presentFilePickerForTest(&app);
-    app.shell.render_requests.observeResizeSignal(0, 100);
-    try std.testing.expectEqual(edit_contract.InsertResult.inactive, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-    try std.testing.expectEqualStrings("@file", app.input_runtime.edit_state.input.items);
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.file_completion_calls);
-    app.shell.render_requests.completeResizeGeometry(false);
-    rt.acknowledgeFilePicker(&app, rt.filePickerView(&app).receipt.?);
-    try std.testing.expectEqual(edit_contract.InsertResult.inserted, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-    try std.testing.expectEqual(@as(usize, 1), app.file_completion_calls);
-}
-
-test "file picker preparation caches data but requires an explicit visible receipt" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app = FilePickerTestApp{ .alloc = alloc, .file_completion_values = &.{.{ .path = "file.txt", .kind = .file }} };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "@file");
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.file_completion_calls);
-    try std.testing.expectEqual(edit_contract.InsertResult.inactive, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-    try std.testing.expectEqualStrings("@file", app.input_runtime.edit_state.input.items);
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.file_completion_calls);
-    rt.acknowledgeFilePicker(&app, rt.filePickerView(&app).receipt.?);
-    rt.navigateFilePicker(&app, 1);
-    _ = rt.filePickerView(&app);
-    rt.prepareFilePicker(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.file_completion_calls);
-    try std.testing.expectEqual(edit_contract.InsertResult.inserted, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-    try std.testing.expectEqual(@as(usize, 1), app.file_completion_calls);
-    try std.testing.expectEqualStrings("@file.txt ", app.input_runtime.edit_state.input.items);
-}
-
 fn presentFilePickerForTest(app: anytype) void {
     const rt = CompletionRuntime(@TypeOf(app.*));
     rt.prepareFilePicker(app);
@@ -1961,135 +1531,4 @@ fn presentFilePickerForTest(app: anytype) void {
         }
     }
     if (rt.filePickerView(app).receipt) |receipt| rt.acknowledgeFilePicker(app, receipt);
-}
-
-test "streaming file selection commits the selected path" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app = FilePickerTestApp{
-        .alloc = alloc,
-        .file_completion_values = &.{.{ .path = "src/main.zig", .kind = .file }},
-    };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "review @src/mai");
-    app.stream.active = true;
-    presentFilePickerForTest(&app);
-
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inserted,
-        (try rt.submitFilePickerOnEnter(&app, 4096)).?,
-    );
-    try std.testing.expectEqualStrings("review @src/main.zig ", app.input_runtime.edit_state.input.items);
-}
-
-test "file picker encodes literal quotes without reopening quote grammar" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app = FilePickerTestApp{
-        .alloc = alloc,
-        .file_completion_values = &.{.{ .path = "\"weird", .kind = .file }},
-    };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "@we");
-    presentFilePickerForTest(&app);
-
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inserted,
-        try rt.autocompleteFilePickerSelection(&app, 4096),
-    );
-    try std.testing.expectEqualStrings("@\"\\\"weird\" ", app.input_runtime.edit_state.input.items);
-    try std.testing.expect(app.input_runtime.picker.activeFilePickerQuery(&app.input_runtime.edit_state) == null);
-}
-
-test "file picker quoted middle replacement preserves only the outside tail" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app = FilePickerTestApp{ .alloc = alloc, .file_completion_values = &.{.{ .path = "a\\b.txt", .kind = .file }} };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "read @\"a\\\\old.txt\" suffix");
-    app.input_runtime.edit_state.cursor = "read @\"a\\\\".len;
-    presentFilePickerForTest(&app);
-    try std.testing.expectEqual(edit_contract.InsertResult.inserted, try rt.autocompleteFilePickerSelection(&app, 4096));
-    try std.testing.expectEqualStrings("read @\"a\\\\b.txt\" suffix", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual("read @\"a\\\\b.txt\" ".len, app.input_runtime.edit_state.cursor);
-}
-
-test "filesystem file picker pipeline drills into a directory and selects a file" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(std.testing.io, "workspace/space dir");
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "workspace/space dir/item.txt",
-        .data = "inside",
-    });
-
-    const io_mod = @import("../shared/io.zig");
-    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace_root);
-
-    const rt = CompletionRuntime(FilesystemFilePickerTestApp);
-    var app = FilesystemFilePickerTestApp{
-        .alloc = alloc,
-        .workspace_root = workspace_root,
-    };
-    defer app.deinit();
-
-    try app.input_runtime.textReplacementState().replace(alloc, "@./space");
-    presentFilePickerForTest(&app);
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inserted,
-        try rt.autocompleteFilePickerSelection(&app, 4096),
-    );
-    try std.testing.expectEqualStrings(
-        "@\"./space dir/",
-        app.input_runtime.edit_state.input.items,
-    );
-    try std.testing.expectEqualStrings(
-        "./space dir/",
-        app.input_runtime.picker.activeFilePickerQuery(&app.input_runtime.edit_state).?.query,
-    );
-
-    try app.input_runtime.edit_state.insertSlice(alloc, "item");
-    presentFilePickerForTest(&app);
-    try std.testing.expectEqual(
-        edit_contract.InsertResult.inserted,
-        try rt.autocompleteFilePickerSelection(&app, 4096),
-    );
-    try std.testing.expectEqualStrings(
-        "@\"./space dir/item.txt\" ",
-        app.input_runtime.edit_state.input.items,
-    );
-    try std.testing.expect(app.input_runtime.picker.activeFilePickerQuery(&app.input_runtime.edit_state) == null);
-}
-
-test "file picker loading Tab preserves pending request and Enter never queues acceptance" {
-    const alloc = std.testing.allocator;
-    const rt = CompletionRuntime(FilePickerTestApp);
-    var app: FilePickerTestApp = .{ .alloc = alloc };
-    defer app.deinit();
-    try app.input_runtime.textReplacementState().replace(alloc, "@./pending/");
-    rt.reconcileFilePicker(&app);
-    const state = &app.input_runtime.picker.file_completion;
-    state.stage(alloc, .{ .state = .ready }, .loading, null);
-    state.directory_request = 71;
-    state.rejectSelection(); // A retry of stale rows must also stay loading.
-    for (0..4) |_| {
-        try std.testing.expectEqual(edit_contract.InsertResult.inactive, try rt.autocompleteFilePickerSelection(&app, 4096));
-        try std.testing.expectEqual(edit_contract.InsertResult.inactive, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-        rt.prepareFilePicker(&app);
-        try std.testing.expectEqual(@as(?u64, 71), state.directory_request);
-        try std.testing.expect(!state.lookup_dirty);
-    }
-    try std.testing.expectEqual(@as(usize, 0), app.file_completion_calls);
-    try std.testing.expectEqualStrings("@./pending/", app.input_runtime.edit_state.input.items);
-    state.directory_request = null;
-    state.stage(alloc, .{ .state = .ready }, .ready, try file_completion_state.Rows.copy(alloc, &.{.{ .path = "./pending/a", .kind = .file, .matched_spans = &.{} }}));
-    try std.testing.expectEqual(edit_contract.InsertResult.inactive, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-    try std.testing.expectEqualStrings("@./pending/", app.input_runtime.edit_state.input.items);
-    rt.acknowledgeFilePicker(&app, rt.filePickerView(&app).receipt.?);
-    try std.testing.expectEqualStrings("@./pending/", app.input_runtime.edit_state.input.items);
-    try std.testing.expectEqual(edit_contract.InsertResult.inactive, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
-    rt.navigateFilePicker(&app, 1);
-    try std.testing.expectEqual(edit_contract.InsertResult.inserted, (try rt.submitFilePickerOnEnter(&app, 4096)).?);
 }

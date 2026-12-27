@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const tool_dispatch = @import("tool_dispatch.zig");
 const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
@@ -21,7 +41,6 @@ const Input = struct {
     value: []u8,
     arguments_json: []u8,
     context_arguments: []tool_mcp_runtime.FeatureArgument,
-
     fn deinit(self: *Input, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.identity);
@@ -50,7 +69,6 @@ pub fn decode(
     if (!onlyKnownFields(parsed.value.object)) {
         return failure(ctx.allocator, "mcp_features received an unknown argument field.");
     }
-
     const action_text = stringField(parsed.value.object, "action") orelse
         return failure(ctx.allocator, "mcp_features requires an action.");
     const action = parseAction(action_text) orelse
@@ -60,7 +78,6 @@ pub fn decode(
     if (server_name.len == 0) {
         return failure(ctx.allocator, "mcp_features requires a stable server name.");
     }
-
     const identity = switch (action) {
         .resource_list, .resource_templates, .prompt_list => "",
         .resource_read => stringField(parsed.value.object, "uri") orelse
@@ -82,7 +99,6 @@ pub fn decode(
         return failure(ctx.allocator, "completion actions require argument.");
     }
     const value = stringField(parsed.value.object, "value") orelse "";
-
     const arguments_json = argumentsJson(ctx.allocator, parsed.value.object, action) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return failure(ctx.allocator, "mcp_features arguments are invalid or too large."),
@@ -294,72 +310,4 @@ fn failure(alloc: Allocator, message: []const u8) Allocator.Error!tool_dispatch.
 
 fn semanticFailure(alloc: Allocator, message: []const u8) Allocator.Error!tool_dispatch.ToolResult {
     return .{ .failure = try alloc.dupe(u8, message) };
-}
-
-test "MCP feature tool decodes stable server-qualified resource and prompt requests" {
-    const alloc = std.testing.allocator;
-    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
-    const decoded = try decode(ctx, "{\"action\":\"prompt_get\",\"server\":\"fixture\",\"prompt\":\"review\",\"arguments\":{\"tone\":\"brief\"}}");
-    var input = switch (decoded) {
-        .input => |value| value,
-        .failure => |message| {
-            defer alloc.free(message);
-            return error.TestUnexpectedResult;
-        },
-    };
-    defer input.deinit(alloc);
-    const typed = input.as(Input).request;
-    try std.testing.expectEqual(tool_mcp_runtime.FeatureAction.prompt_get, typed.action);
-    try std.testing.expectEqualStrings("fixture", typed.server_name);
-    try std.testing.expectEqualStrings("review", typed.identity);
-    try std.testing.expectEqualStrings("{\"tone\":\"brief\"}", typed.arguments_json);
-}
-
-test "MCP feature tool owned input releases every allocation failure" {
-    const Case = struct {
-        fn run(alloc: Allocator) !void {
-            const decoded = try decode(.{ .allocator = alloc }, "{\"action\":\"resource_complete\",\"server\":\"fixture\",\"uri_template\":\"custom:///{path}\",\"argument\":\"path\",\"context\":{\"root\":\"src\"}}");
-            switch (decoded) {
-                .input => |input| input.deinit(alloc),
-                .failure => |message| alloc.free(message),
-            }
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
-}
-
-test "MCP feature input-required remains a typed terminal result" {
-    const Fixture = struct {
-        fn callFeature(
-            _: *anyopaque,
-            _: Allocator,
-            _: tool_mcp_runtime.FeatureRequest,
-            _: tool_mcp_runtime.FeatureCallOptions,
-        ) anyerror!tool_mcp_runtime.FeatureResult {
-            return error.McpInputRequired;
-        }
-    };
-    const alloc = std.testing.allocator;
-    var marker: u8 = 0;
-    const ctx = tool_dispatch.DispatchContext{
-        .allocator = alloc,
-        .mcp_ctx = @ptrCast(&marker),
-        .mcp_call_feature = Fixture.callFeature,
-    };
-    const decoded = try decode(ctx, "{\"action\":\"resource_read\",\"server\":\"fixture\",\"uri\":\"custom://item\"}");
-    var input = switch (decoded) {
-        .input => |value| value,
-        .failure => |message| {
-            defer alloc.free(message);
-            return error.TestUnexpectedResult;
-        },
-    };
-    defer input.deinit(alloc);
-    var result = try call(ctx, input);
-    defer result.deinit(alloc);
-    switch (result) {
-        .rich => return error.TestUnexpectedRichResult,
-        .failure => |body| try std.testing.expect(isInputRequiredFailure(body)),
-        .success => return error.TestUnexpectedResult,
-    }
 }

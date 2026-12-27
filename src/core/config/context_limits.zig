@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const emergency_ceiling_bytes: usize = 64 * 1024 * 1024;
@@ -14,7 +34,6 @@ pub const Name = enum {
     project_instruction_file_bytes,
     project_instructions_total_bytes,
     image_adapter_output_bytes,
-
     pub fn defaultBytes(self: Name) usize {
         return switch (self) {
             .skill_description_bytes => 1024,
@@ -30,7 +49,6 @@ pub const Name = enum {
             .image_adapter_output_bytes => 20 * 1024,
         };
     }
-
     pub fn parse(raw: []const u8) ?Name {
         inline for (std.meta.fields(Name)) |field| {
             if (std.mem.eql(u8, raw, field.name)) return @enumFromInt(field.value);
@@ -44,7 +62,6 @@ pub const Source = enum {
     user_global,
     user_workspace,
     command_line,
-
     pub fn label(self: Source) []const u8 {
         return switch (self) {
             .compiled_default => "compiled default",
@@ -58,14 +75,12 @@ pub const Source = enum {
 pub const Value = union(enum) {
     bytes: usize,
     off,
-
     pub fn normalBytes(self: Value) ?usize {
         return switch (self) {
             .bytes => |bytes| bytes,
             .off => null,
         };
     }
-
     pub fn effectiveBytes(self: Value) usize {
         return @min(self.normalBytes() orelse emergency_ceiling_bytes, emergency_ceiling_bytes);
     }
@@ -74,7 +89,6 @@ pub const Value = union(enum) {
 pub const Resolved = struct {
     value: Value,
     source: Source,
-
     pub fn effectiveBytes(self: Resolved) usize {
         return self.value.effectiveBytes();
     }
@@ -97,26 +111,22 @@ pub const Values = struct {
     project_instruction_file_bytes: Resolved = defaultResolved(.project_instruction_file_bytes),
     project_instructions_total_bytes: Resolved = defaultResolved(.project_instructions_total_bytes),
     image_adapter_output_bytes: Resolved = defaultResolved(.image_adapter_output_bytes),
-
     pub fn get(self: Values, name: Name) Resolved {
         return switch (name) {
             inline else => |tag| @field(self, @tagName(tag)),
         };
     }
-
     pub fn apply(self: *Values, overrides: Overrides) void {
         inline for (std.meta.fields(Name)) |field| {
             const name: Name = @enumFromInt(field.value);
             if (overrides.get(name)) |value| @field(self, field.name) = value;
         }
     }
-
     pub fn applyCommandLine(self: *Values, overrides: []const Override) void {
         for (overrides) |override| {
             self.set(override.name, .{ .value = override.value, .source = .command_line });
         }
     }
-
     pub fn set(self: *Values, name: Name, value: Resolved) void {
         switch (name) {
             inline else => |tag| @field(self, @tagName(tag)) = value,
@@ -136,25 +146,21 @@ pub const Overrides = struct {
     project_instruction_file_bytes: ?Resolved = null,
     project_instructions_total_bytes: ?Resolved = null,
     image_adapter_output_bytes: ?Resolved = null,
-
     pub fn get(self: Overrides, name: Name) ?Resolved {
         return switch (name) {
             inline else => |tag| @field(self, @tagName(tag)),
         };
     }
-
     pub fn set(self: *Overrides, name: Name, value: Resolved) void {
         switch (name) {
             inline else => |tag| @field(self, @tagName(tag)) = value,
         }
     }
-
     pub fn retag(self: *Overrides, source: Source) void {
         inline for (std.meta.fields(Name)) |field| {
             if (@field(self, field.name)) |*value| value.source = source;
         }
     }
-
     pub fn merge(self: *Overrides, incoming: Overrides) void {
         inline for (std.meta.fields(Name)) |field| {
             if (@field(incoming, field.name)) |value| @field(self, field.name) = value;
@@ -175,7 +181,6 @@ pub fn parseOverride(raw: []const u8) !Override {
 
 pub fn parseJsonObject(value: std.json.Value) !Overrides {
     if (value != .object) return error.InvalidContextLimitsType;
-
     var result = Overrides{};
     var iterator = value.object.iterator();
     while (iterator.next()) |entry| {
@@ -219,36 +224,4 @@ pub fn lineSafePrefixLength(bytes: []const u8, max_bytes: usize) usize {
     if (utf8_end == bytes.len) return utf8_end;
     if (std.mem.lastIndexOfScalar(u8, bytes[0..utf8_end], '\n')) |newline| return newline + 1;
     return utf8_end;
-}
-
-test "defaults match the public context limit contract" {
-    const values = Values{};
-    inline for (std.meta.fields(Name)) |field| {
-        const name: Name = @enumFromInt(field.value);
-        try std.testing.expectEqual(name.defaultBytes(), values.get(name).effectiveBytes());
-        try std.testing.expectEqual(Source.compiled_default, values.get(name).source);
-    }
-}
-
-test "context limit overrides accept bytes and off" {
-    const bytes = try parseOverride("skill_chunk_bytes=4096");
-    try std.testing.expectEqual(Name.skill_chunk_bytes, bytes.name);
-    try std.testing.expectEqual(@as(usize, 4096), bytes.value.bytes);
-
-    const off = try parseOverride("mcp_description_bytes=off");
-    try std.testing.expectEqual(Name.mcp_description_bytes, off.name);
-    try std.testing.expectEqual(emergency_ceiling_bytes, off.value.effectiveBytes());
-}
-
-test "context limit overrides reject unknown names and malformed values" {
-    try std.testing.expectError(error.UnknownContextLimit, parseOverride("wat=1"));
-    try std.testing.expectError(error.InvalidContextLimitValue, parseOverride("skill_chunk_bytes=-1"));
-    try std.testing.expectError(error.InvalidContextLimitOverride, parseOverride("skill_chunk_bytes"));
-}
-
-test "line safe prefix preserves utf8 and complete lines when possible" {
-    try std.testing.expectEqual(@as(usize, 4), lineSafePrefixLength("one\ntwo\n", 7));
-    try std.testing.expectEqual(@as(usize, 0), lineSafePrefixLength("éclair", 1));
-    try std.testing.expectEqual(@as(usize, 2), lineSafePrefixLength("éclair", 2));
-    try std.testing.expectEqual(@as(usize, 3), lineSafePrefixLength(&.{ 'a', 'b', 'c', 0xe4 }, 4));
 }

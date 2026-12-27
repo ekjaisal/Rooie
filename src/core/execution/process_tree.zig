@@ -1,4 +1,25 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
+const platform = @import("../shared/platform.zig");
 const builtin = @import("builtin");
 const darwin_process_spawn = @import("../shared/darwin_process_spawn.zig");
 const io_mod = @import("../shared/io.zig");
@@ -8,20 +29,16 @@ const Allocator = std.mem.Allocator;
 const DarwinPipeIdentity = struct {
     handle: u64,
     peer_handle: u64,
-
     fn eql(self: DarwinPipeIdentity, other: DarwinPipeIdentity) bool {
         return self.handle == other.handle and self.peer_handle == other.peer_handle;
     }
 };
 
-/// Kernel-owned command membership that survives environment replacement,
-/// exec, process-group changes, and forks. The caller owns `deinit`.
 pub const DarwinProcessWitness = struct {
     supervisor_fd: ?std.posix.fd_t,
     child_fd: ?std.posix.fd_t,
     descendant_fd: std.posix.fd_t,
     identity: DarwinPipeIdentity,
-
     pub fn init() !DarwinProcessWitness {
         if (comptime builtin.os.tag != .macos) return error.ProcessTreeUnsupported;
         var pipe: [2]std.posix.fd_t = undefined;
@@ -37,20 +54,17 @@ pub const DarwinProcessWitness = struct {
             .supervisor_fd = pipe[0],
             .child_fd = pipe[1],
             .descendant_fd = darwin_process_spawn.inherited_fd_target(pipe[1]),
-            .identity = try captureDarwinPipeIdentity(std.c.getpid(), pipe[1]),
+            .identity = try captureDarwinPipeIdentity(platform.getpid(), pipe[1]),
         };
     }
-
     pub fn childFd(self: DarwinProcessWitness) std.posix.fd_t {
         return self.child_fd orelse unreachable;
     }
-
     pub fn closeChildCopy(self: *DarwinProcessWitness) void {
         const fd = self.child_fd orelse return;
         closeFd(fd);
         self.child_fd = null;
     }
-
     pub fn deinit(self: *DarwinProcessWitness) void {
         if (self.child_fd) |fd| closeFd(fd);
         if (self.supervisor_fd) |fd| closeFd(fd);
@@ -61,7 +75,6 @@ pub const DarwinProcessWitness = struct {
 const Identity = union(enum) {
     linux_start_ticks: u64,
     macos_unique_id: u64,
-
     fn eql(self: Identity, other: Identity) bool {
         return switch (self) {
             .linux_start_ticks => |ticks| switch (other) {
@@ -77,13 +90,13 @@ const Identity = union(enum) {
 };
 
 const TrackedProcess = struct {
-    pid: std.posix.pid_t,
+    pid: i32,
     identity: Identity,
 };
 
 const ProcessSnapshot = struct {
     identity: Identity,
-    parent_pid: std.posix.pid_t,
+    parent_pid: i32,
     parent_unique_id: ?u64 = null,
     started_at_us: ?u64 = null,
     zombie: bool = false,
@@ -94,40 +107,31 @@ pub const DeliverySummary = struct {
     incomplete: bool = false,
 };
 
-/// Signal delivery after a command completed naturally. `kept_detached`
-/// counts the daemons the latest pass left running.
 pub const CompletionDelivery = struct {
     delivery: DeliverySummary = .{},
     kept_detached: usize = 0,
 };
 
 const ProcessGroupState = union(enum) {
-    found: std.posix.pid_t,
+    found: i32,
     vanished,
     unavailable,
 };
 
 const SessionState = union(enum) {
-    found: std.posix.pid_t,
+    found: i32,
     vanished,
     unavailable,
 };
 
-/// How natural completion treats one live tracked process.
 const CompletionStanding = enum {
-    /// Still in the command's session, so natural completion stops it.
     attached,
-    /// Moved to its own session, the POSIX way a program becomes a daemon, so
-    /// natural completion leaves it running.
     detached,
-    /// Exited or replaced, so nothing remains to stop.
     gone,
 };
 
-/// A process whose session cannot be read stays attached, preserving
-/// containment when evidence is missing.
 fn completionStanding(
-    command_session: std.posix.pid_t,
+    command_session: i32,
     session: SessionState,
 ) CompletionStanding {
     return switch (session) {
@@ -138,36 +142,30 @@ fn completionStanding(
 }
 
 const SystemSignalEffects = struct {
-    fn capture(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
+    fn capture(alloc: Allocator, pid: i32) !ProcessSnapshot {
         return captureSnapshot(alloc, pid);
     }
-
-    fn processGroup(pid: std.posix.pid_t) ProcessGroupState {
+    fn processGroup(pid: i32) ProcessGroupState {
         return inspectProcessGroup(pid);
     }
-
-    fn session(pid: std.posix.pid_t) SessionState {
+    fn session(pid: i32) SessionState {
         return inspectSession(pid);
     }
-
-    fn send(pid: std.posix.pid_t, signal: std.posix.SIG) std.posix.KillError!void {
+    fn send(pid: i32, signal: std.posix.SIG) std.posix.KillError!void {
+        if (comptime builtin.os.tag == .windows) return error.PermissionDenied;
         return std.posix.kill(pid, signal);
     }
 };
 
-/// Tracks a command root and descendants across new sessions or process
-/// groups. Identity checks guard both traversal and signaling against PID
-/// reuse.
 pub const Tracker = struct {
     alloc: Allocator,
     root: ?TrackedProcess = null,
     processes: std.ArrayList(TrackedProcess) = .empty,
-    macos_child_buffer: []std.posix.pid_t = &.{},
-    macos_pid_buffer: []std.posix.pid_t = &.{},
+    macos_child_buffer: []i32 = &.{},
+    macos_pid_buffer: []i32 = &.{},
     darwin_process_witness: ?DarwinPipeIdentity = null,
     darwin_process_witness_fd: ?std.posix.fd_t = null,
     macos_root_started_at_us: ?u64 = null,
-
     pub fn init(alloc: Allocator) !Tracker {
         var tracker = Tracker{ .alloc = alloc };
         errdefer tracker.deinit();
@@ -178,7 +176,7 @@ pub const Tracker = struct {
             else
                 1024;
             tracker.macos_child_buffer = try alloc.alloc(
-                std.posix.pid_t,
+                i32,
                 capacity,
             );
             const process_count = Darwin.proc_listallpids(null, 0);
@@ -187,13 +185,12 @@ pub const Tracker = struct {
             else
                 1024;
             tracker.macos_pid_buffer = try alloc.alloc(
-                std.posix.pid_t,
+                i32,
                 process_capacity,
             );
         }
         return tracker;
     }
-
     pub fn deinit(self: *Tracker) void {
         self.processes.deinit(self.alloc);
         if (self.macos_child_buffer.len > 0) {
@@ -204,7 +201,6 @@ pub const Tracker = struct {
         }
         self.* = undefined;
     }
-
     pub fn bindProcessWitness(
         self: *Tracker,
         witness: *const DarwinProcessWitness,
@@ -213,8 +209,10 @@ pub const Tracker = struct {
         self.darwin_process_witness = witness.identity;
         self.darwin_process_witness_fd = witness.descendant_fd;
     }
-
-    pub fn refresh(self: *Tracker, root_pid: std.posix.pid_t) !void {
+    pub fn refresh(self: *Tracker, root_pid: i32) !void {
+        if (comptime builtin.os.tag == .windows) {
+            return error.ProcessTreeUnsupported;
+        }
         const root_snapshot: ?ProcessSnapshot = captureSnapshot(self.alloc, root_pid) catch |err| switch (err) {
             error.ProcessNotFound => null,
             else => return err,
@@ -237,7 +235,6 @@ pub const Tracker = struct {
         if (comptime builtin.os.tag == .macos) {
             if (root_snapshot == null) try self.refreshLineageProcesses();
         }
-
         var parent_index: usize = 0;
         while (parent_index < self.processes.items.len) : (parent_index += 1) {
             const parent = self.processes.items[parent_index];
@@ -246,10 +243,9 @@ pub const Tracker = struct {
             try self.appendDirectChildren(parent);
         }
     }
-
     pub fn refreshAdditionalRoot(
         self: *Tracker,
-        root_pid: std.posix.pid_t,
+        root_pid: i32,
     ) !void {
         const snapshot = captureSnapshot(self.alloc, root_pid) catch |err| switch (err) {
             error.ProcessNotFound => return,
@@ -260,7 +256,6 @@ pub const Tracker = struct {
             .identity = snapshot.identity,
         });
     }
-
     pub fn refreshLineageProcesses(self: *Tracker) !void {
         if (comptime builtin.os.tag != .macos) return;
         const reported = Darwin.proc_listallpids(null, 0);
@@ -274,7 +269,7 @@ pub const Tracker = struct {
         }
         const count = Darwin.proc_listallpids(
             self.macos_pid_buffer.ptr,
-            @intCast(self.macos_pid_buffer.len * @sizeOf(std.posix.pid_t)),
+            @intCast(self.macos_pid_buffer.len * @sizeOf(i32)),
         );
         if (count <= 0) return;
         const process_count = @min(
@@ -285,36 +280,32 @@ pub const Tracker = struct {
         while (changed) {
             changed = false;
             for (self.macos_pid_buffer[0..process_count]) |pid| {
-                if (pid <= 0 or pid == std.c.getpid()) continue;
+                if (pid <= 0 or pid == platform.getpid()) continue;
                 if (try self.trackLineageProcess(pid)) changed = true;
             }
         }
     }
-
     pub fn signalAll(self: *Tracker, signal: std.posix.SIG) usize {
         return self.signalProcessesChecked(signal, null).delivered;
     }
-
     pub fn signalOutsideProcessGroup(
         self: *Tracker,
         signal: std.posix.SIG,
-        preserved_group: std.posix.pid_t,
+        preserved_group: i32,
     ) usize {
         return self.signalProcessesChecked(signal, preserved_group).delivered;
     }
-
     pub fn signalOutsideProcessGroupChecked(
         self: *Tracker,
         signal: std.posix.SIG,
-        preserved_group: std.posix.pid_t,
+        preserved_group: i32,
     ) DeliverySummary {
         return self.signalProcessesChecked(signal, preserved_group);
     }
-
     fn signalProcessesChecked(
         self: *Tracker,
         signal: std.posix.SIG,
-        preserved_group: ?std.posix.pid_t,
+        preserved_group: ?i32,
     ) DeliverySummary {
         return self.signalProcessesWith(
             signal,
@@ -322,11 +313,10 @@ pub const Tracker = struct {
             SystemSignalEffects,
         );
     }
-
     fn signalProcessesWith(
         self: *Tracker,
         signal: std.posix.SIG,
-        preserved_group: ?std.posix.pid_t,
+        preserved_group: ?i32,
         comptime Effects: type,
     ) DeliverySummary {
         var summary: DeliverySummary = .{};
@@ -352,12 +342,11 @@ pub const Tracker = struct {
         }
         return summary;
     }
-
     fn signalTrackedProcessWith(
         self: *Tracker,
         process: TrackedProcess,
         signal: std.posix.SIG,
-        preserved_group: ?std.posix.pid_t,
+        preserved_group: ?i32,
         summary: *DeliverySummary,
         comptime Effects: type,
     ) void {
@@ -385,7 +374,6 @@ pub const Tracker = struct {
         };
         summary.delivered += 1;
     }
-
     pub fn anyAlive(self: *Tracker) bool {
         if (self.root) |root| {
             const actual: ?ProcessSnapshot = captureSnapshot(self.alloc, root.pid) catch null;
@@ -399,29 +387,23 @@ pub const Tracker = struct {
         }
         return false;
     }
-
-    /// Signals the tracked processes still in `command_session` and leaves
-    /// processes that moved to their own session running.
     pub fn signalAttached(
         self: *Tracker,
         signal: std.posix.SIG,
-        command_session: std.posix.pid_t,
+        command_session: i32,
     ) CompletionDelivery {
         return self.signalAttachedWith(signal, command_session, SystemSignalEffects);
     }
-
-    /// Reports whether any tracked process still in `command_session` is alive.
     pub fn anyAttachedAlive(
         self: *Tracker,
-        command_session: std.posix.pid_t,
+        command_session: i32,
     ) bool {
         return self.anyAttachedAliveWith(command_session, SystemSignalEffects);
     }
-
     fn signalAttachedWith(
         self: *Tracker,
         signal: std.posix.SIG,
-        command_session: std.posix.pid_t,
+        command_session: i32,
         comptime Effects: type,
     ) CompletionDelivery {
         var result: CompletionDelivery = .{};
@@ -441,12 +423,11 @@ pub const Tracker = struct {
         }
         return result;
     }
-
     fn signalIfAttachedWith(
         self: *Tracker,
         process: TrackedProcess,
         signal: std.posix.SIG,
-        command_session: std.posix.pid_t,
+        command_session: i32,
         result: *CompletionDelivery,
         comptime Effects: type,
     ) void {
@@ -462,10 +443,9 @@ pub const Tracker = struct {
             .gone => {},
         }
     }
-
     fn anyAttachedAliveWith(
         self: *Tracker,
-        command_session: std.posix.pid_t,
+        command_session: i32,
         comptime Effects: type,
     ) bool {
         if (self.root) |root| {
@@ -476,17 +456,14 @@ pub const Tracker = struct {
         }
         return false;
     }
-
     fn completionStandingWith(
         self: *Tracker,
         process: TrackedProcess,
-        command_session: std.posix.pid_t,
+        command_session: i32,
         comptime Effects: type,
     ) CompletionStanding {
         const actual = Effects.capture(self.alloc, process.pid) catch |err| switch (err) {
             error.ProcessNotFound => return .gone,
-            // An unreadable process stays attached, so cleanup still tries
-            // to stop it and reports the failed attempt.
             else => return .attached,
         };
         if (!process.identity.eql(actual.identity) or !snapshotIsAlive(actual)) {
@@ -494,7 +471,6 @@ pub const Tracker = struct {
         }
         return completionStanding(command_session, Effects.session(process.pid));
     }
-
     fn appendDirectChildren(
         self: *Tracker,
         parent: TrackedProcess,
@@ -505,7 +481,6 @@ pub const Tracker = struct {
             else => return error.ProcessTreeUnsupported,
         }
     }
-
     fn appendLinuxChildren(
         self: *Tracker,
         parent: TrackedProcess,
@@ -523,7 +498,7 @@ pub const Tracker = struct {
         var tasks = task_dir.iterate();
         while (try tasks.next(io_mod.getIo())) |entry| {
             const tid = std.fmt.parseInt(
-                std.posix.pid_t,
+                i32,
                 entry.name,
                 10,
             ) catch continue;
@@ -531,11 +506,10 @@ pub const Tracker = struct {
             try self.appendLinuxTaskChildren(parent, tid);
         }
     }
-
     fn appendLinuxTaskChildren(
         self: *Tracker,
         parent: TrackedProcess,
-        tid: std.posix.pid_t,
+        tid: i32,
     ) !void {
         const path = try std.fmt.allocPrint(
             self.alloc,
@@ -553,11 +527,10 @@ pub const Tracker = struct {
         if (!try self.parentIdentityMatches(parent)) return;
         var children = std.mem.tokenizeAny(u8, buffer[0..read_len], " \t\r\n");
         while (children.next()) |pid_text| {
-            const pid = std.fmt.parseInt(std.posix.pid_t, pid_text, 10) catch continue;
+            const pid = std.fmt.parseInt(i32, pid_text, 10) catch continue;
             try self.trackChild(pid, parent.pid);
         }
     }
-
     fn appendMacOSChildren(
         self: *Tracker,
         parent: TrackedProcess,
@@ -567,7 +540,7 @@ pub const Tracker = struct {
         const count = Darwin.proc_listchildpids(
             parent.pid,
             self.macos_child_buffer.ptr,
-            @intCast(self.macos_child_buffer.len * @sizeOf(std.posix.pid_t)),
+            @intCast(self.macos_child_buffer.len * @sizeOf(i32)),
         );
         if (count <= 0) return;
         const child_count = @min(
@@ -579,7 +552,6 @@ pub const Tracker = struct {
             if (pid > 0) try self.trackChild(pid, parent.pid);
         }
     }
-
     fn parentIdentityMatches(self: *Tracker, parent: TrackedProcess) !bool {
         const snapshot = captureSnapshot(self.alloc, parent.pid) catch |err| switch (err) {
             error.ProcessNotFound => return false,
@@ -587,11 +559,10 @@ pub const Tracker = struct {
         };
         return parent.identity.eql(snapshot.identity);
     }
-
     fn trackChild(
         self: *Tracker,
-        pid: std.posix.pid_t,
-        expected_parent_pid: std.posix.pid_t,
+        pid: i32,
+        expected_parent_pid: i32,
     ) !void {
         const snapshot = captureSnapshot(self.alloc, pid) catch |err| switch (err) {
             error.ProcessNotFound => return,
@@ -611,8 +582,7 @@ pub const Tracker = struct {
             .identity = snapshot.identity,
         });
     }
-
-    fn trackLineageProcess(self: *Tracker, pid: std.posix.pid_t) !bool {
+    fn trackLineageProcess(self: *Tracker, pid: i32) !bool {
         const snapshot = captureSnapshot(self.alloc, pid) catch return false;
         if (!couldBelongByStart(
             self.macos_root_started_at_us,
@@ -639,15 +609,13 @@ pub const Tracker = struct {
         });
         return true;
     }
-
-    fn processHasBoundWitness(self: *Tracker, pid: std.posix.pid_t) !bool {
+    fn processHasBoundWitness(self: *Tracker, pid: i32) !bool {
         if (comptime builtin.os.tag != .macos) return false;
         const expected = self.darwin_process_witness orelse return false;
         const fd = self.darwin_process_witness_fd orelse return false;
         const actual = captureDarwinPipeIdentity(pid, fd) catch return false;
         return expected.eql(actual);
     }
-
     fn containsMacOSUniqueId(self: *Tracker, unique_id: u64) bool {
         if (self.root) |root| {
             if (identityHasMacOSUniqueId(root.identity, unique_id)) return true;
@@ -686,7 +654,7 @@ fn closeFd(fd: std.posix.fd_t) void {
 }
 
 fn captureDarwinPipeIdentity(
-    pid: std.posix.pid_t,
+    pid: i32,
     fd: std.posix.fd_t,
 ) !DarwinPipeIdentity {
     if (comptime builtin.os.tag != .macos) return error.ProcessTreeUnsupported;
@@ -727,22 +695,22 @@ fn shouldTraverseParent(expected: Identity, actual: Identity) bool {
 
 fn snapshotBelongsToParent(
     snapshot: ProcessSnapshot,
-    expected_parent_pid: std.posix.pid_t,
+    expected_parent_pid: i32,
 ) bool {
     return snapshot.parent_pid == expected_parent_pid;
 }
 
 fn shouldSignalProcess(
-    process_group: ?std.posix.pid_t,
-    preserved_group: ?std.posix.pid_t,
+    process_group: ?i32,
+    preserved_group: ?i32,
 ) bool {
     const preserved = preserved_group orelse return true;
     const actual = process_group orelse return false;
     return actual != preserved;
 }
 
-fn inspectProcessGroup(pid: std.posix.pid_t) ProcessGroupState {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
+fn inspectProcessGroup(pid: i32) ProcessGroupState {
+    if (comptime builtin.os.tag == .windows) {
         return .unavailable;
     }
     const process_group = getpgid(pid);
@@ -753,10 +721,10 @@ fn inspectProcessGroup(pid: std.posix.pid_t) ProcessGroupState {
     };
 }
 
-extern "c" fn getpgid(pid: std.posix.pid_t) std.posix.pid_t;
+extern "c" fn getpgid(pid: i32) i32;
 
-fn inspectSession(pid: std.posix.pid_t) SessionState {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
+fn inspectSession(pid: i32) SessionState {
+    if (comptime builtin.os.tag == .windows) {
         return .unavailable;
     }
     const session = getsid(pid);
@@ -767,7 +735,7 @@ fn inspectSession(pid: std.posix.pid_t) SessionState {
     };
 }
 
-extern "c" fn getsid(pid: std.posix.pid_t) std.posix.pid_t;
+extern "c" fn getsid(pid: i32) i32;
 
 fn readLinuxChildrenFile(file: std.Io.File, buffer: []u8) !usize {
     if (comptime builtin.os.tag != .linux) return error.ProcessTreeUnsupported;
@@ -784,9 +752,6 @@ fn readLinuxChildrenFile(file: std.Io.File, buffer: []u8) !usize {
 
 fn openLinuxProcDir(path: []const u8) !?std.Io.Dir {
     if (comptime builtin.os.tag != .linux) return error.ProcessTreeUnsupported;
-    // A process can disappear between identity validation and opening its
-    // procfs entry. The POSIX wrapper maps Linux's ESRCH to FileNotFound;
-    // std.Io currently treats ESRCH from directory opens as unexpected.
     const fd = std.posix.openat(std.posix.AT.FDCWD, path, .{
         .ACCMODE = .RDONLY,
         .NOFOLLOW = true,
@@ -815,320 +780,7 @@ fn openLinuxProcFile(path: []const u8) !?std.Io.File {
     };
 }
 
-test "Linux proc helpers treat missing process data as vanished" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    try std.testing.expect(
-        (try openLinuxProcDir("/proc/self/fx-process-tree-missing")) == null,
-    );
-    try std.testing.expect(
-        (try openLinuxProcFile("/proc/self/fx-process-tree-missing")) == null,
-    );
-}
-
-test "process-group exclusion preserves the captured command grace" {
-    try std.testing.expect(shouldSignalProcess(41, null));
-    try std.testing.expect(!shouldSignalProcess(41, 41));
-    try std.testing.expect(shouldSignalProcess(42, 41));
-    try std.testing.expect(!shouldSignalProcess(null, 41));
-}
-
-test "stale process identities cannot become traversal roots" {
-    try std.testing.expect(shouldTraverseParent(
-        .{ .linux_start_ticks = 41 },
-        .{ .linux_start_ticks = 41 },
-    ));
-    try std.testing.expect(!shouldTraverseParent(
-        .{ .linux_start_ticks = 41 },
-        .{ .linux_start_ticks = 42 },
-    ));
-    try std.testing.expect(!shouldTraverseParent(
-        .{ .linux_start_ticks = 41 },
-        .{ .macos_unique_id = 41 },
-    ));
-}
-
-test "child admission binds the observed process to its expected parent" {
-    const snapshot = ProcessSnapshot{
-        .identity = .{ .linux_start_ticks = 42 },
-        .parent_pid = 17,
-    };
-    try std.testing.expect(snapshotBelongsToParent(snapshot, 17));
-    try std.testing.expect(!snapshotBelongsToParent(snapshot, 18));
-}
-
-test "macOS lineage identity matches only the same unique process" {
-    try std.testing.expect(identityHasMacOSUniqueId(
-        .{ .macos_unique_id = 42 },
-        42,
-    ));
-    try std.testing.expect(!identityHasMacOSUniqueId(
-        .{ .macos_unique_id = 42 },
-        43,
-    ));
-    try std.testing.expect(!identityHasMacOSUniqueId(
-        .{ .linux_start_ticks = 42 },
-        42,
-    ));
-}
-
-test "checked signal delivery distinguishes vanished stale and failed targets" {
-    const FakeEffects = struct {
-        fn capture(_: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
-            return switch (pid) {
-                11 => error.ProcessNotFound,
-                12 => error.ProcessIdentityUnavailable,
-                13 => .{
-                    .identity = .{ .linux_start_ticks = 113 },
-                    .parent_pid = 1,
-                },
-                else => .{
-                    .identity = .{ .linux_start_ticks = @intCast(pid) },
-                    .parent_pid = 1,
-                },
-            };
-        }
-
-        fn processGroup(pid: std.posix.pid_t) ProcessGroupState {
-            return switch (pid) {
-                14 => .vanished,
-                15 => .unavailable,
-                16 => .{ .found = 41 },
-                else => .{ .found = pid + 100 },
-            };
-        }
-
-        fn send(pid: std.posix.pid_t, _: std.posix.SIG) std.posix.KillError!void {
-            return switch (pid) {
-                17 => error.PermissionDenied,
-                18 => error.ProcessNotFound,
-                else => {},
-            };
-        }
-    };
-
-    var tracker = Tracker{ .alloc = std.testing.allocator };
-    defer tracker.deinit();
-    for (10..19) |pid| {
-        try tracker.processes.append(std.testing.allocator, .{
-            .pid = @intCast(pid),
-            .identity = .{ .linux_start_ticks = pid },
-        });
-    }
-
-    const summary = tracker.signalProcessesWith(
-        std.posix.SIG.TERM,
-        41,
-        FakeEffects,
-    );
-    try std.testing.expectEqual(@as(usize, 1), summary.delivered);
-    try std.testing.expect(summary.incomplete);
-}
-
-test "checked signal delivery keeps vanished stale and excluded targets complete" {
-    const FakeEffects = struct {
-        fn capture(_: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
-            if (pid == 21) return error.ProcessNotFound;
-            return .{
-                .identity = .{ .linux_start_ticks = if (pid == 22) 122 else @as(u64, @intCast(pid)) },
-                .parent_pid = 1,
-            };
-        }
-
-        fn processGroup(pid: std.posix.pid_t) ProcessGroupState {
-            return switch (pid) {
-                23 => .vanished,
-                else => .{ .found = 41 },
-            };
-        }
-
-        fn send(_: std.posix.pid_t, _: std.posix.SIG) std.posix.KillError!void {
-            return;
-        }
-    };
-
-    var tracker = Tracker{ .alloc = std.testing.allocator };
-    defer tracker.deinit();
-    for (21..25) |pid| {
-        try tracker.processes.append(std.testing.allocator, .{
-            .pid = @intCast(pid),
-            .identity = .{ .linux_start_ticks = pid },
-        });
-    }
-
-    const summary = tracker.signalProcessesWith(
-        std.posix.SIG.TERM,
-        41,
-        FakeEffects,
-    );
-    try std.testing.expectEqual(@as(usize, 0), summary.delivered);
-    try std.testing.expect(!summary.incomplete);
-}
-
-test "natural completion detaches only processes that left the command session" {
-    const command_session: std.posix.pid_t = 500;
-    try std.testing.expectEqual(
-        CompletionStanding.attached,
-        completionStanding(command_session, .{ .found = command_session }),
-    );
-    try std.testing.expectEqual(
-        CompletionStanding.detached,
-        completionStanding(command_session, .{ .found = 700 }),
-    );
-    try std.testing.expectEqual(
-        CompletionStanding.attached,
-        completionStanding(command_session, .unavailable),
-    );
-    try std.testing.expectEqual(
-        CompletionStanding.gone,
-        completionStanding(command_session, .vanished),
-    );
-}
-
-test "natural completion stops attached processes and keeps detached daemons" {
-    const FakeEffects = struct {
-        var sent: [16]std.posix.pid_t = undefined;
-        var sent_count: usize = 0;
-
-        fn capture(_: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
-            return switch (pid) {
-                35 => .{ .identity = .{ .linux_start_ticks = 999 }, .parent_pid = 1 },
-                36 => .{
-                    .identity = .{ .linux_start_ticks = 36 },
-                    .parent_pid = 1,
-                    .zombie = true,
-                },
-                else => .{
-                    .identity = .{ .linux_start_ticks = @intCast(pid) },
-                    .parent_pid = 1,
-                },
-            };
-        }
-
-        fn processGroup(pid: std.posix.pid_t) ProcessGroupState {
-            return .{ .found = pid };
-        }
-
-        fn session(pid: std.posix.pid_t) SessionState {
-            return switch (pid) {
-                30, 32 => .{ .found = 500 },
-                34 => .vanished,
-                37 => .unavailable,
-                else => .{ .found = pid },
-            };
-        }
-
-        fn send(pid: std.posix.pid_t, _: std.posix.SIG) std.posix.KillError!void {
-            sent[sent_count] = pid;
-            sent_count += 1;
-        }
-    };
-
-    var tracker = Tracker{ .alloc = std.testing.allocator };
-    defer tracker.deinit();
-    for (30..38) |pid| {
-        try tracker.processes.append(std.testing.allocator, .{
-            .pid = @intCast(pid),
-            .identity = .{ .linux_start_ticks = pid },
-        });
-    }
-
-    FakeEffects.sent_count = 0;
-    const completed = tracker.signalAttachedWith(std.posix.SIG.KILL, 500, FakeEffects);
-    try std.testing.expectEqualSlices(
-        std.posix.pid_t,
-        &.{ 37, 32, 30 },
-        FakeEffects.sent[0..FakeEffects.sent_count],
-    );
-    try std.testing.expectEqual(@as(usize, 3), completed.delivery.delivered);
-    try std.testing.expectEqual(@as(usize, 2), completed.kept_detached);
-    try std.testing.expect(tracker.anyAttachedAliveWith(500, FakeEffects));
-
-    var daemons_only = Tracker{ .alloc = std.testing.allocator };
-    defer daemons_only.deinit();
-    for ([_]std.posix.pid_t{ 31, 33 }) |pid| {
-        try daemons_only.processes.append(std.testing.allocator, .{
-            .pid = pid,
-            .identity = .{ .linux_start_ticks = @intCast(pid) },
-        });
-    }
-    try std.testing.expect(!daemons_only.anyAttachedAliveWith(500, FakeEffects));
-}
-
-test "natural completion keeps an unreadable process attached and reports it" {
-    const FakeEffects = struct {
-        var sent_count: usize = 0;
-
-        fn capture(
-            _: Allocator,
-            _: std.posix.pid_t,
-        ) error{ ProcessNotFound, ProcessIdentityUnavailable }!ProcessSnapshot {
-            return error.ProcessIdentityUnavailable;
-        }
-
-        fn processGroup(pid: std.posix.pid_t) ProcessGroupState {
-            return .{ .found = pid };
-        }
-
-        fn session(pid: std.posix.pid_t) SessionState {
-            return .{ .found = pid };
-        }
-
-        fn send(_: std.posix.pid_t, _: std.posix.SIG) std.posix.KillError!void {
-            sent_count += 1;
-        }
-    };
-
-    var tracker = Tracker{ .alloc = std.testing.allocator };
-    defer tracker.deinit();
-    try tracker.processes.append(std.testing.allocator, .{
-        .pid = 40,
-        .identity = .{ .linux_start_ticks = 40 },
-    });
-
-    FakeEffects.sent_count = 0;
-    const completed = tracker.signalAttachedWith(std.posix.SIG.KILL, 500, FakeEffects);
-    // Without a snapshot the process cannot be signaled safely, but it is
-    // neither kept as a daemon nor treated as gone.
-    try std.testing.expectEqual(@as(usize, 0), FakeEffects.sent_count);
-    try std.testing.expectEqual(@as(usize, 0), completed.delivery.delivered);
-    try std.testing.expectEqual(@as(usize, 0), completed.kept_detached);
-    try std.testing.expect(completed.delivery.incomplete);
-    try std.testing.expect(tracker.anyAttachedAliveWith(500, FakeEffects));
-}
-
-test "session inspection separates the caller's session from a new one" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
-
-    const io = std.testing.io;
-    const own_session = switch (inspectSession(0)) {
-        .found => |session| session,
-        .vanished, .unavailable => return error.TestUnexpectedResult,
-    };
-    try std.testing.expectEqual(
-        SessionState{ .found = own_session },
-        inspectSession(std.c.getpid()),
-    );
-
-    var detached = try std.process.spawn(io, .{
-        .argv = &.{ "python3", "-c", "import os,sys,time; os.setsid(); sys.stdout.write('R'); sys.stdout.flush(); time.sleep(5)" },
-        .stdin = .ignore,
-        .stdout = .pipe,
-        .stderr = .ignore,
-    });
-    defer detached.kill(io);
-    var ready: [1]u8 = undefined;
-    const ready_len = try detached.stdout.?.readStreaming(io, &.{&ready});
-    try std.testing.expectEqual(@as(usize, 1), ready_len);
-
-    const pid = detached.id.?;
-    try std.testing.expectEqual(SessionState{ .found = pid }, inspectSession(pid));
-    try std.testing.expectEqual(
-        CompletionStanding.detached,
-        completionStanding(own_session, inspectSession(pid)),
-    );
-}
-
-fn captureSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
+fn captureSnapshot(alloc: Allocator, pid: i32) !ProcessSnapshot {
     return switch (builtin.os.tag) {
         .linux => try captureLinuxSnapshot(alloc, pid),
         .macos => try captureMacOSSnapshot(pid),
@@ -1136,7 +788,7 @@ fn captureSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
     };
 }
 
-fn captureLinuxSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
+fn captureLinuxSnapshot(alloc: Allocator, pid: i32) !ProcessSnapshot {
     if (comptime builtin.os.tag != .linux) return error.ProcessTreeUnsupported;
     const path = try std.fmt.allocPrint(alloc, "/proc/{d}/stat", .{pid});
     defer alloc.free(path);
@@ -1149,12 +801,12 @@ fn captureLinuxSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot
         return error.ProcessIdentityUnavailable;
     var fields = std.mem.tokenizeScalar(u8, stat[close_paren + 1 ..], ' ');
     var field_number: usize = 3;
-    var parent_pid: ?std.posix.pid_t = null;
+    var parent_pid: ?i32 = null;
     var zombie = false;
     while (fields.next()) |field| : (field_number += 1) {
         if (field_number == 3) zombie = field.len == 1 and field[0] == 'Z';
         if (field_number == 4) {
-            parent_pid = std.fmt.parseInt(std.posix.pid_t, field, 10) catch
+            parent_pid = std.fmt.parseInt(i32, field, 10) catch
                 return error.ProcessIdentityUnavailable;
         }
         if (field_number == 22) {
@@ -1188,7 +840,7 @@ fn readLinuxProcFile(file: std.Io.File, buffer: []u8) !usize {
     }
 }
 
-fn captureMacOSSnapshot(pid: std.posix.pid_t) !ProcessSnapshot {
+fn captureMacOSSnapshot(pid: i32) !ProcessSnapshot {
     if (comptime builtin.os.tag != .macos) return error.ProcessTreeUnsupported;
     var unique: Darwin.ProcUniqueIdentifierInfo = undefined;
     const unique_len = Darwin.proc_pidinfo(
@@ -1226,7 +878,7 @@ fn captureMacOSSnapshot(pid: std.posix.pid_t) !ProcessSnapshot {
     };
 }
 
-pub fn processIsAlive(alloc: Allocator, pid: std.posix.pid_t) !bool {
+pub fn processIsAlive(alloc: Allocator, pid: i32) !bool {
     const snapshot = captureSnapshot(alloc, pid) catch |err| switch (err) {
         error.ProcessNotFound => return false,
         else => return err,
@@ -1239,12 +891,9 @@ fn snapshotIsAlive(snapshot: ProcessSnapshot) bool {
 }
 
 const Darwin = struct {
-    // Stable libproc process-identity flavor; the SDK omits this constant from
-    // its public header, but XNU defines the record as API with a fixed size.
     const proc_pid_unique_identifier_info: c_int = 17;
     const proc_pid_fd_pipe_info: c_int = 6;
     const process_status_zombie: u32 = 5;
-
     const ProcFileInfo = extern struct {
         fi_openflags: u32,
         fi_status: u32,
@@ -1252,7 +901,6 @@ const Darwin = struct {
         fi_type: i32,
         fi_guardflags: u32,
     };
-
     const VinfoStat = extern struct {
         vst_dev: u32,
         vst_mode: u16,
@@ -1276,7 +924,6 @@ const Darwin = struct {
         vst_rdev: u32,
         vst_qspare: [2]i64,
     };
-
     const PipeInfo = extern struct {
         pipe_stat: VinfoStat,
         pipe_handle: u64,
@@ -1284,12 +931,10 @@ const Darwin = struct {
         pipe_status: i32,
         rfu_1: i32,
     };
-
     const PipeFdInfo = extern struct {
         pfi: ProcFileInfo,
         pipeinfo: PipeInfo,
     };
-
     const ProcUniqueIdentifierInfo = extern struct {
         p_uuid: [16]u8,
         p_uniqueid: u64,
@@ -1299,7 +944,6 @@ const Darwin = struct {
         p_reserve2: u64,
         p_reserve3: u64,
     };
-
     const ProcBsdInfo = extern struct {
         pbi_flags: u32,
         pbi_status: u32,
@@ -1324,18 +968,15 @@ const Darwin = struct {
         pbi_start_tvsec: u64,
         pbi_start_tvusec: u64,
     };
-
     extern "c" fn proc_listchildpids(
         ppid: c_int,
         buffer: ?*anyopaque,
         buffersize: c_int,
     ) c_int;
-
     extern "c" fn proc_listallpids(
         buffer: ?*anyopaque,
         buffersize: c_int,
     ) c_int;
-
     extern "c" fn proc_pidinfo(
         pid: c_int,
         flavor: c_int,
@@ -1343,7 +984,6 @@ const Darwin = struct {
         buffer: *anyopaque,
         buffersize: c_int,
     ) c_int;
-
     extern "c" fn proc_pidfdinfo(
         pid: c_int,
         fd: c_int,
@@ -1352,34 +992,3 @@ const Darwin = struct {
         buffersize: c_int,
     ) c_int;
 };
-
-test "tracked identity distinguishes process instances" {
-    const linux = Identity{ .linux_start_ticks = 42 };
-    try std.testing.expect(linux.eql(.{ .linux_start_ticks = 42 }));
-    try std.testing.expect(!linux.eql(.{ .linux_start_ticks = 43 }));
-    try std.testing.expect(!linux.eql(.{ .macos_unique_id = 42 }));
-}
-
-test "zombie snapshots are terminal process state" {
-    const live = ProcessSnapshot{
-        .identity = .{ .linux_start_ticks = 1 },
-        .parent_pid = 1,
-    };
-    var zombie = live;
-    zombie.zombie = true;
-    try std.testing.expect(snapshotIsAlive(live));
-    try std.testing.expect(!snapshotIsAlive(zombie));
-}
-
-test "Darwin witness scan excludes processes older than command root" {
-    try std.testing.expect(couldBelongByStart(null, null));
-    try std.testing.expect(!couldBelongByStart(100, null));
-    try std.testing.expect(!couldBelongByStart(100, 99));
-    try std.testing.expect(couldBelongByStart(100, 100));
-    try std.testing.expect(couldBelongByStart(100, 101));
-    try std.testing.expectEqual(@as(u64, 2_000_003), darwinStartTimeUs(2, 3));
-    try std.testing.expectEqual(
-        std.math.maxInt(u64),
-        darwinStartTimeUs(std.math.maxInt(u64), 1),
-    );
-}

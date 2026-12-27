@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
 const url_policy = @import("url_policy.zig");
@@ -8,7 +28,6 @@ const whitespace = " \t\r\n";
 
 pub const Input = struct {
     url: []u8,
-
     pub fn deinit(self: *Input, alloc: Allocator) void {
         alloc.free(self.url);
         self.* = .{ .url = &.{} };
@@ -20,24 +39,20 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
         return .{ .failure = try ctx.allocator.dupe(u8, "web_fetch arguments must be valid JSON") };
     };
     defer parsed.deinit();
-
     if (parsed.value != .object) {
         return .{ .failure = try ctx.allocator.dupe(u8, "web_fetch arguments must be an object") };
     }
-
     var it = parsed.value.object.iterator();
     while (it.next()) |entry| {
         if (std.mem.eql(u8, entry.key_ptr.*, "url")) continue;
         return .{ .failure = try std.fmt.allocPrint(ctx.allocator, "web_fetch field \"{s}\" is not allowed", .{entry.key_ptr.*}) };
     }
-
     const url_value = parsed.value.object.get("url") orelse {
         return .{ .failure = try ctx.allocator.dupe(u8, "web_fetch field \"url\" is required") };
     };
     if (url_value != .string) {
         return .{ .failure = try ctx.allocator.dupe(u8, "web_fetch field \"url\" must be a string") };
     }
-
     const input = try ctx.allocator.create(Input);
     errdefer ctx.allocator.destroy(input);
     const url = try ctx.allocator.dupe(u8, url_value.string);
@@ -46,7 +61,6 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
         .url = url,
     };
     errdefer input.deinit(ctx.allocator);
-
     return .{ .input = .{ .ptr = input, .deinit_fn = inputDeinit } };
 }
 
@@ -58,7 +72,6 @@ pub fn validate(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolIn
         ctx.allocator.free(input.url);
         input.url = owned;
     }
-
     var normalized = url_policy.normalize(ctx.allocator, input.url) catch |err| {
         return try ctx.allocator.dupe(u8, urlValidationMessage(err));
     };
@@ -68,7 +81,6 @@ pub fn validate(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolIn
         ctx.allocator.free(input.url);
         input.url = owned;
     }
-
     return null;
 }
 

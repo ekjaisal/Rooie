@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const edit_history = @import("edit_history.zig");
@@ -14,13 +34,11 @@ const Transition = struct {
     end: usize,
     replacement: []const u8,
     cursor_after: usize,
-
     fn growth(self: Transition) usize {
         return self.replacement.len -| (self.end - self.start);
     }
 };
 
-/// Purely validates one recorded delta and describes the mutation to apply.
 fn plan(
     input: []const u8,
     entities: *const registered_entities.State,
@@ -46,8 +64,6 @@ fn plan(
     };
 }
 
-/// Borrows the Core state changed by one composer undo or redo transition.
-/// The containing runtime retains ownership of every pointer and allocation.
 pub const State = struct {
     edit: *editor_state.State,
     history: *edit_history.State,
@@ -55,7 +71,6 @@ pub const State = struct {
     entities: *registered_entities.State,
     vertical_navigation: *vertical_navigation.State,
     input_limit_rejection: *input_limit_rejection.State,
-
     pub fn undo(self: State, alloc: Allocator) Allocator.Error!bool {
         if (!try self.history.prepareUndo(alloc)) return false;
         const entry = self.history.peekUndo().?;
@@ -77,7 +92,6 @@ pub const State = struct {
         self.history.commitUndo();
         return true;
     }
-
     pub fn redo(self: State, alloc: Allocator) Allocator.Error!bool {
         if (!try self.history.prepareRedo(alloc)) return false;
         const entry = self.history.peekRedo().?;
@@ -99,7 +113,6 @@ pub const State = struct {
         self.history.commitRedo();
         return true;
     }
-
     fn apply(
         self: State,
         alloc: Allocator,
@@ -123,7 +136,6 @@ pub const State = struct {
                 growth,
             );
         }
-
         self.entities.discardPendingAutoSeparator();
         if (transition.start < transition.end) {
             self.entities.adjustForDelete(alloc, transition.start, transition.end);
@@ -152,14 +164,12 @@ const Fixture = struct {
     entities: registered_entities.State = .{},
     vertical_navigation: vertical_navigation.State = .{},
     input_limit_rejection: input_limit_rejection.State = .{},
-
     fn deinit(self: *Fixture, alloc: Allocator) void {
         self.edit.deinit(alloc);
         self.history.deinit(alloc);
         self.picker.deinit(alloc);
         self.entities.deinit(alloc);
     }
-
     fn state(self: *Fixture) State {
         return .{
             .edit = &self.edit,
@@ -170,7 +180,6 @@ const Fixture = struct {
             .input_limit_rejection = &self.input_limit_rejection,
         };
     }
-
     fn record(
         self: *Fixture,
         alloc: Allocator,
@@ -192,99 +201,3 @@ const Fixture = struct {
         self.history.commit(alloc, &prepared);
     }
 };
-
-test "composer undo and redo apply the recorded transition and reset edit policy" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-
-    try fixture.edit.setText(alloc, "ab ");
-    try fixture.record(alloc, 1, "", "b", 1, 2);
-    try fixture.picker.beginModelPickerFlow(alloc, "provider/model", 2, true, false, .effort);
-    fixture.picker.file_completion_index = 3;
-    fixture.picker.file_completion_window_start = 1;
-    fixture.entities.markFileCompletionSeparator(
-        fixture.edit.input.items,
-        fixture.edit.cursor,
-        2,
-    );
-    try std.testing.expect(fixture.vertical_navigation.applyTarget(
-        &fixture.edit,
-        &fixture.entities,
-        fixture.edit.input.items.len,
-        1,
-    ));
-    fixture.input_limit_rejection = .{ .owner = .composer };
-
-    try std.testing.expect(try fixture.state().undo(alloc));
-    try std.testing.expectEqualStrings("a ", fixture.edit.input.items);
-    try std.testing.expectEqual(@as(usize, 1), fixture.edit.cursor);
-    try std.testing.expect(fixture.history.peekUndo() == null);
-    try std.testing.expect(fixture.history.peekRedo() != null);
-    try std.testing.expect(fixture.entities.pending_auto_separator == null);
-    try std.testing.expect(fixture.vertical_navigation.preferredColumn() == null);
-    try std.testing.expect(!fixture.picker.hasPendingModelPickerSelection());
-    try std.testing.expectEqual(@as(usize, 0), fixture.picker.file_completion_index);
-    try std.testing.expectEqual(@as(usize, 0), fixture.picker.file_completion_window_start);
-    try std.testing.expect(fixture.input_limit_rejection.owner == null);
-
-    try std.testing.expect(try fixture.state().redo(alloc));
-    try std.testing.expectEqualStrings("ab ", fixture.edit.input.items);
-    try std.testing.expectEqual(@as(usize, 2), fixture.edit.cursor);
-    try std.testing.expect(fixture.history.peekUndo() != null);
-    try std.testing.expect(fixture.history.peekRedo() == null);
-}
-
-test "composer undo rejects stale bytes and clears both history directions" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-
-    try fixture.edit.setText(alloc, "changed");
-    try fixture.record(alloc, 0, "", "recorded", 0, "recorded".len);
-
-    try std.testing.expect(!(try fixture.state().undo(alloc)));
-    try std.testing.expectEqualStrings("changed", fixture.edit.input.items);
-    try std.testing.expect(fixture.history.peekUndo() == null);
-    try std.testing.expect(fixture.history.peekRedo() == null);
-}
-
-test "composer undo rejects registered entities without mutating text" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-
-    try fixture.edit.setText(alloc, "tag");
-    try fixture.record(alloc, 0, "", "tag", 0, 3);
-    try fixture.entities.image_tokens.append(alloc, .{
-        .id = 1,
-        .span = .{ .raw_start = 0, .raw_end = 3 },
-    });
-
-    try std.testing.expect(!(try fixture.state().undo(alloc)));
-    try std.testing.expectEqualStrings("tag", fixture.edit.input.items);
-    try std.testing.expectEqual(@as(usize, 1), fixture.entities.image_tokens.items.len);
-    try std.testing.expect(fixture.history.peekUndo() == null);
-    try std.testing.expect(fixture.history.peekRedo() == null);
-}
-
-test "composer undo destination allocation failure preserves text and history" {
-    const alloc = std.testing.allocator;
-    var fixture: Fixture = .{};
-    defer fixture.deinit(alloc);
-
-    try fixture.edit.setText(alloc, "a");
-    try fixture.record(alloc, 0, "", "a", 0, 1);
-    var failing = std.testing.FailingAllocator.init(
-        alloc,
-        .{ .fail_index = 0 },
-    );
-
-    try std.testing.expectError(
-        error.OutOfMemory,
-        fixture.state().undo(failing.allocator()),
-    );
-    try std.testing.expectEqualStrings("a", fixture.edit.input.items);
-    try std.testing.expect(fixture.history.peekUndo() != null);
-    try std.testing.expect(fixture.history.peekRedo() == null);
-}

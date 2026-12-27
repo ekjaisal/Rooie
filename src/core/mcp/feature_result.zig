@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const resources_feature = @import("features/resources.zig");
 const prompts_feature = @import("features/prompts.zig");
@@ -15,7 +35,6 @@ pub const ResourceSummary = struct {
     description: ?[]u8 = null,
     mime_type: ?[]u8 = null,
     is_template: bool = false,
-
     pub fn deinit(self: *ResourceSummary, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.uri);
@@ -29,7 +48,6 @@ pub const ResourceSummary = struct {
 
 pub const ResourceCatalogResult = struct {
     items: []ResourceSummary,
-
     pub fn deinit(self: *ResourceCatalogResult, alloc: Allocator) void {
         for (self.items) |*item| item.deinit(alloc);
         alloc.free(self.items);
@@ -43,7 +61,6 @@ pub const PromptSummary = struct {
     title: ?[]u8 = null,
     description: ?[]u8 = null,
     arguments: []prompts_feature.Argument,
-
     pub fn deinit(self: *PromptSummary, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.name);
@@ -57,7 +74,6 @@ pub const PromptSummary = struct {
 
 pub const PromptCatalogResult = struct {
     items: []PromptSummary,
-
     pub fn deinit(self: *PromptCatalogResult, alloc: Allocator) void {
         for (self.items) |*item| item.deinit(alloc);
         alloc.free(self.items);
@@ -77,7 +93,6 @@ pub const ResourceReadResult = struct {
     uri: []u8,
     contents: []resources_feature.ResourceContent,
     untrusted: bool = true,
-
     pub fn deinit(self: *ResourceReadResult, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.uri);
@@ -93,7 +108,6 @@ pub const PromptGetResult = struct {
     description: ?[]u8,
     messages: []prompts_feature.Message,
     untrusted: bool = true,
-
     pub fn deinit(self: *PromptGetResult, alloc: Allocator) void {
         alloc.free(self.server_name);
         alloc.free(self.name);
@@ -109,7 +123,6 @@ pub const CompletionResult = struct {
     values: []const []u8,
     total: ?u64,
     has_more: ?bool,
-
     pub fn deinit(self: *CompletionResult, alloc: Allocator) void {
         alloc.free(self.server_name);
         for (self.values) |value| alloc.free(value);

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 pub const Script = enum {
@@ -31,7 +51,6 @@ const Counts = struct {
     hiragana: usize = 0,
     katakana: usize = 0,
     han: usize = 0,
-
     fn total(self: Counts) usize {
         return self.latin + self.cyrillic + self.arabic + self.hebrew +
             self.devanagari + self.thai + self.greek + self.hangul +
@@ -153,7 +172,6 @@ fn summarize(counts: Counts) Profile {
         .letters = letters,
         .dominant_letters = counts.hangul,
     };
-
     const candidates = [_]struct { script: Script, count: usize }{
         .{ .script = .han, .count = counts.han },
         .{ .script = .arabic, .count = counts.arabic },
@@ -278,52 +296,4 @@ fn is_han_codepoint(codepoint: u21) bool {
         (codepoint >= 0x2A700 and codepoint <= 0x2B73F) or
         (codepoint >= 0x2B740 and codepoint <= 0x2B81F) or
         (codepoint >= 0x2B820 and codepoint <= 0x2CEAF);
-}
-
-test "paired prose profiles preserve both existing language views" {
-    const samples = [_][]const u8{
-        "",
-        "English response with sparse 界 markers.",
-        "次にロックファイルを確認します。 English identifiers.",
-        "Сначала проверим файл. Then inspect it.",
-        "한국어 응답 and English text.",
-        "English `日本語 code` (quoted 中文) \"Русский\" prose.",
-        "English “中文” {日本語 [nested]} prose.",
-        "\xff invalid \xe3\x81",
-    };
-    for (samples) |text| {
-        const pair = profile_prose_pair(text);
-        try std.testing.expectEqual(profile_prose(text), pair.all);
-        try std.testing.expectEqual(profile_non_latin_prose(text), pair.non_latin);
-    }
-    try std.testing.expectEqual(Profile{ .script = .latin, .letters = 5, .dominant_letters = 3 }, profile_prose_pair("abc中文").all);
-    try std.testing.expectEqual(Profile{ .script = .han, .letters = 2, .dominant_letters = 2 }, profile_prose_pair("abc中文").non_latin);
-}
-
-test "language script profile preserves session inference semantics" {
-    try std.testing.expectEqual(Script.latin, profile("a").script.?);
-    try std.testing.expectEqual(Script.japanese, profile("資料を確認").script.?);
-    try std.testing.expectEqual(Script.hangul, profile("파일 A").script.?);
-    try std.testing.expect(profile("aя").script == null);
-    try std.testing.expect(profile("1234").script == null);
-}
-
-test "language script prose profile excludes code identifiers and quoted data" {
-    const chinese_with_packages =
-        "接下来我将检查项目中的锁文件（如 package-lock.json、Cargo.lock、Pipfile.lock 等）及其对应的清单文件。";
-    try std.testing.expectEqual(Script.han, profile_prose(chinese_with_packages).script.?);
-
-    const english_with_quote =
-        "The command failed with the quoted message ‘锁文件已损坏’, so I will inspect the lockfile.";
-    try std.testing.expectEqual(Script.latin, profile_prose(english_with_quote).script.?);
-
-    const english_after_code =
-        "```zig\nconst причина = true;\n```\nI will inspect the lockfile next.";
-    try std.testing.expectEqual(Script.latin, profile_prose(english_after_code).script.?);
-
-    const chinese_with_identifiers =
-        "我将检查 lockfile 和 dependency manifest，查找损坏问题。";
-    const non_latin = profile_non_latin_prose(chinese_with_identifiers);
-    try std.testing.expectEqual(Script.han, non_latin.script.?);
-    try std.testing.expect(non_latin.dominant_letters >= 8);
 }

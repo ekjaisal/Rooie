@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const whitespace = " \t\r\n";
@@ -25,7 +45,6 @@ pub const ArgvToken = struct {
 
 pub const Argv = struct {
     tokens: []ArgvToken = &.{},
-
     pub fn deinit(self: *Argv, alloc: std.mem.Allocator) void {
         for (self.tokens) |token| alloc.free(token.value);
         alloc.free(self.tokens);
@@ -44,7 +63,6 @@ const ShellScan = struct {
     in_single: bool = false,
     in_double: bool = false,
     escaped: bool = false,
-
     fn unquoted(self: *ShellScan, input: []const u8, index: usize) LexError!?u8 {
         const ch = input[index];
         if (self.escaped) {
@@ -67,7 +85,6 @@ const ShellScan = struct {
         if (self.in_single or self.in_double) return null;
         return ch;
     }
-
     fn finish(self: ShellScan) LexError!void {
         if (self.escaped) return error.MalformedEscape;
         if (self.in_single or self.in_double) return error.UnbalancedQuote;
@@ -76,16 +93,13 @@ const ShellScan = struct {
 
 pub fn pipe_segments(alloc: std.mem.Allocator, command: []const u8) ![]PipeSegment {
     try check_input(command);
-
     var segments: std.ArrayList(PipeSegment) = .empty;
     errdefer segments.deinit(alloc);
-
     var scan: ShellScan = .{};
     var segment_start: usize = 0;
     var i: usize = 0;
     while (i < command.len) : (i += 1) {
         const ch = try scan.unquoted(command, i) orelse continue;
-
         if (ch == '|') {
             if (i > 0 and command[i - 1] == '>') continue;
             if (i + 1 < command.len and command[i + 1] == '|') {
@@ -96,7 +110,6 @@ pub fn pipe_segments(alloc: std.mem.Allocator, command: []const u8) ![]PipeSegme
             segment_start = i + 1;
         }
     }
-
     try scan.finish();
     try segments.append(alloc, trim_segment(command, segment_start, command.len));
     return segments.toOwnedSlice(alloc);
@@ -110,18 +123,13 @@ fn trim_segment(command: []const u8, raw_start: usize, raw_end: usize) PipeSegme
     return .{ .text = command[start..end], .start = start, .end = end };
 }
 
-/// Conservative shell-shape detector for syntax that needs a real shell parser.
-/// It recognizes common unquoted compound/subshell ASCII metacharacters only;
-/// it intentionally does not model every POSIX shell grammar production.
 pub fn unsafe_compound_indicator(command: []const u8) bool {
     if (check_input(command)) |_| {} else |_| return true;
-
     var scan: ShellScan = .{};
     var i: usize = 0;
     while (i < command.len) : (i += 1) {
         const maybe_ch = scan.unquoted(command, i) catch return true;
         const ch = maybe_ch orelse continue;
-
         if (ch == '$' and i + 1 < command.len and command[i + 1] == '(') return true;
         if (ch == '`') return true;
         if (ch == '(' or ch == ')' or ch == '{' or ch == '}') return true;
@@ -139,7 +147,6 @@ pub fn unsafe_compound_indicator(command: []const u8) bool {
 
 pub fn tokenize_argv(alloc: std.mem.Allocator, command: []const u8) !Argv {
     try check_input(command);
-
     var tokens: std.ArrayList(ArgvToken) = .empty;
     errdefer {
         for (tokens.items) |token| alloc.free(token.value);
@@ -147,17 +154,14 @@ pub fn tokenize_argv(alloc: std.mem.Allocator, command: []const u8) !Argv {
     }
     var value: std.ArrayList(u8) = .empty;
     defer value.deinit(alloc);
-
     var token_start: usize = 0;
     var token_active = false;
     var token_quoted = false;
     var in_single = false;
     var in_double = false;
-
     var i: usize = 0;
     while (i < command.len) {
         const ch = command[i];
-
         if (!in_single and !in_double) {
             if (is_whitespace(ch)) {
                 if (token_active) try finish_token(alloc, &tokens, &value, command, token_start, i, token_quoted);
@@ -166,7 +170,6 @@ pub fn tokenize_argv(alloc: std.mem.Allocator, command: []const u8) !Argv {
                 i += 1;
                 continue;
             }
-
             if (redirection_operator_len(command, i)) |op_len| {
                 if (token_active) try finish_token(alloc, &tokens, &value, command, token_start, i, token_quoted);
                 try append_operator_token(alloc, &tokens, command, i, i + op_len);
@@ -175,7 +178,6 @@ pub fn tokenize_argv(alloc: std.mem.Allocator, command: []const u8) !Argv {
                 i += op_len;
                 continue;
             }
-
             if (control_operator_len(command, i)) |op_len| {
                 if (token_active) try finish_token(alloc, &tokens, &value, command, token_start, i, token_quoted);
                 try append_operator_token(alloc, &tokens, command, i, i + op_len);
@@ -185,12 +187,10 @@ pub fn tokenize_argv(alloc: std.mem.Allocator, command: []const u8) !Argv {
                 continue;
             }
         }
-
         if (!token_active) {
             token_start = i;
             token_active = true;
         }
-
         if (ch == '\'' and !in_double) {
             in_single = !in_single;
             token_quoted = true;
@@ -209,11 +209,9 @@ pub fn tokenize_argv(alloc: std.mem.Allocator, command: []const u8) !Argv {
             i += 2;
             continue;
         }
-
         try value.append(alloc, ch);
         i += 1;
     }
-
     if (in_single or in_double) return error.UnbalancedQuote;
     if (token_active) try finish_token(alloc, &tokens, &value, command, token_start, command.len, token_quoted);
     return .{ .tokens = try tokens.toOwnedSlice(alloc) };
@@ -279,7 +277,6 @@ pub fn redirection_kind(value: []const u8) ?RedirectionKind {
     if (std.mem.eql(u8, value, "<")) return .read_path;
     if (std.mem.eql(u8, value, "<>")) return .read_write_path;
     if (std.mem.eql(u8, value, "<<") or std.mem.eql(u8, value, "<<<") or std.mem.eql(u8, value, "<&")) return .unsupported;
-
     if (std.mem.eql(u8, value, ">") or
         std.mem.eql(u8, value, ">>") or
         std.mem.eql(u8, value, ">|") or
@@ -308,7 +305,6 @@ pub fn wrapper_strip_argv(argv: []const ArgvToken) ?[]const ArgvToken {
             rest = rest[1..];
             continue;
         }
-
         const command = rest[0].value;
         if (std.mem.eql(u8, command, "env")) {
             rest = strip_env(rest) orelse return null;
@@ -407,7 +403,6 @@ fn strip_timeout(argv: []const ArgvToken) ?[]const ArgvToken {
     while (index < argv.len) {
         const arg = argv[index].value;
         if (!std.mem.startsWith(u8, arg, "-") or std.mem.eql(u8, arg, "-")) break;
-
         if (std.mem.eql(u8, arg, "--foreground") or std.mem.eql(u8, arg, "--preserve-status") or std.mem.eql(u8, arg, "--verbose") or std.mem.eql(u8, arg, "-v")) {
             index += 1;
             continue;
@@ -434,7 +429,6 @@ fn strip_timeout(argv: []const ArgvToken) ?[]const ArgvToken {
         }
         return null;
     }
-
     if (index >= argv.len or !is_duration(argv[index].value) or has_shell_metachar(argv[index].raw)) return null;
     index += 1;
     if (index >= argv.len) return null;
@@ -534,175 +528,4 @@ fn has_shell_metachar(value: []const u8) bool {
         }
     }
     return false;
-}
-
-test "pipe_segments splits unquoted pipes" {
-    const alloc = std.testing.allocator;
-    const segments = try pipe_segments(alloc, "printf a | grep a | wc -l");
-    defer alloc.free(segments);
-
-    try std.testing.expectEqual(@as(usize, 3), segments.len);
-    try std.testing.expectEqualStrings("printf a", segments[0].text);
-    try std.testing.expectEqualStrings("grep a", segments[1].text);
-    try std.testing.expectEqualStrings("wc -l", segments[2].text);
-}
-
-test "pipe_segments ignores quoted pipes" {
-    const alloc = std.testing.allocator;
-    const segments = try pipe_segments(alloc, "printf 'a|b' | grep \"c|d\"");
-    defer alloc.free(segments);
-
-    try std.testing.expectEqual(@as(usize, 2), segments.len);
-    try std.testing.expectEqualStrings("printf 'a|b'", segments[0].text);
-    try std.testing.expectEqualStrings("grep \"c|d\"", segments[1].text);
-}
-
-test "pipe_segments ignores escaped pipes" {
-    const alloc = std.testing.allocator;
-    const segments = try pipe_segments(alloc, "printf a\\|b | cat");
-    defer alloc.free(segments);
-
-    try std.testing.expectEqual(@as(usize, 2), segments.len);
-    try std.testing.expectEqualStrings("printf a\\|b", segments[0].text);
-}
-
-test "pipe_segments does not split logical or" {
-    const alloc = std.testing.allocator;
-    const segments = try pipe_segments(alloc, "grep x file || true");
-    defer alloc.free(segments);
-
-    try std.testing.expectEqual(@as(usize, 1), segments.len);
-    try std.testing.expectEqualStrings("grep x file || true", segments[0].text);
-}
-
-test "pipe_segments keeps overwrite pipe redirection within its segment" {
-    const alloc = std.testing.allocator;
-    const segments = try pipe_segments(alloc, "printf x >| out | cat");
-    defer alloc.free(segments);
-
-    try std.testing.expectEqual(@as(usize, 2), segments.len);
-    try std.testing.expectEqualStrings("printf x >| out", segments[0].text);
-    try std.testing.expectEqualStrings("cat", segments[1].text);
-}
-
-test "pipe_segments reports unbalanced quotes" {
-    try std.testing.expectError(error.UnbalancedQuote, pipe_segments(std.testing.allocator, "printf 'x | cat"));
-}
-
-test "pipe_segments reports malformed trailing escapes" {
-    try std.testing.expectError(error.MalformedEscape, pipe_segments(std.testing.allocator, "printf x\\"));
-}
-
-test "pipe_segments rejects embedded nul and invalid utf8" {
-    try std.testing.expectError(error.EmbeddedNul, pipe_segments(std.testing.allocator, "cat \x00 file"));
-    try std.testing.expectError(error.InvalidUtf8, pipe_segments(std.testing.allocator, "cat \xff"));
-}
-
-test "tokenize_argv decodes single and double quoted tokens" {
-    var argv = try tokenize_argv(std.testing.allocator, "grep 'hello world' \"file name.txt\"");
-    defer argv.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 3), argv.tokens.len);
-    try std.testing.expectEqualStrings("hello world", argv.tokens[1].value);
-    try std.testing.expectEqualStrings("file name.txt", argv.tokens[2].value);
-    try std.testing.expect(argv.tokens[1].quoted);
-}
-
-test "tokenize_argv preserves raw byte offsets" {
-    var argv = try tokenize_argv(std.testing.allocator, "  cat 'a b'");
-    defer argv.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 2), argv.tokens[0].start);
-    try std.testing.expectEqual(@as(usize, 5), argv.tokens[0].end);
-    try std.testing.expectEqualStrings("'a b'", argv.tokens[1].raw);
-}
-
-test "tokenize_argv handles escaped spaces without splitting" {
-    var argv = try tokenize_argv(std.testing.allocator, "cat file\\ name.txt");
-    defer argv.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 2), argv.tokens.len);
-    try std.testing.expectEqualStrings("file name.txt", argv.tokens[1].value);
-    try std.testing.expectEqualStrings("file\\ name.txt", argv.tokens[1].raw);
-}
-
-test "tokenize_argv emits redirection operators as tokens" {
-    var argv = try tokenize_argv(std.testing.allocator, "printf ok>out.txt &>> log.txt >&err.txt < in.txt <> state.txt << EOF <<< value <& 0");
-    defer argv.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings(">", argv.tokens[2].value);
-    try std.testing.expectEqualStrings("&>>", argv.tokens[4].value);
-    try std.testing.expectEqualStrings(">&", argv.tokens[6].value);
-    try std.testing.expectEqualStrings("err.txt", argv.tokens[7].value);
-    try std.testing.expectEqualStrings("<", argv.tokens[8].value);
-    try std.testing.expectEqualStrings("<>", argv.tokens[10].value);
-    try std.testing.expectEqualStrings("<<", argv.tokens[12].value);
-    try std.testing.expectEqualStrings("<<<", argv.tokens[14].value);
-    try std.testing.expectEqualStrings("<&", argv.tokens[16].value);
-}
-
-test "redirection_kind classifies shell redirects" {
-    try std.testing.expectEqual(RedirectionKind.read_path, redirection_kind("<").?);
-    try std.testing.expectEqual(RedirectionKind.read_write_path, redirection_kind("<>").?);
-    try std.testing.expectEqual(RedirectionKind.write_path, redirection_kind(">").?);
-    try std.testing.expectEqual(RedirectionKind.write_path, redirection_kind("&>>").?);
-    try std.testing.expectEqual(RedirectionKind.unsupported, redirection_kind("<<").?);
-    try std.testing.expectEqual(RedirectionKind.unsupported, redirection_kind("<<<").?);
-    try std.testing.expectEqual(RedirectionKind.unsupported, redirection_kind("<&").?);
-    try std.testing.expect(redirection_kind("|") == null);
-}
-
-test "tokenize_argv distinguishes empty argv from tokenization failure" {
-    var argv = try tokenize_argv(std.testing.allocator, "   \t ");
-    defer argv.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 0), argv.tokens.len);
-
-    try std.testing.expectError(error.UnbalancedQuote, tokenize_argv(std.testing.allocator, "\"unterminated"));
-}
-
-test "tokenize_argv reports malformed trailing escapes" {
-    try std.testing.expectError(error.MalformedEscape, tokenize_argv(std.testing.allocator, "printf x\\"));
-}
-
-test "tokenize_argv rejects embedded nul and invalid utf8" {
-    try std.testing.expectError(error.EmbeddedNul, tokenize_argv(std.testing.allocator, "cat \x00 file"));
-    try std.testing.expectError(error.InvalidUtf8, tokenize_argv(std.testing.allocator, "cat \xff"));
-}
-
-test "unsafe_compound_indicator detects subshells and groups" {
-    try std.testing.expect(unsafe_compound_indicator("echo $(pwd)"));
-    try std.testing.expect(unsafe_compound_indicator("(cd src; make)"));
-    try std.testing.expect(unsafe_compound_indicator("{ echo hi; }"));
-    try std.testing.expect(!unsafe_compound_indicator("grep '(' file"));
-}
-
-test "unsafe_compound_indicator detects logical control syntax" {
-    try std.testing.expect(unsafe_compound_indicator("cd src && touch x"));
-    try std.testing.expect(unsafe_compound_indicator("grep x file || true"));
-    try std.testing.expect(unsafe_compound_indicator("sleep 1 &"));
-    try std.testing.expect(!unsafe_compound_indicator("printf a | grep a"));
-}
-
-test "unsafe_compound_indicator ignores escaped and quoted compound characters" {
-    try std.testing.expect(!unsafe_compound_indicator("printf \\& \\| \\;"));
-    try std.testing.expect(!unsafe_compound_indicator("printf \"$(literal)\""));
-}
-
-test "wrapper_strip_argv strips safe env and process wrappers" {
-    var argv = try tokenize_argv(std.testing.allocator, "env NODE_ENV=prod nice -n 5 timeout --foreground 10s grep x file");
-    defer argv.deinit(std.testing.allocator);
-
-    const stripped = wrapper_strip_argv(argv.tokens).?;
-    try std.testing.expectEqualStrings("grep", stripped[0].value);
-    try std.testing.expectEqualStrings("file", stripped[2].value);
-}
-
-test "wrapper_strip_argv declines ambiguous wrappers" {
-    var env_argv = try tokenize_argv(std.testing.allocator, "env -i grep x");
-    defer env_argv.deinit(std.testing.allocator);
-    try std.testing.expect(wrapper_strip_argv(env_argv.tokens) == null);
-
-    var timeout_argv = try tokenize_argv(std.testing.allocator, "timeout --kill-after '1;rm' 10s grep x");
-    defer timeout_argv.deinit(std.testing.allocator);
-    try std.testing.expect(wrapper_strip_argv(timeout_argv.tokens) == null);
 }

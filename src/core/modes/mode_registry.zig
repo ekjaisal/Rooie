@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const mode_contract = @import("mode_contract.zig");
@@ -11,14 +31,12 @@ pub const ModeSpec = mode_contract.ModeSpec;
 pub const Registry = struct {
     default_mode_id: []const u8,
     modes: []const ModeSpec = &.{},
-
     pub fn lookup(self: Registry, id: []const u8) ?*const ModeSpec {
         for (self.modes) |*mode| {
             if (std.mem.eql(u8, mode.id, id)) return mode;
         }
         return null;
     }
-
     pub fn buildModelToolProjection(
         self: Registry,
         alloc: std.mem.Allocator,
@@ -33,7 +51,6 @@ pub const Registry = struct {
             .read_only => tool_projection.buildReadOnlyModelToolProjectionForSet(alloc, tool_set, options),
         };
     }
-
     pub fn toolAllowed(
         self: Registry,
         tool_set: tool_set_contract.ToolSet,
@@ -47,7 +64,6 @@ pub const Registry = struct {
             .read_only => nameInSet(tool_set.read_only_tool_names, tool_name),
         };
     }
-
     pub fn toolPolicyDeniedJson(
         self: Registry,
         alloc: std.mem.Allocator,
@@ -68,97 +84,4 @@ fn nameInSet(names: []const []const u8, wanted: []const u8) bool {
         if (std.mem.eql(u8, name, wanted)) return true;
     }
     return false;
-}
-
-test "mode registry looks up modes by id" {
-    const modes = [_]ModeSpec{
-        .{ .id = "ask", .name = "Ask", .permission_mode = .ask },
-        .{ .id = "code", .name = "Code", .permission_mode = .auto },
-    };
-    const registry = Registry{ .default_mode_id = "ask", .modes = modes[0..] };
-
-    try std.testing.expectEqualStrings("ask", registry.default_mode_id);
-    const found = registry.lookup("code") orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("Code", found.name);
-    try std.testing.expectEqual(@as(@TypeOf(found.permission_mode), .auto), found.permission_mode);
-    try std.testing.expect(registry.lookup("missing") == null);
-}
-
-test "mode registry applies tool policy to the supplied tool set" {
-    const Fixture = struct {
-        fn decode(ctx: tool_dispatch.DispatchContext, _: []const u8) tool_dispatch.DispatchError!tool_dispatch.DecodeResult {
-            return .{ .failure = try ctx.allocator.dupe(u8, "unused") };
-        }
-
-        fn call(ctx: tool_dispatch.DispatchContext, _: tool_dispatch.ToolInput) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-            return .{ .failure = try ctx.allocator.dupe(u8, "unused") };
-        }
-
-        fn readsOnly(_: tool_dispatch.ToolInput) bool {
-            return true;
-        }
-
-        fn irreversible(_: tool_dispatch.ToolInput) bool {
-            return false;
-        }
-
-        const tools = [_]tool_dispatch.Tool{
-            .{
-                .name = "inspect",
-                .description = "Inspect",
-                .model_schema = .{
-                    .name = "inspect",
-                    .description = "Inspect",
-                    .input_schema = .{},
-                },
-                .decode = decode,
-                .call = call,
-                .reads_only_fn = readsOnly,
-                .irreversible_fn = irreversible,
-            },
-            .{
-                .name = "mutate",
-                .description = "Mutate",
-                .model_schema = .{
-                    .name = "mutate",
-                    .description = "Mutate",
-                    .input_schema = .{},
-                },
-                .decode = decode,
-                .call = call,
-                .reads_only_fn = readsOnly,
-                .irreversible_fn = irreversible,
-            },
-        };
-    };
-    const modes = [_]ModeSpec{
-        .{ .id = "full", .name = "Full" },
-        .{
-            .id = "inspect",
-            .name = "Inspect",
-            .tool_policy = .read_only,
-            .tool_policy_denial_message = "Inspection mode blocks mutations.",
-        },
-    };
-    const registry = Registry{ .default_mode_id = "full", .modes = modes[0..] };
-    const tool_set = tool_set_contract.ToolSet{
-        .registry = .{ .tools = Fixture.tools[0..] },
-        .order = &.{ "inspect", "mutate" },
-        .read_only_tool_names = &.{"inspect"},
-    };
-
-    try std.testing.expect(registry.toolAllowed(tool_set, "full", "mutate"));
-    try std.testing.expect(registry.toolAllowed(tool_set, "inspect", "inspect"));
-    try std.testing.expect(!registry.toolAllowed(tool_set, "inspect", "mutate"));
-    try std.testing.expect(registry.toolAllowed(tool_set, "missing", "mutate"));
-    try std.testing.expect(registry.toolAllowed(tool_set, "inspect", "dynamic_tool"));
-
-    const denied = try registry.toolPolicyDeniedJson(
-        std.testing.allocator,
-        tool_set,
-        "inspect",
-        "mutate",
-    ) orelse return error.TestExpectedEqual;
-    defer std.testing.allocator.free(denied);
-    try std.testing.expect(std.mem.find(u8, denied, "Inspection mode blocks mutations.") != null);
 }

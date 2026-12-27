@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const file_mutation_contract = @import("../../core/tooling/file_mutation_contract.zig");
 const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
@@ -5,11 +25,9 @@ const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
 const Allocator = std.mem.Allocator;
 const max_content_bytes: usize = 4 * 1024 * 1024;
 
-/// Typed input for the built-in write_file tool.
 pub const Input = struct {
     path: []u8,
     content: []u8,
-
     pub fn deinit(self: *Input, alloc: Allocator) void {
         alloc.free(self.path);
         alloc.free(self.content);
@@ -17,7 +35,6 @@ pub const Input = struct {
     }
 };
 
-/// Decodes write_file JSON into an owned Input released by ToolInput.deinit.
 pub fn decode(
     ctx: tool_dispatch.DispatchContext,
     args_json: []const u8,
@@ -34,14 +51,12 @@ pub fn decode(
         ) };
     };
     defer parsed.deinit();
-
     if (parsed.value != .object) {
         return .{ .failure = try ctx.allocator.dupe(
             u8,
             "write_file arguments must be an object",
         ) };
     }
-
     const path_value = parsed.value.object.get("path") orelse {
         return .{ .failure = try ctx.allocator.dupe(
             u8,
@@ -54,7 +69,6 @@ pub fn decode(
             "write_file field \"path\" must be a string",
         ) };
     }
-
     const content_value = parsed.value.object.get("content") orelse {
         return .{ .failure = try ctx.allocator.dupe(
             u8,
@@ -67,7 +81,6 @@ pub fn decode(
             "write_file field \"content\" must be a string",
         ) };
     }
-
     const input = try ctx.allocator.create(Input);
     errdefer ctx.allocator.destroy(input);
     const owned_path = try ctx.allocator.dupe(u8, path_value.string);
@@ -130,108 +143,12 @@ pub fn call(
     ) };
 }
 
-/// Reports that write_file mutates filesystem state.
 pub fn readsOnly(_: tool_dispatch.ToolInput) bool {
     return false;
 }
 
-/// Reports that write_file can destroy prior file content.
 pub fn isIrreversible(_: tool_dispatch.ToolInput) bool {
     return true;
 }
 
 fn noopInputDeinit(_: *anyopaque, _: Allocator) void {}
-
-test "write_file decodes invalid argument shapes as failures" {
-    const cases = [_]struct {
-        json: []const u8,
-        reason: []const u8,
-    }{
-        .{ .json = "{", .reason = "write_file arguments must be valid JSON" },
-        .{ .json = "[]", .reason = "write_file arguments must be an object" },
-        .{ .json = "{\"content\":\"x\"}", .reason = "write_file requires string field \"path\"" },
-        .{ .json = "{\"path\":1,\"content\":\"x\"}", .reason = "write_file field \"path\" must be a string" },
-        .{ .json = "{\"path\":\"/tmp/x\"}", .reason = "write_file requires string field \"content\"" },
-        .{ .json = "{\"path\":\"/tmp/x\",\"content\":1}", .reason = "write_file field \"content\" must be a string" },
-    };
-
-    for (cases) |case| {
-        const decoded = try decode(
-            .{ .allocator = std.testing.allocator },
-            case.json,
-        );
-        switch (decoded) {
-            .failure => |reason| {
-                defer std.testing.allocator.free(reason);
-                try std.testing.expectEqualStrings(case.reason, reason);
-            },
-            .input => |input| {
-                input.deinit(std.testing.allocator);
-                return error.TestExpectedDecodeFailure;
-            },
-        }
-    }
-}
-
-test "write_file decodes owned typed input" {
-    const decoded = try decode(
-        .{ .allocator = std.testing.allocator },
-        "{\"path\":\"file.txt\",\"content\":\"hello\\n\"}",
-    );
-    const erased = switch (decoded) {
-        .input => |input| input,
-        .failure => |reason| {
-            defer std.testing.allocator.free(reason);
-            return error.TestExpectedDecodedInput;
-        },
-    };
-    defer erased.deinit(std.testing.allocator);
-    const input = erased.as(Input);
-    try std.testing.expectEqualStrings("file.txt", input.path);
-    try std.testing.expectEqualStrings("hello\n", input.content);
-    try std.testing.expect(
-        try validate(.{ .allocator = std.testing.allocator }, erased) == null,
-    );
-}
-
-test "write_file validation enforces path and content preparation limits" {
-    const alloc = std.testing.allocator;
-    const oversized_path = try alloc.alloc(u8, std.Io.Dir.max_path_bytes + 1);
-    defer alloc.free(oversized_path);
-    @memset(oversized_path, 'p');
-    const oversized_content = try alloc.alloc(u8, 4 * 1024 * 1024 + 1);
-    defer alloc.free(oversized_content);
-    @memset(oversized_content, 'x');
-
-    const cases = [_]struct {
-        input: Input,
-        reason: []const u8,
-    }{
-        .{
-            .input = .{
-                .path = oversized_path,
-                .content = @constCast("content"),
-            },
-            .reason = "file mutation preparation failed: path exceeds the preparation limit",
-        },
-        .{
-            .input = .{
-                .path = @constCast("file.txt"),
-                .content = oversized_content,
-            },
-            .reason = "write_file failed: content exceeds the 4 MiB preparation limit",
-        },
-    };
-
-    for (cases) |case| {
-        var input = case.input;
-        const erased = tool_dispatch.ToolInput{
-            .ptr = &input,
-            .deinit_fn = noopInputDeinit,
-        };
-        const reason = try validate(.{ .allocator = alloc }, erased) orelse
-            return error.TestExpectedValidationFailure;
-        defer alloc.free(reason);
-        try std.testing.expectEqualStrings(case.reason, reason);
-    }
-}

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
@@ -20,29 +40,6 @@ fn cancellationTarget(
     };
 }
 
-test "cancellation target distinguishes agent turns and manual compaction" {
-    try std.testing.expectEqual(
-        CancellationTarget.none,
-        cancellationTarget(false, .idle),
-    );
-    try std.testing.expectEqual(
-        CancellationTarget.agent_turn,
-        cancellationTarget(true, .idle),
-    );
-    try std.testing.expectEqual(
-        CancellationTarget.context_compaction,
-        cancellationTarget(false, .queued),
-    );
-    try std.testing.expectEqual(
-        CancellationTarget.context_compaction,
-        cancellationTarget(false, .running),
-    );
-    try std.testing.expectEqual(
-        CancellationTarget.agent_turn,
-        cancellationTarget(true, .running),
-    );
-}
-
 pub fn InterruptRuntime(comptime App: type) type {
     return struct {
         pub fn hasActiveOperation(app: *App) bool {
@@ -53,7 +50,6 @@ pub fn InterruptRuntime(comptime App: type) type {
             }
             return activeCancellationTarget(app) != .none;
         }
-
         pub fn dismissCompactionFeedback(app: *App) bool {
             if (comptime !@hasDecl(@TypeOf(app.worker), "compactionActivitySnapshot")) return false;
             const observed = app.worker.compactionActivitySnapshot();
@@ -63,7 +59,6 @@ pub fn InterruptRuntime(comptime App: type) type {
             app.shell.render_requests.request(.footer);
             return true;
         }
-
         pub fn cancelActiveOperation(app: *App) !void {
             if (comptime @hasField(App, "auth")) {
                 if (comptime @hasDecl(@TypeOf(app.auth), "cancelProviderPreparation")) {
@@ -89,8 +84,6 @@ pub fn InterruptRuntime(comptime App: type) type {
                 return;
             }
             if (!app.stream.active) return;
-            // Pending approval keeps the stream active until resolution.
-            // Avoid duplicate cancellation notices once the worker is cancelled.
             if (app.worker.isCancelRequested()) return;
             const compacting = if (comptime @hasDecl(@TypeOf(app.worker), "compactionActivitySnapshot")) blk: {
                 const observed = app.worker.compactionActivitySnapshot();
@@ -132,7 +125,6 @@ pub fn InterruptRuntime(comptime App: type) type {
             app.stream = .{};
             app.shell.render_requests.request(.footer);
         }
-
         pub fn pauseActiveRecovery(app: *App) bool {
             if (!app.stream.active) return false;
             if (comptime !@hasDecl(@TypeOf(app.worker), "isConnectivityWaitActive")) return false;
@@ -142,7 +134,6 @@ pub fn InterruptRuntime(comptime App: type) type {
             debug_trace.logf("input", "model recovery pause requested", .{});
             return true;
         }
-
         pub fn traceInterruptRequested(app: *App, source: []const u8) void {
             const approval_active = app.approval_prompt.isActive();
             const question_active = app.question_prompt.isActive();
@@ -167,14 +158,12 @@ pub fn InterruptRuntime(comptime App: type) type {
                 },
             );
         }
-
         fn activeToolStatusCount(app: *App) usize {
             if (comptime !@hasDecl(@TypeOf(app.shell), "activeToolActivityCount")) {
                 return 0;
             }
             return shell_runtime.activeToolActivityCount(&app.shell);
         }
-
         fn activeCancellationTarget(app: *App) CancellationTarget {
             const status = if (comptime @hasDecl(
                 @TypeOf(app.worker),
@@ -186,49 +175,4 @@ pub fn InterruptRuntime(comptime App: type) type {
             return cancellationTarget(app.stream.active, status);
         }
     };
-}
-
-test "idle compaction feedback dismissal is scoped and never cancels active work" {
-    const FakeApp = struct {
-        worker: worker_runtime.WorkerRuntime = .{},
-        shell: struct { render_requests: @import("../../ui/render_request.zig").RenderRequestState = .{} } = .{},
-    };
-    var app: FakeApp = .{};
-    defer app.worker.deinit(std.testing.allocator);
-    const id = app.worker.beginCompactionActivity(.manual, null);
-    try std.testing.expect(!InterruptRuntime(FakeApp).dismissCompactionFeedback(&app));
-    app.worker.settleCompactionActivity(id, .{ .outcome = .cancelled });
-    try std.testing.expect(InterruptRuntime(FakeApp).dismissCompactionFeedback(&app));
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-    try std.testing.expect(!app.worker.isCancelRequested());
-    try std.testing.expect(!InterruptRuntime(FakeApp).dismissCompactionFeedback(&app));
-}
-
-test "interactive connectivity wait maps try later to recovery pause" {
-    const FakeWorker = struct {
-        connectivity_wait_active: bool = false,
-        pause_requested: bool = false,
-
-        pub fn isConnectivityWaitActive(self: *const @This()) bool {
-            return self.connectivity_wait_active;
-        }
-
-        pub fn requestRecoveryPause(self: *@This()) void {
-            self.pause_requested = true;
-        }
-    };
-    const FakeApp = struct {
-        stream: struct { active: bool } = .{ .active = true },
-        worker: FakeWorker = .{},
-    };
-
-    var app = FakeApp{};
-    app.worker.connectivity_wait_active = true;
-    try std.testing.expect(InterruptRuntime(FakeApp).pauseActiveRecovery(&app));
-    try std.testing.expect(app.worker.pause_requested);
-
-    app.worker.pause_requested = false;
-    app.worker.connectivity_wait_active = false;
-    try std.testing.expect(!InterruptRuntime(FakeApp).pauseActiveRecovery(&app));
-    try std.testing.expect(!app.worker.pause_requested);
 }

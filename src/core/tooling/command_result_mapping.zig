@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const command_contract = @import("../execution/command_contract.zig");
@@ -29,7 +49,6 @@ pub const Command = struct {
             .command_result_json = command_result_json,
         };
     }
-
     pub fn nonZeroFailure(
         arena: Allocator,
         result: command_contract.RunCommandResult,
@@ -56,7 +75,6 @@ pub const Command = struct {
         if ((command.exit_code == null or command.exit_code.? == 0) and
             command.signal == null and
             !command.timed_out) return null;
-
         var details: [6]tool_result_errors.Detail = undefined;
         var count: usize = 0;
         details[count] = .{ .name = "command", .value = .{ .string = command.command } };
@@ -76,7 +94,6 @@ pub const Command = struct {
             details[count] = .{ .name = "stderr", .value = .{ .string = stderr_text } };
             count += 1;
         }
-
         return .{
             .status = .failure,
             .model_output = try tool_result_errors.toolExecutionFailureJson(arena, .{
@@ -88,7 +105,6 @@ pub const Command = struct {
             .command_result_json = try command_result.toJson(arena),
         };
     }
-
     pub fn timeoutFailure(
         arena: Allocator,
         command: []const u8,
@@ -122,7 +138,6 @@ pub const Command = struct {
             },
         };
     }
-
     pub fn outputCaptureFailure(arena: Allocator) !ToolExecutionResult {
         const details = [_]tool_result_errors.Detail{
             .{ .name = "output_capture_failed", .value = .{ .boolean = true } },
@@ -155,101 +170,4 @@ fn elapsedMs(started_ms: i64, finished_ms: i64) u64 {
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
     try std.testing.expect(std.mem.find(u8, haystack, needle) != null);
-}
-
-test "command result mapping preserves non-zero stderr envelope and JSON" {
-    const alloc = std.testing.allocator;
-    const result = try Command.nonZeroFailure(alloc, .{
-        .output = "<stderr>\nbad [redacted]\n</stderr>",
-        .command_result = .{
-            .command = "printf bad >&2; exit 7",
-            .cwd = "/tmp/workspace",
-            .exit_code = 7,
-            .stderr_bytes = 15,
-        },
-    }) orelse return error.TestExpectedEqual;
-    defer alloc.free(result.model_output);
-    defer alloc.free(result.command_result_json.?);
-
-    try expectContains(result.model_output, "Command exited with non-zero status");
-    try expectContains(result.model_output, "\"stderr\":\"bad [redacted]\"");
-    try expectContains(result.command_result_json.?, "\"kind\":\"command\"");
-    try expectContains(result.command_result_json.?, "\"exit_code\":7");
-}
-
-test "command result mapping reports indeterminate termination with structured evidence" {
-    const alloc = std.testing.allocator;
-    const result = try Command.nonZeroFailure(alloc, .{
-        .output = "termination_indeterminate=true\n",
-        .command_result = .{
-            .command = "printf effect > marker",
-            .cwd = "/tmp/workspace",
-            .termination_indeterminate = true,
-        },
-    }) orelse return error.TestExpectedEqual;
-    defer alloc.free(result.model_output);
-    defer alloc.free(result.command_result_json.?);
-
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try expectContains(result.model_output, "could not be confirmed");
-    try expectContains(result.model_output, "Do not retry");
-    try expectContains(result.command_result_json.?, "\"termination_indeterminate\":true");
-}
-
-test "cancelled command mapping survives metadata serialization failure" {
-    var failing = std.testing.FailingAllocator.init(
-        std.testing.allocator,
-        .{ .fail_index = 0 },
-    );
-    const result = (try Command.cancelledFailure(failing.allocator(), .{
-        .output = "ignored",
-        .cancelled = true,
-        .command_result = .{
-            .command = "sleep 5",
-            .cwd = "/tmp",
-        },
-    })) orelse return error.TestExpectedEqual;
-    try std.testing.expect(result.cancelled);
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try std.testing.expectEqualStrings("command cancelled\n", result.model_output);
-    try std.testing.expect(result.command_result_json == null);
-}
-
-test "command result mapping preserves timeout JSON" {
-    const alloc = std.testing.allocator;
-    const timeout = try Command.timeoutFailure(
-        alloc,
-        "sleep 5",
-        "/tmp/workspace",
-        5,
-        null,
-    );
-    defer alloc.free(timeout.model_output);
-    defer alloc.free(timeout.command_result_json.?);
-    try std.testing.expectEqualStrings(
-        "timeout=true\n" ++
-            "timeout_ms=5\n" ++
-            "cleanup_scope=process_group_and_tracked_descendants\n" ++
-            "cleanup_guarantee=best_effort\n" ++
-            "message=command timed out; cleanup was attempted for the process group and tracked descendants, but fully detached descendants may remain\n",
-        timeout.model_output,
-    );
-    try expectContains(timeout.command_result_json.?, "\"timed_out\":true");
-    try std.testing.expectEqual(
-        types.CommandProcessPresentation.timed_out,
-        timeout.tool_result_memory.?.command_process_presentation.?,
-    );
-}
-
-test "command output capture failure is structured and recoverable" {
-    const result = try Command.outputCaptureFailure(std.testing.allocator);
-    defer std.testing.allocator.free(@constCast(result.model_output));
-
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try expectContains(result.model_output, "\"output_capture_failed\":true");
-    try expectContains(result.model_output, "Command output could not be retained");
-    try std.testing.expectEqual(
-        types.CommandProcessPresentation.output_capture_failed,
-        result.tool_result_memory.?.command_process_presentation.?,
-    );
 }

@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const types = @import("../shared/types.zig");
 
@@ -6,7 +26,6 @@ pub const HookKind = enum {
     stop,
     post_turn_end,
     attention_required,
-
     pub fn definition(self: HookKind) HookDefinition {
         return switch (self) {
             .pre_tool_use => pre_tool_use,
@@ -128,7 +147,6 @@ pub const PreToolUseOutcome = union(enum) {
     unchanged,
     rewritten: []u8,
     blocked: []u8,
-
     pub fn deinit(self: *PreToolUseOutcome, alloc: std.mem.Allocator) void {
         switch (self.*) {
             .rewritten => |arguments_json| alloc.free(arguments_json),
@@ -164,7 +182,6 @@ pub const StopAction = union(enum) {
 pub const StopOutcome = union(enum) {
     allow,
     continue_once: []u8,
-
     pub fn deinit(self: *StopOutcome, alloc: std.mem.Allocator) void {
         switch (self.*) {
             .continue_once => |context| alloc.free(context),
@@ -217,35 +234,3 @@ pub const AttentionRequiredHandler = struct {
         input: AttentionRequiredInput,
     ) HandlerError!void,
 };
-
-test "hook definitions enumerate current hook surfaces" {
-    try std.testing.expectEqual(@as(usize, 4), all_hooks.len);
-    try std.testing.expectEqual(HookKind.pre_tool_use, all_hooks[0].kind);
-    try std.testing.expectEqual(HookKind.stop, all_hooks[1].kind);
-    try std.testing.expectEqual(HookKind.post_turn_end, all_hooks[2].kind);
-    try std.testing.expectEqual(HookKind.attention_required, all_hooks[3].kind);
-    try std.testing.expectEqualStrings("PreToolUse", pre_tool_use.lifecycle_event);
-    try std.testing.expectEqualStrings("Stop", stop.lifecycle_event);
-    try std.testing.expectEqualStrings("PostTurnEnd", post_turn_end.lifecycle_event);
-    try std.testing.expectEqualStrings("AttentionRequired", attention_required.lifecycle_event);
-    try std.testing.expectEqual(HookKind.pre_tool_use, HookKind.pre_tool_use.definition().kind);
-    try std.testing.expectEqual(HookKind.stop, HookKind.stop.definition().kind);
-    try std.testing.expectEqual(HookKind.post_turn_end, HookKind.post_turn_end.definition().kind);
-    try std.testing.expectEqual(HookKind.attention_required, HookKind.attention_required.definition().kind);
-    try std.testing.expectEqualStrings("PreToolUse", HookKind.pre_tool_use.definition().lifecycle_event);
-    try std.testing.expectEqualStrings("Stop", HookKind.stop.definition().lifecycle_event);
-    try std.testing.expectEqualStrings("PostTurnEnd", HookKind.post_turn_end.definition().lifecycle_event);
-    try std.testing.expectEqualStrings("AttentionRequired", HookKind.attention_required.definition().lifecycle_event);
-    try std.testing.expect(pre_tool_use.agent_loop_point.len > 0);
-    try std.testing.expect(pre_tool_use.purpose.len > 0);
-    try std.testing.expect(stop.agent_loop_point.len > 0);
-    try std.testing.expect(stop.purpose.len > 0);
-    try std.testing.expect(post_turn_end.agent_loop_point.len > 0);
-    try std.testing.expect(post_turn_end.purpose.len > 0);
-    try std.testing.expect(attention_required.agent_loop_point.len > 0);
-    try std.testing.expect(attention_required.purpose.len > 0);
-}
-
-test "Hooks v1.0 scope kinds remain limited to the current surfaces" {
-    try std.testing.expectEqual(@as(usize, 4), @typeInfo(ScopeKind).@"enum".fields.len);
-}

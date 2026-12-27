@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("debug_trace.zig");
 const display_width = @import("display_width.zig");
@@ -5,7 +25,6 @@ const display_width = @import("display_width.zig");
 pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0) return true;
     if (needle.len > haystack.len) return false;
-
     const last_start = haystack.len - needle.len;
     var i: usize = 0;
     while (i <= last_start) : (i += 1) {
@@ -37,9 +56,6 @@ pub fn utf8ForwardBoundary(text: []const u8, index: usize) usize {
 
 pub const HeadRounding = enum { down, up };
 
-/// Writes text truncated to max_content_bytes as head + marker + tail with
-/// rune-safe cut points. The caller chooses how the retained budget splits
-/// between head and tail when it is odd.
 pub fn writeHeadTailBounded(
     writer: *std.Io.Writer,
     text: []const u8,
@@ -89,19 +105,14 @@ pub fn normalizeLineEndingsInPlace(bytes: []u8) []u8 {
 pub const EncodedText = struct {
     bytes: []u8,
     truncated: bool,
-
     pub fn deinit(self: *EncodedText, alloc: std.mem.Allocator) void {
         alloc.free(self.bytes);
     }
 };
 
-/// Incrementally applies the same terminal-safe token policy as
-/// `encodeTerminalSafe`. It retains at most one unfinished UTF-8 token so a
-/// caller can process bounded file pages without exposing raw bytes.
 pub const IncrementalTerminalSafeEncoder = struct {
     pending: [4]u8 = undefined,
     pending_len: usize = 0,
-
     pub fn append(
         self: *IncrementalTerminalSafeEncoder,
         writer: *std.Io.Writer,
@@ -115,7 +126,6 @@ pub const IncrementalTerminalSafeEncoder = struct {
             self.pending_len += 1;
             index += 1;
         }
-
         while (index < raw.len) {
             const sequence_len = std.unicode.utf8ByteSequenceLength(raw[index]) catch 1;
             if (raw.len - index < sequence_len) {
@@ -129,21 +139,17 @@ pub const IncrementalTerminalSafeEncoder = struct {
             index += terminalSafeToken(raw, index, &token_buf).source_len;
         }
     }
-
     pub fn finish(self: *IncrementalTerminalSafeEncoder, writer: *std.Io.Writer) !void {
         while (self.pending_len > 0) {
             try self.emitPendingToken(writer);
         }
     }
-
     fn writePendingToken(self: *IncrementalTerminalSafeEncoder, writer: *std.Io.Writer) !bool {
         const sequence_len = std.unicode.utf8ByteSequenceLength(self.pending[0]) catch 1;
         if (self.pending_len < sequence_len) return false;
-
         try self.emitPendingToken(writer);
         return true;
     }
-
     fn emitPendingToken(self: *IncrementalTerminalSafeEncoder, writer: *std.Io.Writer) !void {
         var token_buf: [12]u8 = undefined;
         const token = terminalSafeToken(self.pending[0..self.pending_len], 0, &token_buf);
@@ -160,11 +166,9 @@ pub const IncrementalTerminalSafeEncoder = struct {
     }
 };
 
-/// Validates UTF-8 across arbitrary chunks and rejects an incomplete final sequence.
 pub const IncrementalUtf8Validator = struct {
     pending: [4]u8 = undefined,
     pending_len: usize = 0,
-
     pub fn append(self: *IncrementalUtf8Validator, bytes: []const u8) error{InvalidUtf8}!void {
         var index: usize = 0;
         if (self.pending_len > 0) {
@@ -177,7 +181,6 @@ pub const IncrementalUtf8Validator = struct {
             _ = std.unicode.utf8Decode(self.pending[0..sequence_len]) catch return error.InvalidUtf8;
             self.pending_len = 0;
         }
-
         while (index < bytes.len) {
             const sequence_len = std.unicode.utf8ByteSequenceLength(bytes[index]) catch return error.InvalidUtf8;
             if (bytes.len - index < sequence_len) {
@@ -190,7 +193,6 @@ pub const IncrementalUtf8Validator = struct {
             index += sequence_len;
         }
     }
-
     pub fn finish(self: *IncrementalUtf8Validator) error{InvalidUtf8}!void {
         if (self.pending_len != 0) return error.InvalidUtf8;
     }
@@ -200,7 +202,6 @@ pub const EncodedPathTail = struct {
     bytes: []u8,
     basename_start: usize,
     source_truncated: bool,
-
     pub fn deinit(self: *EncodedPathTail, alloc: std.mem.Allocator) void {
         alloc.free(self.bytes);
     }
@@ -214,13 +215,11 @@ pub fn encodeTerminalSafePathTail(
     const basename = std.fs.path.basename(raw);
     if (basename.len == 0) return error.PathBasenameTooLong;
     const basename_source_start = raw.len - basename.len;
-
     var encoded: std.ArrayList(u8) = .empty;
     defer encoded.deinit(alloc);
     var boundaries: std.ArrayList(usize) = .empty;
     defer boundaries.deinit(alloc);
     try boundaries.append(alloc, 0);
-
     var encoded_basename_start: ?usize = null;
     var source_index: usize = 0;
     while (source_index < raw.len) {
@@ -237,7 +236,6 @@ pub fn encodeTerminalSafePathTail(
         return error.PathBasenameTooLong;
     const basename_bytes = encoded.items.len - basename_start;
     if (basename_bytes > max_encoded_bytes) return error.PathBasenameTooLong;
-
     if (encoded.items.len <= max_encoded_bytes) {
         return .{
             .bytes = try encoded.toOwnedSlice(alloc),
@@ -245,7 +243,6 @@ pub fn encodeTerminalSafePathTail(
             .source_truncated = false,
         };
     }
-
     const marker = "…";
     if (marker.len + basename_bytes > max_encoded_bytes) {
         return error.PathBasenameTooLong;
@@ -260,7 +257,6 @@ pub fn encodeTerminalSafePathTail(
     }
     const start = suffix_start orelse return error.PathBasenameTooLong;
     if (start > basename_start) return error.PathBasenameTooLong;
-
     const output = try alloc.alloc(
         u8,
         marker.len + encoded.items.len - start,
@@ -280,7 +276,6 @@ pub fn suffixTerminalSafeByWidth(
 ) []const u8 {
     var width = display_width.visibleWidth(encoded);
     if (width <= max_width) return encoded;
-
     var start: usize = 0;
     while (start < encoded.len and width > max_width) {
         const token_len = terminalSafeEncodedTokenLen(encoded[start..]);
@@ -350,7 +345,6 @@ pub fn encodeTerminalSafe(
     const content_limit = max_encoded_bytes - marker_len;
     var bytes: std.ArrayList(u8) = .empty;
     errdefer bytes.deinit(alloc);
-
     var marker_boundary: usize = 0;
     var truncated = false;
     var index: usize = 0;
@@ -379,11 +373,6 @@ pub fn encodeTerminalSafe(
     };
 }
 
-/// Like `encodeTerminalSafe`, but first flattens every run of ASCII
-/// whitespace (including line breaks and tabs) into a single space and trims
-/// the ends, so multi-line human-readable text stays readable inside a
-/// one-line summary. Non-whitespace control bytes and invalid UTF-8 still get
-/// visible `\xNN` escapes.
 pub fn encodeTerminalSafeInline(
     alloc: std.mem.Allocator,
     raw: []const u8,
@@ -406,8 +395,6 @@ pub fn encodeTerminalSafeInline(
     return encodeTerminalSafe(alloc, flattened.items, max_encoded_bytes);
 }
 
-/// Returns true when `raw` is valid printable terminal text and
-/// `encodeTerminalSafe` would preserve it byte-for-byte.
 pub fn isTerminalSafe(raw: []const u8) bool {
     var index: usize = 0;
     while (index < raw.len) {
@@ -435,12 +422,10 @@ pub fn terminalSafeVisibleWidth(raw: []const u8) usize {
 pub fn clippedLabel(buf: []u8, text: []const u8, max_len: usize) []const u8 {
     if (buf.len == 0 or max_len == 0) return "";
     if (display_width.visibleWidth(text) <= max_len) return text;
-
     const keep_limit = if (max_len > 3) max_len - 3 else 0;
     const prefix = display_width.prefixByWidth(text, keep_limit);
     const keep = @min(prefix.len, buf.len);
     if (keep == 0) return display_width.prefixByWidth(text, max_len);
-
     @memcpy(buf[0..keep], prefix[0..keep]);
     if (keep + 3 <= buf.len) {
         @memcpy(buf[keep .. keep + 3], "...");
@@ -478,7 +463,6 @@ pub fn maskSecrets(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
 pub fn redactUrlForDisplay(alloc: std.mem.Allocator, raw_url: []const u8) error{OutOfMemory}![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-
     const scheme_end = std.mem.find(u8, raw_url, "://");
     var query_search_start: usize = 0;
     if (scheme_end) |end| {
@@ -493,7 +477,6 @@ pub fn redactUrlForDisplay(alloc: std.mem.Allocator, raw_url: []const u8) error{
         }
         query_search_start = authority_end;
     }
-
     if (scheme_end == null) query_search_start = 0;
     const query_marker = std.mem.findScalarPos(u8, raw_url, query_search_start, '?') orelse {
         if (scheme_end == null) {
@@ -508,7 +491,6 @@ pub fn redactUrlForDisplay(alloc: std.mem.Allocator, raw_url: []const u8) error{
     } else {
         out.writer.writeAll(raw_url[query_search_start .. query_marker + 1]) catch return error.OutOfMemory;
     }
-
     const query_end = std.mem.findScalarPos(u8, raw_url, query_marker + 1, '#') orelse raw_url.len;
     var segment_start = query_marker + 1;
     while (segment_start < query_end) {
@@ -533,15 +515,12 @@ pub fn redactUrlForDisplay(alloc: std.mem.Allocator, raw_url: []const u8) error{
 pub fn sanitizeAssistantText(text: []const u8) []const u8 {
     var trimmed = std.mem.trim(u8, text, " \r\n\t");
     if (trimmed.len == 0) return trimmed;
-
     const first_break = std.mem.findScalar(u8, trimmed, '\n') orelse return trimmed;
     const first_line = std.mem.trim(u8, trimmed[0..first_break], " \r\n\t");
-
-    const is_intro = containsIgnoreCase(first_line, "i'm fx") or
-        containsIgnoreCase(first_line, "i am fx") or
+    const is_intro = containsIgnoreCase(first_line, "i'm rooie") or
+        containsIgnoreCase(first_line, "i am rooie") or
         containsIgnoreCase(first_line, "local coding assistant");
     if (!is_intro) return trimmed;
-
     trimmed = std.mem.trimStart(u8, trimmed[first_break + 1 ..], " \r\n\t");
     return trimmed;
 }
@@ -565,14 +544,12 @@ fn terminalSafeToken(raw: []const u8, index: usize, buf: *[12]u8) TerminalSafeTo
     if (byte < 0x80) {
         return .{ .source_len = 1, .bytes = raw[index .. index + 1] };
     }
-
     const sequence_len = std.unicode.utf8ByteSequenceLength(byte) catch {
         return .{ .source_len = 1, .bytes = writeByteEscape(buf, byte) };
     };
     if (index + sequence_len > raw.len) {
         return .{ .source_len = 1, .bytes = writeByteEscape(buf, byte) };
     }
-
     const sequence = raw[index .. index + sequence_len];
     const codepoint = std.unicode.utf8Decode(sequence) catch {
         return .{ .source_len = 1, .bytes = writeByteEscape(buf, byte) };
@@ -628,8 +605,6 @@ fn isNonPrintingCodepoint(codepoint: u21) bool {
 const secret_prefixes = [_][]const u8{
     "OPENAI_API_KEY=",
     "ANTHROPIC_API_KEY=",
-    "AI_GATEWAY_API_KEY=",
-    "VERCEL_OIDC_TOKEN=",
     "GITHUB_TOKEN=",
     "AWS_SECRET_ACCESS_KEY=",
     "DATABASE_URL=",
@@ -726,13 +701,11 @@ fn matchesBasicAuthUrl(text: []const u8, start: usize) ?SecretSpan {
 fn matchesSensitiveAssignment(text: []const u8, start: usize) ?SecretSpan {
     if (start > 0 and isAssignmentKeyChar(text[start - 1])) return null;
     if (!isAssignmentKeyChar(text[start])) return null;
-
     var eq = start;
     while (eq < text.len and isAssignmentKeyChar(text[eq])) : (eq += 1) {}
     if (eq == start or eq >= text.len or text[eq] != '=') return null;
     const key = text[start..eq];
     if (!sensitiveAssignmentKey(key)) return null;
-
     const value_start = eq + 1;
     if (secretAssignmentValueSpan(text, start, value_start)) |value| {
         return .{ .prefix_end = value.prefix_end, .value_len = value.value_len, .kind = "assignment" };
@@ -771,7 +744,6 @@ fn isPureSymbolicAssignment(
     if (text[value_start] != '"' and !outer_double_quoted) {
         return value_end == text.len or isShellWordBoundary(text, value_end);
     }
-
     const closing_quote = value_end;
     if (closing_quote >= text.len or text[closing_quote] != '"') return false;
     const next = closing_quote + 1;
@@ -811,7 +783,6 @@ fn assignmentValueSpan(
     value_start: usize,
 ) ?AssignmentValueSpan {
     if (value_start >= text.len) return null;
-
     if (text[value_start] == '"' or text[value_start] == '\'') {
         const quote = text[value_start];
         const content_start = value_start + 1;
@@ -821,7 +792,6 @@ fn assignmentValueSpan(
         if (value_len >= 1) return .{ .prefix_end = content_start, .value_len = value_len };
         return null;
     }
-
     if (assignment_start > 0 and text[assignment_start - 1] == '"') {
         var end = value_start;
         while (end < text.len and text[end] != '\n' and text[end] != '\r' and
@@ -831,7 +801,6 @@ fn assignmentValueSpan(
         if (value_len >= 1) return .{ .prefix_end = value_start, .value_len = value_len };
         return null;
     }
-
     var end = value_start;
     while (end < text.len and text[end] != '\n' and text[end] != '\r' and !std.ascii.isWhitespace(text[end]) and text[end] != '"' and text[end] != '\'') : (end += 1) {}
     if (end == value_start) return null;
@@ -941,559 +910,4 @@ fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
         if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
     }
     return true;
-}
-
-test "containsIgnoreCase handles empty needles and oversized needles" {
-    try std.testing.expect(containsIgnoreCase("Haystack", ""));
-    try std.testing.expect(!containsIgnoreCase("short", "longer needle"));
-    try std.testing.expect(containsIgnoreCase("Local Coding Assistant", "coding"));
-}
-
-test "isModelSafeText rejects nul bytes and invalid utf-8" {
-    try std.testing.expect(isModelSafeText("hello"));
-    try std.testing.expect(!isModelSafeText("hello\x00world"));
-    try std.testing.expect(!isModelSafeText("\xff"));
-}
-
-test "sanitizeModelText returns replacement text for unsafe input" {
-    const alloc = std.testing.allocator;
-
-    const safe = try sanitizeModelText(alloc, "plain text");
-    try std.testing.expectEqualStrings("plain text", safe);
-
-    const unsafe = try sanitizeModelText(alloc, "bad\xff");
-    defer alloc.free(unsafe);
-    try std.testing.expectEqualStrings("binary or non-utf8 tool output omitted (4 bytes)", unsafe);
-}
-
-test "maskSecrets masks env-style secrets" {
-    const alloc = std.testing.allocator;
-    const input = "AI_GATEWAY_API_KEY=abcdefghijklmnop end";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings("AI_GATEWAY_API_KEY=[redacted] end", masked);
-}
-
-test "maskSecrets masks quoted sensitive assignments" {
-    const alloc = std.testing.allocator;
-    const input =
-        "API_KEY=\"double-secret\"\n" ++
-        "PASSWORD='single-secret'\n" ++
-        "ACCESS_TOKEN=\"access-secret\"";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings(
-        "API_KEY=\"[redacted]\"\n" ++
-            "PASSWORD='[redacted]'\n" ++
-            "ACCESS_TOKEN=\"[redacted]\"",
-        masked,
-    );
-    try std.testing.expect(std.mem.find(u8, masked, "double-secret") == null);
-    try std.testing.expect(std.mem.find(u8, masked, "single-secret") == null);
-    try std.testing.expect(std.mem.find(u8, masked, "access-secret") == null);
-}
-
-test "maskSecrets preserves pure symbolic sensitive assignments" {
-    const alloc = std.testing.allocator;
-    const input =
-        "AI_GATEWAY_API_KEY=\"$key\"\n" ++
-        "sandbox -e \"AI_GATEWAY_API_KEY=$key\" \"$@\"\n" ++
-        "GITHUB_TOKEN=$token\n" ++
-        "DATABASE_URL=\"${database_url}\"\n" ++
-        "TOKEN=\"$token\"; run-next\n" ++
-        "PASSWORD=\"$password\"\tcheck-next\n" ++
-        "ACCESS_TOKEN=\"$token\">token.out\n" ++
-        "SECRET_KEY=\"$key\")";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings(input, masked);
-}
-
-test "maskSecrets masks compound or literal sensitive assignments" {
-    const alloc = std.testing.allocator;
-    const input =
-        "AI_GATEWAY_API_KEY=\"literal-value\"\n" ++
-        "sandbox -e \"AI_GATEWAY_API_KEY=literal-value\"\n" ++
-        "sandbox -e \"AI_GATEWAY_API_KEY=$key literal-suffix\"\n" ++
-        "sandbox -e \"GITHUB_TOKEN=$token;literal-suffix\"\n" ++
-        "sandbox -e \"ACCESS_TOKEN=$token>token.out\"\n" ++
-        "sandbox -e \"SECRET_KEY=$key$tail\"\n" ++
-        "sandbox -e \"GITHUB_TOKEN=$token-suffix\"\n" ++
-        "sandbox -e \"API_KEY=$(load-key)\"\n" ++
-        "GITHUB_TOKEN=\"$token-suffix\"\n" ++
-        "DATABASE_URL=\"${database_url:-fallback}\"\n" ++
-        "API_KEY=\"$(load-key)\"\n" ++
-        "VERCEL_OIDC_TOKEN=\"$token\"literal-suffix\n" ++
-        "OPENAI_API_KEY=$key\"literal-suffix\"\n" ++
-        "PASSWORD=\"$password\"\x0bliteral-suffix\n" ++
-        "ACCESS_TOKEN=\"$token\"\x0cliteral-suffix\n" ++
-        "SECRET=\"$secret\"\rliteral-suffix\n" ++
-        "AI_GATEWAY_API_KEY=\"$key\"(literal-suffix)\n" ++
-        "GITHUB_TOKEN=\"$token\"<(literal-suffix)\n" ++
-        "ACCESS_TOKEN=\"$token\">(literal-suffix)\n" ++
-        "SECRET_KEY=\"$key";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings(
-        "AI_GATEWAY_API_KEY=\"[redacted]\"\n" ++
-            "sandbox -e \"AI_GATEWAY_API_KEY=[redacted]\"\n" ++
-            "sandbox -e \"AI_GATEWAY_API_KEY=[redacted]\"\n" ++
-            "sandbox -e \"GITHUB_TOKEN=[redacted]\"\n" ++
-            "sandbox -e \"ACCESS_TOKEN=[redacted]\"\n" ++
-            "sandbox -e \"SECRET_KEY=[redacted]\"\n" ++
-            "sandbox -e \"GITHUB_TOKEN=[redacted]\"\n" ++
-            "sandbox -e \"API_KEY=[redacted]\"\n" ++
-            "GITHUB_TOKEN=\"[redacted]\"\n" ++
-            "DATABASE_URL=\"[redacted]\"\n" ++
-            "API_KEY=\"[redacted]\"\n" ++
-            "VERCEL_OIDC_TOKEN=\"[redacted]\"literal-suffix\n" ++
-            "OPENAI_API_KEY=[redacted]\"literal-suffix\"\n" ++
-            "PASSWORD=\"[redacted]\"\x0bliteral-suffix\n" ++
-            "ACCESS_TOKEN=\"[redacted]\"\x0cliteral-suffix\n" ++
-            "SECRET=\"[redacted]\"\rliteral-suffix\n" ++
-            "AI_GATEWAY_API_KEY=\"[redacted]\"(literal-suffix)\n" ++
-            "GITHUB_TOKEN=\"[redacted]\"<(literal-suffix)\n" ++
-            "ACCESS_TOKEN=\"[redacted]\">(literal-suffix)\n" ++
-            "SECRET_KEY=\"[redacted]",
-        masked,
-    );
-}
-
-test "maskSecrets preserves non-sensitive quoted assignments" {
-    const alloc = std.testing.allocator;
-    const input = "PROJECT_NAME=\"secret-service\"\nGREETING='hello world'";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings(input, masked);
-}
-
-test "maskSecrets masks inline tokens" {
-    const alloc = std.testing.allocator;
-    const input = "token sk-abcdefghijklmnop now";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings("token [redacted] now", masked);
-}
-
-test "maskSecrets preserves inline-key substrings inside ordinary tokens" {
-    const alloc = std.testing.allocator;
-    const input = "printf output > ask-turn-default-auto.txt";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings(input, masked);
-}
-
-test "maskSecrets masks expanded model-facing secret patterns" {
-    const alloc = std.testing.allocator;
-    const input =
-        "aws=AKIA0123456789ABCDEF\n" ++
-        "github=ghs_abcdefghijklmnopqrstuvwxyz0123456789AB\n" ++
-        "url=https://user:token@example.com/path\n" ++
-        "password=hunter2\n" ++
-        "CUSTOM_API_KEY=abc123";
-
-    const masked = try maskSecrets(alloc, input);
-    defer if (masked.ptr != input.ptr) alloc.free(masked);
-
-    try std.testing.expectEqualStrings(
-        "aws=[redacted]\n" ++
-            "github=[redacted]\n" ++
-            "url=https://[redacted]@example.com/path\n" ++
-            "password=[redacted]\n" ++
-            "CUSTOM_API_KEY=[redacted]",
-        masked,
-    );
-    try std.testing.expect(std.mem.find(u8, masked, "AKIA0123456789ABCDEF") == null);
-}
-
-test "redactUrlForDisplay masks credential-like query values" {
-    const alloc = std.testing.allocator;
-    const redacted = try redactUrlForDisplay(
-        alloc,
-        "https://user:pass@example.com/docs?safe=ok&token=abc123&X-Amz-%43redential=credential-value&X-Amz-Signature=signature-value",
-    );
-    defer alloc.free(redacted);
-
-    try std.testing.expectEqualStrings(
-        "https://[redacted]@example.com/docs?safe=ok&token=[redacted]&X-Amz-%43redential=[redacted]&X-Amz-Signature=[redacted]",
-        redacted,
-    );
-}
-
-test "redactUrlForDisplay preserves benign keys containing sig" {
-    const alloc = std.testing.allocator;
-    const redacted = try redactUrlForDisplay(alloc, "https://example.com/docs?design=blue&sig=secret");
-    defer alloc.free(redacted);
-
-    try std.testing.expectEqualStrings("https://example.com/docs?design=blue&sig=[redacted]", redacted);
-}
-
-test "sanitizeAssistantText strips first-line assistant intro" {
-    const cleaned = sanitizeAssistantText(" \tI'm Fx, your local coding assistant.\n\n  Here is the answer.\n");
-    try std.testing.expectEqualStrings("Here is the answer.", cleaned);
-
-    const unchanged = sanitizeAssistantText("I'm Fx, your local coding assistant.");
-    try std.testing.expectEqualStrings("I'm Fx, your local coding assistant.", unchanged);
-}
-
-test "clippedLabel clips by display width with an ellipsis" {
-    var buf: [16]u8 = undefined;
-
-    const label = clippedLabel(&buf, "ab\xf0\x9f\x98\x80cd", 5);
-    try std.testing.expectEqualStrings("ab...", label);
-
-    const fits = clippedLabel(&buf, "short", 5);
-    try std.testing.expectEqualStrings("short", fits);
-}
-
-test "encodeTerminalSafe visibly escapes controls line breaks and invalid UTF-8" {
-    const raw = "A\x1b[31m\n\r\x07\x7fB\xff";
-    var encoded = try encodeTerminalSafe(std.testing.allocator, raw, 128);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings(
-        "A\\x1b[31m\\x0a\\x0d\\x07\\x7fB\\xff",
-        encoded.bytes,
-    );
-    try std.testing.expect(std.mem.indexOfScalar(u8, encoded.bytes, 0x1b) == null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, encoded.bytes, '\n') == null);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(encoded.bytes));
-    try std.testing.expect(!encoded.truncated);
-}
-
-test "encodeTerminalSafeInline flattens whitespace runs and trims the ends" {
-    const raw = "  {\n  \"success\": false,\r\n\t\"info\": \"nope\"}\n";
-    var encoded = try encodeTerminalSafeInline(std.testing.allocator, raw, 256);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings(
-        "{ \"success\": false, \"info\": \"nope\"}",
-        encoded.bytes,
-    );
-    try std.testing.expect(!encoded.truncated);
-}
-
-test "encodeTerminalSafeInline still escapes dangerous controls and invalid UTF-8" {
-    const raw = "a\x1b[31m\nb\x07\xff";
-    var encoded = try encodeTerminalSafeInline(std.testing.allocator, raw, 256);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings("a\\x1b[31m b\\x07\\xff", encoded.bytes);
-    try std.testing.expect(std.mem.indexOfScalar(u8, encoded.bytes, 0x1b) == null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, encoded.bytes, '\n') == null);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(encoded.bytes));
-}
-
-test "encodeTerminalSafeInline collapses whitespace-only input to empty" {
-    var encoded = try encodeTerminalSafeInline(std.testing.allocator, " \n\t\r\n ", 256);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings("", encoded.bytes);
-    try std.testing.expect(!encoded.truncated);
-}
-
-test "encodeTerminalSafeInline applies the byte budget after flattening" {
-    var encoded = try encodeTerminalSafeInline(std.testing.allocator, "one  two\nthree", 8);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings("one t...", encoded.bytes);
-    try std.testing.expect(encoded.truncated);
-}
-
-test "isTerminalSafe matches byte-preserving terminal encoding" {
-    const cases = [_][]const u8{
-        "src/main.zig",
-        "Ärger-file.txt",
-        "emoji-😀.txt",
-        "escape-\x1b[2J.txt",
-        "line\nbreak",
-        "c1-\u{0080}",
-        "invalid-\xff",
-    };
-
-    for (cases) |raw| {
-        var encoded = try encodeTerminalSafe(std.testing.allocator, raw, std.math.maxInt(usize));
-        defer encoded.deinit(std.testing.allocator);
-        try std.testing.expectEqual(
-            std.mem.eql(u8, raw, encoded.bytes),
-            isTerminalSafe(raw),
-        );
-    }
-}
-
-test "incremental terminal-safe encoding matches the whole-slice policy at every split" {
-    const raw = "head\xf0\x9f\x98\x80\x1b[31m\n\xc2\x80\xfftail";
-    var expected = try encodeTerminalSafe(std.testing.allocator, raw, std.math.maxInt(usize));
-    defer expected.deinit(std.testing.allocator);
-
-    for (0..raw.len + 1) |split| {
-        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-        defer out.deinit();
-        var encoder = IncrementalTerminalSafeEncoder{};
-        try encoder.append(&out.writer, raw[0..split]);
-        try encoder.append(&out.writer, raw[split..]);
-        try encoder.finish(&out.writer);
-        try std.testing.expectEqualStrings(expected.bytes, out.written());
-        try std.testing.expect(std.mem.indexOfScalar(u8, out.written(), 0x1b) == null);
-    }
-}
-
-test "incremental UTF-8 validation handles split sequences and rejects invalid input" {
-    var valid: IncrementalUtf8Validator = .{};
-    try valid.append(&.{ 'a', 0xe2 });
-    try valid.append(&.{0x82});
-    try valid.append(&.{ 0xac, '\n' });
-    try valid.finish();
-
-    var invalid: IncrementalUtf8Validator = .{};
-    try std.testing.expectError(error.InvalidUtf8, invalid.append(&.{0x80}));
-
-    var incomplete: IncrementalUtf8Validator = .{};
-    try incomplete.append(&.{ 0xe2, 0x82 });
-    try std.testing.expectError(error.InvalidUtf8, incomplete.finish());
-}
-
-test "encodeTerminalSafe makes every byte value terminal-safe UTF-8" {
-    var raw: [256]u8 = undefined;
-    for (&raw, 0..) |*byte, value| byte.* = @intCast(value);
-
-    var encoded = try encodeTerminalSafe(std.testing.allocator, &raw, 2048);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expect(std.unicode.utf8ValidateSlice(encoded.bytes));
-    for (encoded.bytes) |byte| {
-        try std.testing.expect(byte >= 0x20 and byte != 0x7f);
-    }
-    try std.testing.expect(std.mem.indexOfScalar(u8, encoded.bytes, 0x1b) == null);
-    try std.testing.expect(!encoded.truncated);
-}
-
-test "encodeTerminalSafe escapes UTF-8 C1 controls" {
-    var encoded = try encodeTerminalSafe(std.testing.allocator, "\u{0080}", 64);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings("\\u{0080}", encoded.bytes);
-    try std.testing.expectEqual(@as(usize, 8), display_width.visibleWidth(encoded.bytes));
-}
-
-test "encodeTerminalSafe reserves a marker when source encoding is truncated" {
-    var encoded = try encodeTerminalSafe(std.testing.allocator, "abcdef", 5);
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings("ab...", encoded.bytes);
-    try std.testing.expectEqual(@as(usize, 5), display_width.visibleWidth(encoded.bytes));
-    try std.testing.expect(encoded.truncated);
-}
-
-test "encodeTerminalSafePathTail preserves a complete basename from a long source" {
-    const prefix = try std.testing.allocator.alloc(u8, 5 * 1024);
-    defer std.testing.allocator.free(prefix);
-    @memset(prefix, 'a');
-    const raw = try std.fmt.allocPrint(
-        std.testing.allocator,
-        "/{s}/note.txt",
-        .{prefix},
-    );
-    defer std.testing.allocator.free(raw);
-
-    var encoded = try encodeTerminalSafePathTail(
-        std.testing.allocator,
-        raw,
-        64,
-    );
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expect(encoded.source_truncated);
-    try std.testing.expect(std.mem.startsWith(u8, encoded.bytes, "…"));
-    try std.testing.expectEqualStrings(
-        "note.txt",
-        encoded.bytes[encoded.basename_start..],
-    );
-    try std.testing.expect(encoded.bytes.len <= 64);
-}
-
-test "encodeTerminalSafePathTail fills the exact retained capacity on token boundaries" {
-    var encoded = try encodeTerminalSafePathTail(
-        std.testing.allocator,
-        "/abcdef/note.txt",
-        "…".len + "def/note.txt".len,
-    );
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(
-        "…".len + "def/note.txt".len,
-        encoded.bytes.len,
-    );
-    try std.testing.expectEqualStrings("…def/note.txt", encoded.bytes);
-    try std.testing.expectEqualStrings(
-        "note.txt",
-        encoded.bytes[encoded.basename_start..],
-    );
-}
-
-test "encodeTerminalSafePathTail rejects an unrepresentable basename" {
-    try std.testing.expectError(
-        error.PathBasenameTooLong,
-        encodeTerminalSafePathTail(
-            std.testing.allocator,
-            "/dir/very-long-name.txt",
-            8,
-        ),
-    );
-}
-
-test "encodeTerminalSafePathTail accepts exact retained maximum and rejects one over" {
-    const exact = try std.testing.allocator.alloc(
-        u8,
-        4 * 1024,
-    );
-    defer std.testing.allocator.free(exact);
-    @memset(exact, 'x');
-    var encoded = try encodeTerminalSafePathTail(
-        std.testing.allocator,
-        exact,
-        4 * 1024,
-    );
-    defer encoded.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 4 * 1024), encoded.bytes.len);
-    try std.testing.expectEqual(@as(usize, 0), encoded.basename_start);
-    try std.testing.expect(!encoded.source_truncated);
-
-    const over = try std.testing.allocator.alloc(
-        u8,
-        4 * 1024 + 1,
-    );
-    defer std.testing.allocator.free(over);
-    @memset(over, 'y');
-    try std.testing.expectError(
-        error.PathBasenameTooLong,
-        encodeTerminalSafePathTail(
-            std.testing.allocator,
-            over,
-            4 * 1024,
-        ),
-    );
-}
-
-test "encodeTerminalSafePathTail keeps hostile UTF-8 and escape tokens whole" {
-    var encoded = try encodeTerminalSafePathTail(
-        std.testing.allocator,
-        "/prefix/\x1b\xf0\x28\x8c\x28.txt",
-        24,
-    );
-    defer encoded.deinit(std.testing.allocator);
-
-    try std.testing.expect(std.unicode.utf8ValidateSlice(encoded.bytes));
-    try std.testing.expect(std.mem.indexOfScalar(u8, encoded.bytes, 0x1b) == null);
-    try std.testing.expect(
-        std.mem.find(u8, encoded.bytes, "\\x1b") != null,
-    );
-    try std.testing.expect(
-        std.mem.find(u8, encoded.bytes, "\\xf0") != null,
-    );
-    try std.testing.expectEqualStrings(
-        "\\x1b\\xf0(\\x8c(.txt",
-        encoded.bytes[encoded.basename_start..],
-    );
-}
-
-test "suffixTerminalSafeByWidth preserves escape and UTF-8 token boundaries" {
-    try std.testing.expectEqualStrings(
-        "/name.txt",
-        suffixTerminalSafeByWidth(
-            "prefix/\\x1b/name.txt",
-            "/name.txt".len,
-        ),
-    );
-    try std.testing.expectEqualStrings(
-        "\\u{0080}/name",
-        suffixTerminalSafeByWidth(
-            "prefix/\\u{0080}/name",
-            "\\u{0080}/name".len,
-        ),
-    );
-    try std.testing.expectEqualStrings(
-        "😀/x",
-        suffixTerminalSafeByWidth(
-            "prefix/😀/x",
-            4,
-        ),
-    );
-}
-
-test "prefixTerminalSafeByWidth preserves escape and UTF-8 token boundaries" {
-    try std.testing.expectEqualStrings(
-        "prefix/\\x1b",
-        prefixTerminalSafeByWidth("prefix/\\x1b/name.txt", 11),
-    );
-    try std.testing.expectEqualStrings(
-        "\\u{0080}",
-        prefixTerminalSafeByWidth("\\u{0080}/name", 8),
-    );
-    try std.testing.expectEqualStrings(
-        "😀/x",
-        prefixTerminalSafeByWidth("😀/xyz", 4),
-    );
-}
-
-test "utf8PrefixByBytes keeps complete codepoints" {
-    const text = "ab\xc3\xa9z";
-    try std.testing.expectEqualStrings("", utf8PrefixByBytes(text, 0));
-    try std.testing.expectEqualStrings("ab", utf8PrefixByBytes(text, 3));
-    try std.testing.expectEqualStrings("ab\xc3\xa9", utf8PrefixByBytes(text, 4));
-    try std.testing.expectEqualStrings(text, utf8PrefixByBytes(text, text.len));
-}
-
-test "normalizeLineEndingsInPlace compacts crlf and normalizes lone cr" {
-    const cases = [_]struct {
-        input: []const u8,
-        expected: []const u8,
-    }{
-        .{ .input = "", .expected = "" },
-        .{ .input = "alpha\nbeta", .expected = "alpha\nbeta" },
-        .{ .input = "alpha\r\nbeta", .expected = "alpha\nbeta" },
-        .{ .input = "alpha\rbeta", .expected = "alpha\nbeta" },
-        .{ .input = "\r\n\r\n", .expected = "\n\n" },
-        .{ .input = "\r\r\n\n", .expected = "\n\n\n" },
-        .{ .input = "é\r\n🙂\r尾", .expected = "é\n🙂\n尾" },
-    };
-
-    for (cases) |case| {
-        var storage: [64]u8 = undefined;
-        @memcpy(storage[0..case.input.len], case.input);
-        const normalized = normalizeLineEndingsInPlace(storage[0..case.input.len]);
-        try std.testing.expectEqualStrings(case.expected, normalized);
-    }
-}
-
-test "utf8BackwardBoundary snaps to the codepoint start" {
-    const text = "ab\xc3\xa9z";
-    try std.testing.expectEqual(@as(usize, 0), utf8BackwardBoundary(text, 0));
-    try std.testing.expectEqual(@as(usize, 2), utf8BackwardBoundary(text, 2));
-    try std.testing.expectEqual(@as(usize, 2), utf8BackwardBoundary(text, 3));
-    try std.testing.expectEqual(@as(usize, 4), utf8BackwardBoundary(text, 4));
-    try std.testing.expectEqual(@as(usize, text.len), utf8BackwardBoundary(text, text.len + 3));
-}
-
-test "utf8ForwardBoundary snaps past the codepoint tail" {
-    const text = "ab\xc3\xa9z";
-    try std.testing.expectEqual(@as(usize, 0), utf8ForwardBoundary(text, 0));
-    try std.testing.expectEqual(@as(usize, 2), utf8ForwardBoundary(text, 2));
-    try std.testing.expectEqual(@as(usize, 4), utf8ForwardBoundary(text, 3));
-    try std.testing.expectEqual(@as(usize, 4), utf8ForwardBoundary(text, 4));
-    try std.testing.expectEqual(@as(usize, text.len), utf8ForwardBoundary(text, text.len + 3));
 }

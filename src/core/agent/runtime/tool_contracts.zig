@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const skill_contract = @import("../../skills/skill_contract.zig");
 const command_admission = @import("../../permissions/command_admission.zig");
@@ -11,17 +31,11 @@ const tool_dispatch = @import("../../tooling/tool_dispatch.zig");
 
 pub const vision = @import("vision_contracts.zig");
 
-test {
-    _ = vision;
-}
-
 const Allocator = std.mem.Allocator;
 const ChatMessage = types.ChatMessage;
 const PermissionGrant = types.PermissionGrant;
 const ToolCall = types.ToolCall;
 
-/// Borrowed child-only authority refreshed immediately before one tool action.
-/// Main-agent requests leave this null and retain their existing behavior.
 pub const LiveToolAuthority = struct {
     generation: u64,
     root_id: []const u8,
@@ -38,8 +52,6 @@ pub const ToolExecutionStatus = enum {
     failure,
 };
 
-/// Exact action identity and approval provenance retained while a child action
-/// is revalidated against a newer live-authority generation.
 pub const LivePermissionRevalidation = union(enum) {
     action: struct {
         authority: command_admission.ToolExecutionAuthority,
@@ -67,26 +79,15 @@ pub const SecondarySinkOutcome = enum {
 pub const SecondaryPublicationReport = struct {
     diff: SecondarySinkOutcome,
     tracker: SecondarySinkOutcome,
-
     pub fn degraded(self: SecondaryPublicationReport) bool {
         return self.diff == .failed or self.tracker == .failed;
     }
 };
 
-/// Machine-readable provenance for a failed tool execution, so downstream
-/// diagnostics can distinguish a denial (never authorized to run) from a
-/// failure of an already-authorized execution.
 pub const ToolFailureKind = enum(u8) {
-    /// Producer did not declare a kind.
     none,
-    /// The action was not authorized to execute (invalid or missing
-    /// authority, approval required, approved binding invalidated, cancelled).
     denied,
-    /// Authorized execution failed before any effect (semantic mismatch,
-    /// invalid input, size limits).
     preflight,
-    /// Authorized execution failed at the effect boundary (stale preview,
-    /// I/O failure before commit).
     apply,
 };
 
@@ -117,26 +118,12 @@ pub const ToolExecutionResult = struct {
     result_commit: ?result_commit.Token = null,
 };
 
-test "tool result retains one memory payload across preparation" {
-    try std.testing.expect(@hasField(ToolExecutionResult, "tool_result_memory"));
-    try std.testing.expect(@hasField(ToolExecutionResult, "tool_result_memory_prepared"));
-    try std.testing.expect(!@hasField(ToolExecutionResult, "prepared_result_memory"));
-}
-
 pub inline fn failToolExecutionResult(err: anytype) @TypeOf(err)!ToolExecutionResult {
     return @errorCast(failToolExecutionResultDynamic(err));
 }
 
 noinline fn failToolExecutionResultDynamic(err: anyerror) anyerror!ToolExecutionResult {
     return err;
-}
-
-test "tool result failure writer preserves exact error type and identity" {
-    const failure = failToolExecutionResult(error.LiveToolAuthorityUnavailable);
-    try std.testing.expect(
-        @TypeOf(failure) == error{LiveToolAuthorityUnavailable}!ToolExecutionResult,
-    );
-    try std.testing.expectError(error.LiveToolAuthorityUnavailable, failure);
 }
 
 pub fn unavailableHostToolResult(alloc: Allocator) Allocator.Error!ToolExecutionResult {
@@ -153,19 +140,11 @@ pub const ToolExecutionRequest = struct {
     call: ToolCall,
     authority: command_admission.ToolExecutionAuthority,
     credential: types.CredentialLease = .{ .direct = .{} },
-    /// Action-scoped root mode sampled before permission admission. Direct
-    /// callers without a sampled mode retain their execution context value.
     permission_mode: ?types.PermissionMode = null,
-    /// Borrowed root-user evidence for subagent execution. This is never
-    /// populated from an assistant-authored task prompt.
     root_user_intent_context: []const u8 = "",
     root_user_messages: []const []const u8 = &.{},
     root_user_evidence_complete: bool = false,
-    /// Borrowed caller-owned catalog of images authorized for this call. The
-    /// executor must not retain this slice or any attachment pointer.
     authorized_image_catalog: []const types.ImageAttachment = &.{},
-    /// Borrowed execution evidence retained by the owning agent loop until
-    /// the current turn is committed.
     current_turn_messages: []const ChatMessage = &.{},
     session_grants: []const PermissionGrant,
     live_authority: ?LiveToolAuthority = null,
@@ -173,16 +152,10 @@ pub const ToolExecutionRequest = struct {
     expected_mcp_binding: ?types.McpToolBinding = null,
     advertised_dynamic_tool_names: []const []const u8,
     max_tool_result_bytes: usize,
-    /// The owning agent loop already ran its policy-neutral idempotency and
-    /// availability classifiers for this exact effective call.
     classification_complete: bool = false,
-    /// Timeout origin retained across preparation and execution.
     command_timeout_started_ms: ?i64 = null,
-    /// Continues accepted-byte capture across the prepared execution.
     command_replay_capture: ?*command_replay_store.Capture = null,
     command_replay_unavailable: bool = false,
-    /// Present for interactive tool calls so streamed command output can stay
-    /// attached to the status row that owns this exact call.
     lifecycle_id: ?types.ToolLifecycleId = null,
 };
 

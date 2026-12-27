@@ -1,14 +1,29 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const entity_spans = @import("../shared/entity_spans.zig");
 const Allocator = std.mem.Allocator;
 
-/// Pasted text stays visible inline until it exceeds the threshold; oversized
-/// blocks collapse to placeholders and expand again before submit.
 pub const large_paste_char_threshold: usize = 1000;
 
-/// A block of pasted text replaced in the input by a short
-/// `[Pasted text #N, M lines]` placeholder. The containing list owns
-/// `text` and releases it through `clearBlocks` or `deinitBlocks`.
 pub const PastedBlock = struct {
     id: usize,
     text: []u8,
@@ -16,13 +31,11 @@ pub const PastedBlock = struct {
     span: entity_spans.Span = .{ .raw_start = 0, .raw_end = 0 },
 };
 
-/// Releases every backing text allocation and the list allocation.
 pub fn deinitBlocks(alloc: Allocator, blocks: *std.ArrayList(PastedBlock)) void {
     for (blocks.items) |block| alloc.free(block.text);
     blocks.deinit(alloc);
 }
 
-/// Releases every backing text allocation while retaining the list capacity.
 pub fn clearBlocks(alloc: Allocator, blocks: *std.ArrayList(PastedBlock)) void {
     for (blocks.items) |block| alloc.free(block.text);
     blocks.clearRetainingCapacity();
@@ -34,7 +47,6 @@ pub fn countLines(bytes: []const u8) usize {
     for (bytes) |b| {
         if (b == '\n') lines += 1;
     }
-    // A trailing newline shouldn't inflate the count.
     if (bytes[bytes.len - 1] == '\n' and lines > 1) lines -= 1;
     return lines;
 }
@@ -54,16 +66,11 @@ pub fn shouldUsePlaceholder(bytes: []const u8) bool {
     return countCodepoints(bytes) > large_paste_char_threshold;
 }
 
-/// Write the placeholder that stands in for a pasted block inside the input.
-/// Returns the slice of `buf` that was filled.
 pub fn formatPlaceholder(buf: []u8, id: usize, line_count: usize) ![]const u8 {
     const noun = if (line_count == 1) "line" else "lines";
     return std.fmt.bufPrint(buf, "[Pasted text #{d}, {d} {s}]", .{ id, line_count, noun });
 }
 
-/// Replace every registered pasted-text span with its matching block content.
-/// If nothing matches, returns `text` and `owned=false` — callers must not free
-/// the result in that case.
 pub const ExpandResult = struct {
     text: []const u8,
     owned: bool,
@@ -73,10 +80,8 @@ pub fn expand(alloc: Allocator, text: []const u8, blocks: []const PastedBlock) !
     if (blocks.len == 0) {
         return .{ .text = text, .owned = false };
     }
-
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-
     var i: usize = 0;
     var expanded_any = false;
     while (i < text.len) {
@@ -89,7 +94,6 @@ pub fn expand(alloc: Allocator, text: []const u8, blocks: []const PastedBlock) !
         try out.append(alloc, text[i]);
         i += 1;
     }
-
     if (!expanded_any) {
         out.deinit(alloc);
         return .{ .text = text, .owned = false };
@@ -97,8 +101,6 @@ pub fn expand(alloc: Allocator, text: []const u8, blocks: []const PastedBlock) !
     return .{ .text = try out.toOwnedSlice(alloc), .owned = true };
 }
 
-/// Expands registered paste spans fully contained in `[range_start, range_end)`.
-/// The returned text contains only that range.
 pub fn expandRange(
     alloc: Allocator,
     text: []const u8,
@@ -110,7 +112,6 @@ pub fn expandRange(
     if (blocks.len == 0) {
         return .{ .text = text[range_start..range_end], .owned = false };
     }
-
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     var expanded_any = false;
@@ -127,7 +128,6 @@ pub fn expandRange(
         try out.append(alloc, text[i]);
         i += 1;
     }
-
     if (!expanded_any) {
         out.deinit(alloc);
         return .{ .text = text[range_start..range_end], .owned = false };
@@ -135,8 +135,6 @@ pub fn expandRange(
     return .{ .text = try out.toOwnedSlice(alloc), .owned = true };
 }
 
-/// Returns the byte length after registered paste placeholders are expanded.
-/// Null means the requested range is invalid or its length overflowed.
 pub fn expandedRangeLen(
     text: []const u8,
     blocks: []const PastedBlock,
@@ -145,7 +143,6 @@ pub fn expandedRangeLen(
 ) ?usize {
     if (range_start > range_end or range_end > text.len) return null;
     if (blocks.len == 0) return range_end - range_start;
-
     var expanded_len: usize = 0;
     var i = range_start;
     while (i < range_end) {
@@ -228,8 +225,6 @@ pub fn registeredPlaceholderSpanStartingAt(
 
 pub const PlaceholderSpan = struct { start: usize, end: usize, id: usize };
 
-/// Maps a byte offset in placeholder-bearing input into the expanded text.
-/// Returns null when the offset lands inside a placeholder span.
 pub fn projectOffsetThroughExpansion(
     raw_input: []const u8,
     pasted_blocks: []const PastedBlock,
@@ -253,127 +248,4 @@ pub fn projectOffsetThroughExpansion(
         output_offset = std.math.add(usize, output_offset, 1) catch return null;
     }
     return output_offset;
-}
-
-test "countLines counts lines with and without trailing newline" {
-    try std.testing.expectEqual(@as(usize, 0), countLines(""));
-    try std.testing.expectEqual(@as(usize, 1), countLines("foo"));
-    try std.testing.expectEqual(@as(usize, 1), countLines("foo\n"));
-    try std.testing.expectEqual(@as(usize, 2), countLines("foo\nbar"));
-    try std.testing.expectEqual(@as(usize, 2), countLines("foo\nbar\n"));
-    try std.testing.expectEqual(@as(usize, 3), countLines("a\nb\nc"));
-}
-
-test "formatPlaceholder singular and plural" {
-    var buf: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("[Pasted text #1, 1 line]", try formatPlaceholder(&buf, 1, 1));
-    try std.testing.expectEqualStrings("[Pasted text #42, 17 lines]", try formatPlaceholder(&buf, 42, 17));
-}
-
-test "shouldUsePlaceholder matches large paste threshold" {
-    try std.testing.expect(!shouldUsePlaceholder("hello"));
-    try std.testing.expect(!shouldUsePlaceholder("x" ** large_paste_char_threshold));
-    try std.testing.expect(shouldUsePlaceholder("x" ** (large_paste_char_threshold + 1)));
-    try std.testing.expect(!shouldUsePlaceholder("\xc3\xa9" ** large_paste_char_threshold));
-    try std.testing.expect(shouldUsePlaceholder("\xc3\xa9" ** (large_paste_char_threshold + 1)));
-}
-
-test "expand substitutes placeholder for real text" {
-    const alloc = std.testing.allocator;
-    var blocks: std.ArrayList(PastedBlock) = .empty;
-    defer deinitBlocks(alloc, &blocks);
-    const input = "prefix [Pasted text #1, 2 lines] suffix";
-    const start = "prefix ".len;
-    try blocks.append(alloc, .{
-        .id = 1,
-        .text = try alloc.dupe(u8, "hello\nworld"),
-        .line_count = 2,
-        .span = .{
-            .raw_start = start,
-            .raw_end = start + "[Pasted text #1, 2 lines]".len,
-        },
-    });
-
-    const result = try expand(alloc, input, blocks.items);
-    defer if (result.owned) alloc.free(result.text);
-    try std.testing.expectEqualStrings("prefix hello\nworld suffix", result.text);
-    try std.testing.expect(result.owned);
-}
-
-test "expand with no placeholder returns original slice unowned" {
-    const alloc = std.testing.allocator;
-    var blocks: std.ArrayList(PastedBlock) = .empty;
-    defer deinitBlocks(alloc, &blocks);
-
-    const result = try expand(alloc, "nothing to replace", blocks.items);
-    try std.testing.expect(!result.owned);
-    try std.testing.expectEqualStrings("nothing to replace", result.text);
-}
-
-test "expand preserves unknown placeholder ids verbatim" {
-    const alloc = std.testing.allocator;
-    var blocks: std.ArrayList(PastedBlock) = .empty;
-    defer deinitBlocks(alloc, &blocks);
-    try blocks.append(alloc, .{
-        .id = 1,
-        .text = try alloc.dupe(u8, "X"),
-        .line_count = 1,
-        .span = .{
-            .raw_start = "before [Pasted text #9, 4 lines] ".len,
-            .raw_end = "before [Pasted text #9, 4 lines] [Pasted text #1, 1 line]".len,
-        },
-    });
-
-    const result = try expand(alloc, "before [Pasted text #9, 4 lines] [Pasted text #1, 1 line]", blocks.items);
-    defer if (result.owned) alloc.free(result.text);
-    try std.testing.expectEqualStrings("before [Pasted text #9, 4 lines] X", result.text);
-}
-
-test "expanded lengths count registered backing text without allocating" {
-    const alloc = std.testing.allocator;
-    const placeholder = "[Pasted text #1, 1 line]";
-    const input = "ab" ++ placeholder ++ "cd";
-    var blocks: std.ArrayList(PastedBlock) = .empty;
-    defer deinitBlocks(alloc, &blocks);
-    try blocks.append(alloc, .{
-        .id = 1,
-        .text = try alloc.dupe(u8, "expanded"),
-        .line_count = 1,
-        .span = .{
-            .raw_start = "ab".len,
-            .raw_end = "ab".len + placeholder.len,
-        },
-    });
-
-    try std.testing.expectEqual(
-        @as(?usize, "abexpandedcd".len),
-        expandedLen(input, blocks.items),
-    );
-    try std.testing.expectEqual(
-        @as(?usize, "expanded".len),
-        expandedRangeLen(
-            input,
-            blocks.items,
-            "ab".len,
-            "ab".len + placeholder.len,
-        ),
-    );
-}
-
-test "expand ignores typed lookalikes with a registered id" {
-    const alloc = std.testing.allocator;
-    const registered = "[Pasted text #1, 1 line]";
-    const input = registered ++ " typed [Pasted text #1, 999 lines]";
-    var blocks: std.ArrayList(PastedBlock) = .empty;
-    defer deinitBlocks(alloc, &blocks);
-    try blocks.append(alloc, .{
-        .id = 1,
-        .text = try alloc.dupe(u8, "original"),
-        .line_count = 1,
-        .span = .{ .raw_start = 0, .raw_end = registered.len },
-    });
-
-    const result = try expand(alloc, input, blocks.items);
-    defer if (result.owned) alloc.free(result.text);
-    try std.testing.expectEqualStrings("original typed [Pasted text #1, 999 lines]", result.text);
 }

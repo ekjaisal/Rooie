@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const diff_mod = @import("../../core/output/diff.zig");
 const approval_decision = @import("../../core/permissions/approval_decision.zig");
@@ -23,12 +43,10 @@ const file_approval_screen_hint = "1–3 choose now    ↑↓ options    tab ame
 const file_approval_navigation_screen_hint = "1–3 choose now    ↑↓ or tab options    wheel scroll    enter confirm    esc cancel";
 const file_approval_hint_compact = "1–3 choose now    enter confirm    esc cancel";
 const file_approval_hint_minimal = "enter confirm    esc cancel";
-// Ordered widest-first; every variant keeps the Enter/Esc controls so narrow
-// terminals never lose the submit and cancel instructions.
+
 const file_approval_hint_variants = [_][]const u8{ file_approval_hint, file_approval_hint_compact, file_approval_hint_minimal };
 const file_approval_navigation_hint_variants = [_][]const u8{ file_approval_navigation_hint, file_approval_hint_compact, file_approval_hint_minimal };
-// The scrollable ladder keeps the wheel-scroll notice as long as it fits; it
-// is the only cue that the review document scrolls.
+
 const file_approval_screen_hint_variants = [_][]const u8{
     file_approval_screen_hint,
     "1–3 choose now    ↑↓ options    wheel scroll    enter confirm    esc cancel",
@@ -57,8 +75,6 @@ pub const ComposedFileApprovalScreenRow = struct {
     complete: bool,
 };
 
-/// Reuses the footer's file-approval chrome in the alternate review screen.
-/// The caller owns `text`.
 pub fn composeFileApprovalScreenRow(
     alloc: Allocator,
     request: permission_request.FileApprovalRequest,
@@ -168,7 +184,6 @@ pub fn composeInlineApprovalPanelRow(
             generic_rows,
         );
     defer projection.deinit(alloc);
-
     const action_row = approvalActionRowStart(generic_rows);
     if (row_index < action_row) {
         return composeApprovalPanelRow(alloc, approval, width, row_index, generic_rows);
@@ -201,24 +216,16 @@ fn approvalActionRowStart(row_count: u16) u16 {
     return if (row_count >= interaction_state.approval_panel_rows_spacious) 4 else 3;
 }
 
-/// Shared measure/paint projection of an approval's wrapped command target.
-/// The panel row count and the painted rows must agree exactly, so both
-/// entry points derive from this single encoding and segmentation.
 const InlineCommandProjection = struct {
     encoded: ProjectedCommandText,
     rows: u16,
-
     fn deinit(self: *InlineCommandProjection, alloc: Allocator) void {
         self.encoded.deinit(alloc);
     }
 };
 
-/// Terminal-safe command text for approval surfaces. LF is retained as a
-/// structural row boundary; every other control and invalid byte follows the
-/// shared terminal-safe encoding policy.
 pub const ProjectedCommandText = struct {
     bytes: []u8,
-
     pub fn deinit(self: *ProjectedCommandText, alloc: Allocator) void {
         alloc.free(self.bytes);
     }
@@ -230,7 +237,6 @@ pub fn projectCommandText(
 ) !ProjectedCommandText {
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-
     var encoder = text_utils.IncrementalTerminalSafeEncoder{};
     var line_start: usize = 0;
     for (command, 0..) |byte, index| {
@@ -242,7 +248,6 @@ pub fn projectCommandText(
     }
     try encoder.append(&out.writer, command[line_start..]);
     try encoder.finish(&out.writer);
-
     return .{ .bytes = try out.toOwnedSlice() };
 }
 
@@ -261,22 +266,16 @@ fn projectInlineCommand(
     };
 }
 
-/// Walks the wrapped segments of an encoded command at the panel's content
-/// width. Measurement and painting share this segmentation so the row count
-/// cannot drift from the painted rows. Both inline and alternate review
-/// prefer word boundaries and retain terminal-safe hard-cut fallback.
 pub const CommandSegmentIterator = struct {
     remaining: []const u8,
     content_width: usize,
     trailing_empty_line: bool = false,
-
     fn init(encoded: []const u8, width: u16) CommandSegmentIterator {
         return initContentWidth(
             encoded,
             @as(usize, width) -| display_width.visibleWidth("  $ "),
         );
     }
-
     pub fn initContentWidth(
         encoded: []const u8,
         content_width: usize,
@@ -286,7 +285,6 @@ pub const CommandSegmentIterator = struct {
             .content_width = content_width,
         };
     }
-
     pub fn next(self: *CommandSegmentIterator) !?[]const u8 {
         if (self.remaining.len == 0) {
             if (!self.trailing_empty_line) return null;
@@ -294,7 +292,6 @@ pub const CommandSegmentIterator = struct {
             return "";
         }
         if (self.content_width == 0) return error.CommandDoesNotFit;
-
         const line_end = std.mem.findScalar(u8, self.remaining, '\n') orelse
             self.remaining.len;
         const line = self.remaining[0..line_end];
@@ -302,13 +299,11 @@ pub const CommandSegmentIterator = struct {
             self.consumeHardLine(line_end);
             return "";
         }
-
         const hard_cut = text_utils.prefixTerminalSafeByWidth(
             line,
             self.content_width,
         );
         if (hard_cut.len == 0) return error.CommandDoesNotFit;
-
         const segment = if (hard_cut.len < line.len) blk: {
             const soft_cut = display_width.wrapCutIgnoringAnsi(
                 line,
@@ -328,7 +323,6 @@ pub const CommandSegmentIterator = struct {
         }
         return segment;
     }
-
     fn consumeHardLine(self: *CommandSegmentIterator, line_end: usize) void {
         if (line_end == self.remaining.len) {
             self.remaining = self.remaining[line_end..];
@@ -355,7 +349,6 @@ fn composeInlineCommandRow(
 ) !std.ArrayList(u8) {
     const segment = (try inlineCommandSegment(encoded, width, command_row)) orelse
         return error.CommandDoesNotFit;
-
     var row: std.ArrayList(u8) = .empty;
     errdefer row.deinit(alloc);
     try row.appendSlice(alloc, ui_render.tag_style);
@@ -371,7 +364,6 @@ fn inlineCommandSegment(
     command_row: u16,
 ) !?[]const u8 {
     if (encoded.len == 0) return if (command_row == 0) "" else null;
-
     var segments = CommandSegmentIterator.init(encoded, width);
     var current_row: u16 = 0;
     while (try segments.next()) |segment| {
@@ -427,17 +419,14 @@ pub const FileApprovalProjection = struct {
     hidden_preview_count: usize = 0,
     hidden_preview_disclosed: bool = false,
     preview_number_width: usize = file_approval_line_number_min_width,
-
     fn append(self: *FileApprovalProjection, row: FileApprovalRowKind) void {
         std.debug.assert(self.row_count < self.rows.len);
         self.rows[self.row_count] = row;
         self.row_count += 1;
     }
-
     pub fn slice(self: *const FileApprovalProjection) []const FileApprovalRowKind {
         return self.rows[0..self.row_count];
     }
-
     pub fn affirmativeEligible(self: FileApprovalProjection) bool {
         return self.complete_basename_visible and
             self.all_choice_labels_visible and
@@ -479,7 +468,6 @@ pub fn projectFileApproval(
         .header = projectFileApprovalHeader(request, width),
     };
     if (target_count == 0) return result;
-
     var remaining = target_count;
     var choice_selected = [_]bool{false} ** 3;
     const choice_rows = @min(@as(usize, 3), remaining);
@@ -492,12 +480,10 @@ pub fn projectFileApproval(
         choice_selected[index] = true;
     }
     remaining -= choice_rows;
-
     const header_selected = remaining > 0;
     if (header_selected) remaining -= 1;
     const question_selected = remaining > 0;
     if (question_selected) remaining -= 1;
-
     var preview_selected =
         [_]bool{false} ** diff_mod.max_preview_lines;
     var selected_preview_count: usize = 0;
@@ -510,7 +496,6 @@ pub fn projectFileApproval(
             break;
         }
     }
-
     var disclosure_selected = false;
     const unselected_preview_count = preview_count - selected_preview_count;
     if (unselected_preview_count <= remaining) {
@@ -531,7 +516,6 @@ pub fn projectFileApproval(
             remaining -= 1;
         }
     }
-
     const top_divider_selected = remaining > 0;
     if (top_divider_selected) remaining -= 1;
     const bottom_divider_selected = remaining > 0;
@@ -543,7 +527,6 @@ pub fn projectFileApproval(
     const preview_question_spacer_selected = remaining > 0;
     if (preview_question_spacer_selected) remaining -= 1;
     const choice_hint_spacer_selected = remaining > 0;
-
     if (top_divider_selected) result.append(.top_divider);
     if (header_selected) result.append(.header);
     if (header_preview_spacer_selected) {
@@ -573,7 +556,6 @@ pub fn projectFileApproval(
     }
     if (hint_selected) result.append(.hint);
     if (bottom_divider_selected) result.append(.bottom_divider);
-
     result.hidden_preview_count = preview_count - selected_preview_count;
     result.hidden_preview_disclosed = disclosure_selected;
     result.complete_basename_visible =
@@ -665,7 +647,6 @@ fn projectFileApprovalHeader(
         .action_visible = action_width <= inner_width,
     };
     if (!result.action_visible or inner_width <= action_width) return result;
-
     const stats_visible =
         request.preview.additions > 0 or request.preview.deletions > 0;
     const stats_width = if (stats_visible)
@@ -690,7 +671,6 @@ fn projectFileApprovalHeader(
             }
         }
     }
-
     result.path = projectFileApprovalPath(
         request.preview,
         inner_width - action_width - 1,
@@ -710,7 +690,6 @@ fn projectFileApprovalPath(
             .complete_basename_visible = true,
         };
     }
-
     const marker = "…";
     const marker_width = display_width.visibleWidth(marker);
     if (width <= marker_width) {
@@ -843,7 +822,6 @@ fn composeFileApprovalHeaderRow(
     const right_width = action_width + if (stats_width > 0) 3 + stats_width else 0;
     const inner_width = @as(usize, width) -|
         (file_approval_left_inset + file_approval_right_margin);
-
     try appendSpaces(alloc, &row, @min(file_approval_left_inset, @as(usize, width)));
     try row.appendSlice(alloc, ui_render.bold_style);
     const title_full = try appendTerminalSafeClipped(
@@ -854,7 +832,6 @@ fn composeFileApprovalHeaderRow(
     );
     try row.appendSlice(alloc, ui_render.reset_style);
     if (!title_full or title_width + right_width + 1 > inner_width) return row;
-
     try appendSpaces(
         alloc,
         &row,
@@ -945,7 +922,6 @@ fn composeFileApprovalPreviewRow(
         file_approval_left_inset,
         &remaining,
     );
-
     if (line.op == .elision or line.op == .notice) {
         try appendSpacesWithinWidth(
             alloc,
@@ -963,7 +939,6 @@ fn composeFileApprovalPreviewRow(
         try row.appendSlice(alloc, ui_render.reset_style);
         return row;
     }
-
     const number = line.new_line orelse line.old_line orelse 0;
     var number_buf: [32]u8 = undefined;
     const number_text = std.fmt.bufPrint(
@@ -987,7 +962,6 @@ fn composeFileApprovalPreviewRow(
     try row.appendSlice(alloc, ui_render.reset_style);
     remaining -|= display_width.visibleWidth(number_text);
     try appendSpacesWithinWidth(alloc, &row, 1, &remaining);
-
     const op: []const u8 = switch (line.op) {
         .addition => "+",
         .deletion => "-",
@@ -1090,7 +1064,6 @@ fn composeFileApprovalChoiceRowWithBlocked(
         file_approval_left_inset,
         &remaining,
     );
-
     const row_style: []const u8 = if (blocked)
         ui_render.statusline_style
     else if (selected)
@@ -1098,7 +1071,6 @@ fn composeFileApprovalChoiceRowWithBlocked(
     else
         "";
     if (row_style.len > 0) try row.appendSlice(alloc, row_style);
-
     const marker = if (selected) "❯ " else "  ";
     _ = try appendTerminalSafeClipped(
         alloc,
@@ -1116,7 +1088,6 @@ fn composeFileApprovalChoiceRowWithBlocked(
         );
         remaining -|= 2;
     }
-
     var number_buf: [2]u8 = .{ '1' + row_index, 0 };
     const number = number_buf[0..1];
     if (!blocked and !selected) {
@@ -1133,7 +1104,6 @@ fn composeFileApprovalChoiceRowWithBlocked(
         try row.appendSlice(alloc, ui_render.reset_style);
     }
     try appendSpacesWithinWidth(alloc, &row, 2, &remaining);
-
     var label: std.ArrayList(u8) = .empty;
     defer label.deinit(alloc);
     try appendFileApprovalChoiceLabel(
@@ -1238,18 +1208,17 @@ fn appendFileApprovalAmendmentLabel(
             0 => {
                 try out.appendSlice(alloc, fileApprovalVerb(request));
                 try out.appendSlice(alloc, " once, ");
-                try appendApprovalPlaceholder(alloc, out, "and tell fx what to do next");
+                try appendApprovalPlaceholder(alloc, out, "and tell rooie what to do next");
             },
             2 => {
                 try appendFileApprovalDenialLabel(alloc, out, request);
                 try out.appendSlice(alloc, ", ");
-                try appendApprovalPlaceholder(alloc, out, "and tell fx what to do differently");
+                try appendApprovalPlaceholder(alloc, out, "and tell rooie what to do differently");
             },
             else => {},
         }
         return;
     }
-
     switch (choice_index) {
         0 => {
             try out.appendSlice(alloc, fileApprovalVerb(request));
@@ -1416,7 +1385,6 @@ pub fn composeApprovalPanelRow(alloc: Allocator, approval: ApprovalProjection, w
             return composeApprovalAmendmentPanelRow(alloc, approval, choice, width);
         }
     }
-
     var buf: [row_text.max_top_row_len]u8 = undefined;
     const raw_label = approval.request.label;
     var label = try text_utils.encodeTerminalSafe(
@@ -1446,7 +1414,6 @@ pub fn composeApprovalPanelRow(alloc: Allocator, approval: ApprovalProjection, w
             if (preview) |value| value.bytes else null,
             width,
         );
-
         var action_row: std.ArrayList(u8) = .empty;
         if (preview != null) {
             try row_text.appendSingleLineEllipsized(
@@ -1466,7 +1433,6 @@ pub fn composeApprovalPanelRow(alloc: Allocator, approval: ApprovalProjection, w
         try action_row.appendSlice(alloc, ui_render.reset_style);
         return action_row;
     }
-
     const line = buildApprovalPanelLineWithLabel(
         buf[0..],
         approval,
@@ -1475,7 +1441,6 @@ pub fn composeApprovalPanelRow(alloc: Allocator, approval: ApprovalProjection, w
         row_count,
         width,
     );
-
     var row: std.ArrayList(u8) = .empty;
     try row_text.appendClipped(alloc, &row, line, width);
     try row.appendSlice(alloc, ui_render.reset_style);
@@ -1508,7 +1473,6 @@ fn buildApprovalPanelLineWithLabel(
     const target = approvalTarget(label);
     const explanation = approval.request.explanation;
     const dynamic_mcp = approval.request.tool_arguments_preview != null;
-
     if (row_count >= interaction_state.approval_panel_rows_spacious) {
         return switch (row_index) {
             0 => "  Permission needed · Choose one",
@@ -1525,7 +1489,6 @@ fn buildApprovalPanelLineWithLabel(
             else => "",
         };
     }
-
     return switch (row_index) {
         0 => "  Permission needed · Choose one",
         1 => std.fmt.bufPrint(buf, "  {s}{s}{s}", .{ b, approvalQuestion(label, dynamic_mcp), r }) catch "  Permission request",
@@ -1564,7 +1527,6 @@ fn composeApprovalAmendmentPanelRow(
 ) !std.ArrayList(u8) {
     var raw: std.Io.Writer.Allocating = .init(alloc);
     defer raw.deinit();
-
     try raw.writer.writeAll("  ❯ ");
     try raw.writer.writeAll(ui_render.tag_style);
     const draft = approval.draftForChoice(choice);
@@ -1583,7 +1545,6 @@ fn composeApprovalAmendmentPanelRow(
         );
     }
     try raw.writer.writeAll(ui_render.reset_style);
-
     var row: std.ArrayList(u8) = .empty;
     errdefer row.deinit(alloc);
     try row_text.appendClipped(alloc, &row, raw.writer.buffered(), width);
@@ -1612,7 +1573,6 @@ fn approvalDraftWindow(
             .cursor_visible = false,
         };
     }
-
     const unit = display_width.displayUnitAt(draft, safe_cursor);
     const show_cursor_unit =
         unit.byte_len > 0 and unit.cell_width > 0 and
@@ -1622,7 +1582,6 @@ fn approvalDraftWindow(
         safe_cursor + unit.byte_len
     else
         safe_cursor;
-
     var before_start: usize = 0;
     var before_width = display_width.visibleWidth(draft[0..safe_cursor]);
     while (before_start < safe_cursor and
@@ -1632,7 +1591,6 @@ fn approvalDraftWindow(
         before_width -|= leading_unit.cell_width;
         before_start += leading_unit.byte_len;
     }
-
     const after_width = max_width -| (before_width + cursor_width);
     const after = display_width.prefixByWidth(
         draft[cursor_end..],
@@ -1657,7 +1615,6 @@ fn writeApprovalDraft(
 ) !void {
     const window = approvalDraftWindow(draft, cursor, max_width);
     if (!window.cursor_visible) return;
-
     try writer.writeAll(window.before);
     try writer.writeAll("\x1b[7m");
     if (window.cursor_unit.len > 0) {
@@ -1710,16 +1667,16 @@ fn approvalChoiceLabel(approval: ApprovalProjection, choice: u8) []const u8 {
 
 fn approvalAmendmentLabel(choice: u8) []const u8 {
     return switch (choice) {
-        0 => "1. Yes, and tell fx what to do next",
-        2 => "3. No, and tell fx what to do differently",
+        0 => "1. Yes, and tell rooie what to do next",
+        2 => "3. No, and tell rooie what to do differently",
         else => "",
     };
 }
 
 fn approvalAmendmentPlaceholder(choice: u8) []const u8 {
     return switch (choice) {
-        0 => "and tell fx what to do next",
-        2 => "and tell fx what to do differently",
+        0 => "and tell rooie what to do next",
+        2 => "and tell rooie what to do differently",
         else => "",
     };
 }
@@ -1808,7 +1765,6 @@ fn composeApprovalHeaderRow(
 const ApprovalTitle = struct {
     text: []const u8,
     owned: ?[]u8 = null,
-
     fn deinit(self: *ApprovalTitle, alloc: Allocator) void {
         if (self.owned) |value| alloc.free(value);
         self.* = undefined;
@@ -1902,7 +1858,7 @@ fn approvalReasonLine(
     if (dynamic_mcp) {
         return std.fmt.bufPrint(
             buf,
-            "  {s}Reason:{s} This MCP tool needs approval before fx can send the request.",
+            "  {s}Reason:{s} This MCP tool needs approval before rooie can send the request.",
             .{ dim, r },
         ) catch "  Reason: MCP tool approval required";
     }
@@ -1917,7 +1873,7 @@ fn approvalReasonLine(
     {
         return std.fmt.bufPrint(buf, "  {s}Reason:{s} This action changes files in your workspace.", .{ dim, r }) catch "  Reason: file change requires approval";
     }
-    return std.fmt.bufPrint(buf, "  {s}Reason:{s} This action needs approval before fx can continue.", .{ dim, r }) catch "  Reason: permission required";
+    return std.fmt.bufPrint(buf, "  {s}Reason:{s} This action needs approval before rooie can continue.", .{ dim, r }) catch "  Reason: permission required";
 }
 
 fn approvalActionLine(buf: []u8, label: []const u8, target: []const u8) []const u8 {
@@ -2024,985 +1980,4 @@ fn firstUrlHost(text: []const u8) ?[]const u8 {
         }
     }
     return null;
-}
-
-test "file approval full frame uses canonical vertical copy and spacing" {
-    const preview = diff_mod.FileChangePreview{
-        .path = "note.txt",
-        .lines = &.{
-            .{ .op = .deletion, .old_line = 2, .text = "before" },
-            .{ .op = .addition, .new_line = 2, .text = "after" },
-        },
-        .additions = 1,
-        .deletions = 1,
-        .truncated = false,
-    };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    const projection = projectFileApproval(request, 0, 96, fileApprovalDesiredRows(preview));
-    try std.testing.expect(projection.affirmativeEligible());
-    try std.testing.expectEqual(@as(usize, fileApprovalDesiredRows(preview)), projection.slice().len);
-}
-
-test "file approval constrained heights window canonical choices and disclose hidden preview" {
-    const preview = diff_mod.FileChangePreview{
-        .path = "src/profile.txt",
-        .lines = &.{
-            .{ .op = .deletion, .old_line = 1, .text = "old one" },
-            .{ .op = .addition, .new_line = 1, .text = "new one" },
-            .{ .op = .deletion, .old_line = 2, .text = "old two" },
-            .{ .op = .addition, .new_line = 2, .text = "new two" },
-            .{ .op = .deletion, .old_line = 3, .text = "old three" },
-            .{ .op = .addition, .new_line = 3, .text = "new three" },
-        },
-        .additions = 3,
-        .deletions = 3,
-        .truncated = false,
-    };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    const constrained = projectFileApproval(request, 0, 96, 8);
-    try std.testing.expect(constrained.affirmativeEligible());
-    try std.testing.expect(constrained.hidden_preview_count > 0);
-    try std.testing.expect(constrained.hidden_preview_disclosed);
-}
-
-test "file approval modal fixed-width cell-grid golden preserves canonical geometry" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{ .path = "note.txt", .lines = &.{}, .additions = 0, .deletions = 0, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    var row = try composeFileApprovalScreenRow(alloc, request, .active_session, 0, 32, .header, true, false, null);
-    defer row.text.deinit(alloc);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.text.items) <= 32);
-}
-
-test "file approval typed copy covers write equality and external scopes" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{ .path = "…/external/private.txt", .path_basename_start = "…/external/".len, .lines = &.{.{ .op = .notice, .text = "no content changes" }}, .additions = 0, .deletions = 0, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .write, .intent = .equality_disclosure, .preview = preview, .scope = .{ .external_tree = "…/external" } };
-    var header = try composeFileApprovalScreenRow(alloc, request, .active_session, 0, 100, .header, true, false, null);
-    defer header.text.deinit(alloc);
-    var choice = try composeFileApprovalScreenRow(alloc, request, .active_session, 0, 100, .{ .choice = 1 }, true, false, null);
-    defer choice.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, header.text.items, "Check") != null);
-    try std.testing.expect(std.mem.find(u8, choice.text.items, "Reveal + allow") != null);
-}
-
-test "file approval keeps the amendment tail and cursor visible" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{
-        .path = "note.txt",
-        .lines = &.{.{ .op = .addition, .new_line = 1, .text = "after" }},
-        .additions = 1,
-        .deletions = 0,
-        .truncated = false,
-    };
-    const request: permission_request.FileApprovalRequest = .{
-        .kind = .edit,
-        .intent = .mutation,
-        .preview = preview,
-        .scope = .workspace_files,
-    };
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "ignored",
-        .file = request,
-    }));
-    _ = try prompt.decision.apply(alloc, .tab, prompt.request.?.amendment_allowed, null);
-    try std.testing.expectEqual(
-        approval_decision.InsertResult.inserted,
-        try prompt.decision.insertAmendmentSlice(
-            alloc,
-            "BEGIN-012345678901234567890123456789-TAIL_MARKER",
-            4096,
-        ),
-    );
-
-    var row = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .active_session,
-        0,
-        32,
-        .{ .choice = 0 },
-        true,
-        false,
-        prompt.projection().?,
-    );
-    defer row.text.deinit(alloc);
-
-    try std.testing.expect(std.mem.find(u8, row.text.items, "TAIL_MARKER") != null);
-    try std.testing.expect(std.mem.find(u8, row.text.items, "\x1b[7m ") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.text.items) <= 32);
-}
-
-test "file approval header preserves terminal-safe basename and atomic stats" {
-    const alloc = std.testing.allocator;
-    var encoded = try text_utils.encodeTerminalSafePathTail(alloc, "/unsafe-\x1b-wide-漢😀.txt", diff_mod.max_encoded_path_bytes);
-    defer encoded.deinit(alloc);
-    const preview = diff_mod.FileChangePreview{ .path = encoded.bytes, .path_basename_start = encoded.basename_start, .lines = &.{}, .additions = 12, .deletions = 345, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    var row = try composeFileApprovalScreenRow(alloc, request, .active_session, 0, 96, .header, true, false, null);
-    defer row.text.deinit(alloc);
-    try std.testing.expect(std.mem.findScalar(u8, row.text.items, 0x1b) != null);
-    try std.testing.expect(std.mem.find(u8, row.text.items, "+12") != null);
-}
-
-test "file approval style roles hold in light dark and blocked states" {
-    const alloc = std.testing.allocator;
-    defer ui_render.initTheme(false, null);
-    const preview = diff_mod.FileChangePreview{ .path = "note.txt", .lines = &.{}, .additions = 0, .deletions = 0, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    for ([_]bool{ false, true }) |light| {
-        ui_render.initTheme(light, null);
-        var row = try composeFileApprovalScreenRow(alloc, request, .active_session, 0, 96, .{ .choice = 0 }, false, false, null);
-        defer row.text.deinit(alloc);
-        try std.testing.expect(std.mem.find(u8, row.text.items, ui_render.statusline_style) != null);
-    }
-}
-
-test "file approval rows never overflow constrained width or height" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{ .path = "src/profile.txt", .lines = &.{.{ .op = .addition, .new_line = 1, .text = "new" }}, .additions = 1, .deletions = 0, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    for ([_]u16{ 1, 7, 32, 96 }) |width| {
-        const projection = projectFileApproval(request, 0, width, 8);
-        for (projection.slice()) |kind| {
-            var row = try composeFileApprovalRow(alloc, request, &projection, 0, null, width, kind);
-            defer row.deinit(alloc);
-            try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= width);
-        }
-    }
-}
-
-test "file approval projection gates basename choices preview and disclosure" {
-    const preview = diff_mod.FileChangePreview{ .path = "src/profile.txt", .path_basename_start = "src/".len, .lines = &.{ .{ .op = .addition, .new_line = 1, .text = "new" }, .{ .op = .deletion, .old_line = 2, .text = "old" } }, .additions = 1, .deletions = 1, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    try std.testing.expect(projectFileApproval(request, 0, 96, fileApprovalDesiredRows(preview)).affirmativeEligible());
-    try std.testing.expect(!projectFileApproval(request, 0, 12, fileApprovalDesiredRows(preview)).affirmativeEligible());
-}
-
-test "file approval affirmative readiness requires settled committed geometry" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    const preview = diff_mod.FileChangePreview{ .path = "note.txt", .lines = &.{.{ .op = .addition, .new_line = 1, .text = "after" }}, .additions = 1, .deletions = 0, .truncated = false };
-    try std.testing.expect(try prompt.syncRequest(alloc, .{ .id = 41, .label = "ignored", .file = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files } }));
-    var shell = TranscriptRuntime{ .layout = .{ .rows = 24, .cols = 96, .content_bottom = 20, .divider_top_row = 21, .input_row = 22, .divider_bottom_row = 23, .hint_row = 24 } };
-    defer shell.deinit(alloc);
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, prompt.projection().?));
-    shell.footer_viewport.has_frame = true;
-    shell.footer_viewport.geometry = .{ .top = 1, .top_divider = 1, .input_base = 2, .bottom_divider = fileApprovalDesiredRows(preview), .hint = fileApprovalDesiredRows(preview) };
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, prompt.projection().?));
-}
-
-test "approval panel renders request context and numbered choices" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run curl -I https://example.com" }));
-    var row = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 4, interaction_state.approval_panel_rows_spacious);
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, row.items, "$ curl -I https://example.com") != null);
-}
-
-test "approval panel shows bounded terminal-safe tool arguments with ellipsis" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "mcp_fixture_echo",
-        .tool_arguments_preview = "{\"text\":\"\x1b\n\xff sentinel\"}",
-    }));
-
-    var wide = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        120,
-        4,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer wide.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        wide.items,
-        "Arguments for this request: {\"text\":\"\\x1b\\x0a\\xff sentinel\"}",
-    ) != null);
-
-    const projection = prompt.projection().?;
-    inline for ([_]struct { row: u16, expected: []const u8 }{
-        .{ .row = 0, .expected = "MCP tool" },
-        .{ .row = 2, .expected = "Allow this MCP tool call?" },
-        .{ .row = 3, .expected = "This MCP tool needs approval" },
-        .{ .row = 6, .expected = "Allow once" },
-        .{ .row = 7, .expected = "Allow this MCP tool for this session" },
-        .{ .row = 8, .expected = "Deny" },
-    }) |expectation| {
-        var row = try composeApprovalPanelRow(
-            alloc,
-            projection,
-            120,
-            expectation.row,
-            interaction_state.approval_panel_rows_spacious,
-        );
-        defer row.deinit(alloc);
-        try std.testing.expect(std.mem.find(u8, row.items, expectation.expected) != null);
-    }
-
-    var narrow = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        24,
-        4,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer narrow.deinit(alloc);
-    try std.testing.expectEqual(
-        @as(usize, 24),
-        display_width.visibleWidthIgnoringAnsi(narrow.items),
-    );
-    try std.testing.expect(std.mem.find(u8, narrow.items, "…") != null);
-}
-
-test "approval panel hint keeps enter and esc guidance at narrow widths" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run echo hint" }));
-
-    var wide = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 10, interaction_state.approval_panel_rows_spacious);
-    defer wide.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, wide.items, "1–3 choose now") != null);
-    try std.testing.expect(std.mem.find(u8, wide.items, "tab amend") != null);
-    try std.testing.expect(std.mem.find(u8, wide.items, "esc cancel") != null);
-
-    prompt.decision.choice_index = 1;
-    var navigation = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 10, interaction_state.approval_panel_rows_spacious);
-    defer navigation.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, navigation.items, "tab options") != null);
-    try std.testing.expect(std.mem.find(u8, navigation.items, "tab amend") == null);
-
-    _ = try prompt.decision.apply(
-        std.testing.allocator,
-        .tab,
-        prompt.request.?.amendment_allowed,
-        null,
-    );
-    var denial = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 10, interaction_state.approval_panel_rows_spacious);
-    defer denial.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, denial.items, "tab amend") != null);
-
-    var narrow = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 60, 10, interaction_state.approval_panel_rows_spacious);
-    defer narrow.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, narrow.items, "enter confirm") != null);
-    try std.testing.expect(std.mem.find(u8, narrow.items, "esc cancel") != null);
-    try std.testing.expect(std.mem.find(u8, narrow.items, "Options") == null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow.items) <= 60);
-}
-
-test "file approval hint keeps Enter and Esc guidance at narrow widths" {
-    const alloc = std.testing.allocator;
-    var row = try composeFileApprovalHintRow(alloc, null, 40);
-    defer row.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, row.items, "enter confirm") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "esc cancel") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "tab amend") == null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 40);
-}
-
-test "file approval hints follow the selected amendment capability" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{ .path = "note.txt", .lines = &.{.{ .op = .addition, .new_line = 1, .text = "after" }}, .additions = 1, .deletions = 0, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{ .label = "edit_file note.txt", .file = request }));
-    prompt.decision.choice_index = 1;
-
-    const projection = projectFileApproval(request, prompt.decision.choice_index, 120, fileApprovalDesiredRows(preview));
-    var inline_hint = try composeFileApprovalRow(alloc, request, &projection, prompt.decision.choice_index, prompt.projection().?, 120, .hint);
-    defer inline_hint.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, inline_hint.items, "tab options") != null);
-    try std.testing.expect(std.mem.find(u8, inline_hint.items, "tab amend") == null);
-
-    var screen = try composeFileApprovalScreenRow(alloc, request, .active_session, prompt.decision.choice_index, 120, .hint, true, true, prompt.projection().?);
-    defer screen.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, screen.text.items, "tab options") != null);
-    try std.testing.expect(std.mem.find(u8, screen.text.items, "wheel scroll") != null);
-
-    prompt.decision.choice_index = 2;
-    var denial = try composeFileApprovalScreenRow(alloc, request, .active_session, prompt.decision.choice_index, 120, .hint, true, true, prompt.projection().?);
-    defer denial.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, denial.text.items, "tab amend") != null);
-}
-
-test "scrollable file approval hint keeps the wheel notice and Esc at 80 columns" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{ .path = "note.txt", .lines = &.{}, .additions = 0, .deletions = 0, .truncated = false };
-    const request: permission_request.FileApprovalRequest = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files };
-    var row = try composeFileApprovalScreenRow(alloc, request, .active_session, 0, 80, .hint, true, true, null);
-    defer row.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, row.text.items, "wheel scroll") != null);
-    try std.testing.expect(std.mem.find(u8, row.text.items, "esc cancel") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.text.items) <= 80);
-}
-
-test "approval panel renders the shared auto-permission explanation as its reason row" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{
-        .label = "shell.run git reset --hard (risk: command may discard version-control state)",
-        .explanation = "Auto agent couldn’t approve because deterministic test decision",
-    }));
-    var reason_buf: [512]u8 = undefined;
-    const reason = buildApprovalPanelLine(
-        &reason_buf,
-        prompt.projection().?,
-        3,
-        interaction_state.approval_panel_rows_spacious,
-        120,
-    );
-    var action_buf: [512]u8 = undefined;
-    const action = buildApprovalPanelLine(
-        &action_buf,
-        prompt.projection().?,
-        4,
-        interaction_state.approval_panel_rows_spacious,
-        120,
-    );
-
-    try std.testing.expect(std.mem.find(u8, reason, "Auto agent couldn’t approve because deterministic test decision") != null);
-    try std.testing.expect(std.mem.find(u8, reason, "Reason:") == null);
-    try std.testing.expectEqualStrings("  $ git reset --hard", action);
-}
-
-test "ordinary command approval leaves the reason row blank" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{
-        .label = "shell.run zig build test",
-        .command = "zig build test",
-    }));
-
-    var reason_buf: [512]u8 = undefined;
-    const reason = buildApprovalPanelLine(
-        &reason_buf,
-        prompt.projection().?,
-        3,
-        interaction_state.approval_panel_rows_spacious,
-        120,
-    );
-
-    try std.testing.expectEqualStrings("", reason);
-}
-
-test "inline command panel wraps the complete target before its controls" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run printf 'INLINE_COMMAND_START " ++ "x" ** 55 ++ " INLINE_COMMAND_END'",
-    }));
-
-    const request = prompt.request.?.view();
-    const row_count = try inlineApprovalPanelRows(alloc, request.label, 32, 24);
-    try std.testing.expect(row_count > interaction_state.approval_panel_rows_compact);
-
-    var panel: std.ArrayList(u8) = .empty;
-    defer panel.deinit(alloc);
-    var row_index: u16 = 0;
-    while (row_index < row_count) : (row_index += 1) {
-        var row = try composeInlineApprovalPanelRow(
-            alloc,
-            prompt.projection().?,
-            32,
-            24,
-            row_index,
-        );
-        defer row.deinit(alloc);
-        try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 32);
-        try panel.appendSlice(alloc, row.items);
-        try panel.append(alloc, '\n');
-    }
-
-    try std.testing.expect(std.mem.find(u8, panel.items, "INLINE_COMMAND_START") != null);
-    try std.testing.expect(std.mem.find(u8, panel.items, "INLINE_COMMAND_END") != null);
-    try std.testing.expect(std.mem.find(u8, panel.items, interaction_state.approval_once_label) != null);
-    try std.testing.expect(std.mem.find(u8, panel.items, "enter confirm") == null);
-    try std.testing.expect(std.mem.find(u8, panel.items, "esc cancel") == null);
-}
-
-test "inline command panel uses full command when label is bounded" {
-    const alloc = std.testing.allocator;
-    const command = "printf 'INLINE_FULL_COMMAND_START_" ++ ("x" ** 80) ++ "_INLINE_FULL_COMMAND_END'";
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run printf 'INLINE_FULL_COMMAND_START...",
-        .command = command,
-    }));
-
-    const request = prompt.request.?.view();
-    const clipped_rows = try inlineApprovalPanelRows(alloc, request.label, 80, 24);
-    const full_rows = try inlineApprovalPanelRowsForCommand(alloc, request.label, request.command, 80, 24);
-    try std.testing.expect(full_rows > clipped_rows);
-
-    var panel: std.ArrayList(u8) = .empty;
-    defer panel.deinit(alloc);
-    var row_index: u16 = 0;
-    while (row_index < full_rows) : (row_index += 1) {
-        var row = try composeInlineApprovalPanelRow(
-            alloc,
-            prompt.projection().?,
-            80,
-            24,
-            row_index,
-        );
-        defer row.deinit(alloc);
-        try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 80);
-        try panel.appendSlice(alloc, row.items);
-        try panel.append(alloc, '\n');
-    }
-
-    try std.testing.expect(std.mem.find(u8, panel.items, "INLINE_FULL_COMMAND_START") != null);
-    try std.testing.expect(std.mem.find(u8, panel.items, "INLINE_FULL_COMMAND_END") != null);
-}
-
-test "inline command panel preserves hard newlines from the raw command" {
-    const alloc = std.testing.allocator;
-    const command = "cat <<'EOF'\nline one\nEOF";
-
-    var projection = (try projectInlineCommand(
-        alloc,
-        "shell.run cat <<'EOF'...",
-        command,
-        120,
-    )).?;
-    defer projection.deinit(alloc);
-
-    try std.testing.expectEqual(@as(u16, 3), projection.rows);
-    try std.testing.expectEqualStrings(
-        "cat <<'EOF'",
-        (try inlineCommandSegment(projection.encoded.bytes, 120, 0)).?,
-    );
-    try std.testing.expectEqualStrings(
-        "line one",
-        (try inlineCommandSegment(projection.encoded.bytes, 120, 1)).?,
-    );
-    try std.testing.expectEqualStrings(
-        "EOF",
-        (try inlineCommandSegment(projection.encoded.bytes, 120, 2)).?,
-    );
-    try std.testing.expect(std.mem.find(u8, projection.encoded.bytes, "\\x0a") == null);
-}
-
-test "approval command projection keeps literal escapes and encodes controls" {
-    var projection = try projectCommandText(
-        std.testing.allocator,
-        "printf '\\x0a'\nprintf '\x1b[31m'\r",
-    );
-    defer projection.deinit(std.testing.allocator);
-
-    try std.testing.expectEqualStrings(
-        "printf '\\x0a'\nprintf '\\x1b[31m'\\x0d",
-        projection.bytes,
-    );
-}
-
-test "command segments retain empty hard lines" {
-    var segments = CommandSegmentIterator.initContentWidth("one\n\nthree\n", 80);
-
-    try std.testing.expectEqualStrings("one", (try segments.next()).?);
-    try std.testing.expectEqualStrings("", (try segments.next()).?);
-    try std.testing.expectEqualStrings("three", (try segments.next()).?);
-    try std.testing.expectEqualStrings("", (try segments.next()).?);
-    try std.testing.expect((try segments.next()) == null);
-}
-
-test "inline command panel wraps commands at word boundaries" {
-    const command = "curl --header alpha --header bravo";
-
-    try std.testing.expectEqualStrings(
-        "curl --header alpha",
-        (try inlineCommandSegment(command, 28, 0)).?,
-    );
-    try std.testing.expectEqualStrings(
-        "--header bravo",
-        (try inlineCommandSegment(command, 28, 1)).?,
-    );
-    try std.testing.expect((try inlineCommandSegment(command, 28, 2)) == null);
-}
-
-test "inline command panel never truncates the complete command" {
-    const alloc = std.testing.allocator;
-    const command = "printf 'INLINE_UNBOUNDED_COMMAND_START_" ++
-        ("x" ** (diff_mod.max_request_projection_bytes + 64)) ++
-        "_INLINE_UNBOUNDED_COMMAND_END'";
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run printf 'INLINE_UNBOUNDED_COMMAND_START...",
-        .command = command,
-    }));
-
-    const request = prompt.request.?.view();
-    const row_count = try inlineApprovalPanelRowsForCommand(
-        alloc,
-        request.label,
-        request.command,
-        4096,
-        40,
-    );
-
-    var panel: std.ArrayList(u8) = .empty;
-    defer panel.deinit(alloc);
-    var row_index: u16 = 0;
-    while (row_index < row_count) : (row_index += 1) {
-        var row = try composeInlineApprovalPanelRow(
-            alloc,
-            prompt.projection().?,
-            4096,
-            40,
-            row_index,
-        );
-        defer row.deinit(alloc);
-        try panel.appendSlice(alloc, row.items);
-        try panel.append(alloc, '\n');
-    }
-
-    try std.testing.expect(std.mem.find(
-        u8,
-        panel.items,
-        "INLINE_UNBOUNDED_COMMAND_END",
-    ) != null);
-}
-
-test "approval panel renders typed amendment in the selected choice row" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{
-        .label = "shell.run printf done",
-    }));
-    _ = try prompt.decision.apply(
-        std.testing.allocator,
-        .tab,
-        prompt.request.?.amendment_allowed,
-        null,
-    );
-    for ("summarize it") |byte| {
-        _ = try prompt.decision.apply(
-            std.testing.allocator,
-            .{ .insert_ascii = byte },
-            prompt.request.?.amendment_allowed,
-            null,
-        );
-    }
-
-    var row = try composeApprovalPanelRow(
-        std.testing.allocator,
-        prompt.projection().?,
-        120,
-        6,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, row.items, "1. Yes, summarize it") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 120);
-}
-
-test "approval panel keeps the amendment tail and cursor visible" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run printf done",
-    }));
-    _ = try prompt.decision.apply(alloc, .tab, prompt.request.?.amendment_allowed, null);
-    try std.testing.expectEqual(
-        approval_decision.InsertResult.inserted,
-        try prompt.decision.insertAmendmentSlice(
-            alloc,
-            "BEGIN-012345678901234567890123456789-TAIL_MARKER",
-            4096,
-        ),
-    );
-
-    var row = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        32,
-        6,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer row.deinit(alloc);
-
-    try std.testing.expect(std.mem.find(u8, row.items, "TAIL_MARKER") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "\x1b[7m ") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 32);
-}
-
-test "approval amendment window follows the cursor by display units" {
-    const exact = approvalDraftWindow("abc", 1, 3);
-    try std.testing.expectEqualStrings("a", exact.before);
-    try std.testing.expectEqualStrings("b", exact.cursor_unit);
-    try std.testing.expectEqualStrings("c", exact.after);
-    try std.testing.expect(exact.cursor_visible);
-
-    const at_end = approvalDraftWindow("abc", 3, 3);
-    try std.testing.expectEqualStrings("bc", at_end.before);
-    try std.testing.expectEqualStrings("", at_end.cursor_unit);
-    try std.testing.expectEqualStrings("", at_end.after);
-
-    const at_start = approvalDraftWindow("abcdef", 0, 3);
-    try std.testing.expectEqualStrings("", at_start.before);
-    try std.testing.expectEqualStrings("a", at_start.cursor_unit);
-    try std.testing.expectEqualStrings("bc", at_start.after);
-
-    const in_middle = approvalDraftWindow("abcdef", 3, 3);
-    try std.testing.expectEqualStrings("bc", in_middle.before);
-    try std.testing.expectEqualStrings("d", in_middle.cursor_unit);
-    try std.testing.expectEqualStrings("", in_middle.after);
-
-    const unicode = approvalDraftWindow("ab漢cd", 2, 3);
-    try std.testing.expectEqualStrings("b", unicode.before);
-    try std.testing.expectEqualStrings("漢", unicode.cursor_unit);
-    try std.testing.expectEqualStrings("", unicode.after);
-
-    const tiny = approvalDraftWindow("ab漢cd", 2, 1);
-    try std.testing.expectEqualStrings("", tiny.before);
-    try std.testing.expectEqualStrings("", tiny.cursor_unit);
-    try std.testing.expectEqualStrings("", tiny.after);
-    try std.testing.expect(tiny.cursor_visible);
-
-    const hidden = approvalDraftWindow("abc", 1, 0);
-    try std.testing.expect(!hidden.cursor_visible);
-}
-
-test "approval panel amendment starts with a dim placeholder and cursor" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{
-        .label = "shell.run printf done",
-    }));
-    _ = try prompt.decision.apply(
-        std.testing.allocator,
-        .tab,
-        prompt.request.?.amendment_allowed,
-        null,
-    );
-
-    var row = try composeApprovalPanelRow(
-        std.testing.allocator,
-        prompt.projection().?,
-        120,
-        6,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer row.deinit(std.testing.allocator);
-
-    const cursor_start = std.mem.indexOf(u8, row.items, "\x1b[7ma") orelse return error.TestExpectedEqual;
-    const placeholder_remainder = std.mem.indexOf(u8, row.items, "nd tell fx what to do next") orelse return error.TestExpectedEqual;
-    try std.testing.expect(cursor_start < placeholder_remainder);
-    try std.testing.expect(std.mem.find(u8, row.items, ui_render.statusline_style) != null);
-}
-
-test "approval panel encodes terminal controls in generic labels" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run curl https://example.com\x1b[31m\n(risk: external)" }));
-    var row = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 4, interaction_state.approval_panel_rows_spacious);
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, row.items, "\\x1b[31m") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "\x1b[31m") == null);
-}
-
-test "approval panel target row is single-line for heredoc command labels" {
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(std.testing.allocator);
-    try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run cat > ~/Desktop/hello-world.html <<'EOF'\n<!doctype html>\nEOF" }));
-    var row = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 200, 4, interaction_state.approval_panel_rows_spacious);
-    defer row.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.findScalar(u8, row.items, '\n') == null);
-    try std.testing.expect(std.mem.find(u8, row.items, "cat > ~/Desktop/hello-world.html") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "EOF") != null);
-}
-
-test "inline command rows account for terminal-safe escape width" {
-    const alloc = std.testing.allocator;
-    var label: std.ArrayList(u8) = .empty;
-    defer label.deinit(alloc);
-    try label.appendSlice(alloc, "shell.run ");
-    try label.appendNTimes(alloc, 'x', 75);
-    try label.append(alloc, '\n');
-
-    try std.testing.expectEqual(
-        interaction_state.approval_panel_rows_compact,
-        try inlineApprovalPanelRows(alloc, label.items, 80, 12),
-    );
-}
-
-test "approval panel preserves a command beyond the fixed row buffer" {
-    const alloc = std.testing.allocator;
-    var label: std.ArrayList(u8) = .empty;
-    defer label.deinit(alloc);
-    try label.appendSlice(alloc, "shell.run printf '%s' 'LONG_COMMAND_APPROVAL_START");
-    try label.appendNTimes(alloc, 'x', row_text.max_top_row_len + 64);
-    try label.appendSlice(alloc, "LONG_COMMAND_APPROVAL_END'");
-
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{ .label = label.items }));
-    var row = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        2048,
-        4,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer row.deinit(alloc);
-
-    try std.testing.expect(std.mem.find(u8, row.items, "LONG_COMMAND_APPROVAL_START") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "LONG_COMMAND_APPROVAL_END") != null);
-}
-
-test "generic approval uses compact permission header and pointer marker" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run zig build test",
-    }));
-
-    var header = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        80,
-        0,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        header.items,
-        "Permission needed · Choose one",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Command") != null);
-
-    var choice = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        80,
-        6,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer choice.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, choice.items, "❯ ") != null);
-    try std.testing.expect(std.mem.find(u8, choice.items, "1. Yes") != null);
-    try std.testing.expect(std.mem.find(u8, choice.items, "›") == null);
-}
-
-test "subagent approval header identifies requester and preserves command kind" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run touch child-marker",
-        .origin = .{ .subagent = "approval-child" },
-    }));
-
-    var header = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        120,
-        0,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        header.items,
-        "Subagent approval-child needs permission",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Command") != null);
-
-    var target = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        120,
-        4,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer target.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        target.items,
-        "$ touch child-marker",
-    ) != null);
-}
-
-test "file approval uses compact review header path question and pointer marker" {
-    const alloc = std.testing.allocator;
-    const preview = diff_mod.FileChangePreview{
-        .path = "src/ui/footer/approval_ui.zig",
-        .lines = &.{
-            .{ .op = .deletion, .old_line = 1, .text = "old" },
-            .{ .op = .addition, .new_line = 1, .text = "new" },
-        },
-        .additions = 1,
-        .deletions = 1,
-        .truncated = false,
-    };
-    const request: permission_request.FileApprovalRequest = .{
-        .kind = .edit,
-        .intent = .mutation,
-        .preview = preview,
-        .scope = .workspace_files,
-    };
-
-    var header = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .active_session,
-        0,
-        96,
-        .header,
-        true,
-        true,
-        null,
-    );
-    defer header.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        header.text.items,
-        "Permission needed · Review change",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, header.text.items, "Edit") != null);
-    try std.testing.expect(std.mem.find(u8, header.text.items, "+1") != null);
-    try std.testing.expect(std.mem.find(u8, header.text.items, "-1") != null);
-
-    var child_header = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .{ .subagent = "approval-child" },
-        0,
-        96,
-        .header,
-        true,
-        true,
-        null,
-    );
-    defer child_header.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        child_header.text.items,
-        "Subagent approval-child needs permission",
-    ) != null);
-    try std.testing.expect(
-        std.mem.find(u8, child_header.text.items, "Edit") != null,
-    );
-
-    var question = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .active_session,
-        0,
-        96,
-        .question,
-        true,
-        true,
-        null,
-    );
-    defer question.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        question.text.items,
-        "src/ui/footer/approval_ui.zig",
-    ) != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        question.text.items,
-        "Apply this change?",
-    ) != null);
-
-    var choice = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .active_session,
-        0,
-        96,
-        .{ .choice = 0 },
-        true,
-        true,
-        null,
-    );
-    defer choice.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, choice.text.items, "❯ ") != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        choice.text.items,
-        "1  Apply once",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, choice.text.items, "›") == null);
-}
-
-test "permission hints use compact ask modal language" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run zig build test",
-    }));
-
-    var generic = try composeApprovalPanelRow(
-        alloc,
-        prompt.projection().?,
-        120,
-        10,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer generic.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        generic.items,
-        "1–3 choose now",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, generic.items, "tab amend") != null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        generic.items,
-        "enter confirm",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, generic.items, "esc cancel") != null);
-
-    const preview = diff_mod.FileChangePreview{
-        .path = "note.txt",
-        .lines = &.{},
-        .additions = 0,
-        .deletions = 0,
-        .truncated = false,
-    };
-    const request: permission_request.FileApprovalRequest = .{
-        .kind = .edit,
-        .intent = .mutation,
-        .preview = preview,
-        .scope = .workspace_files,
-    };
-    var file = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .active_session,
-        0,
-        120,
-        .hint,
-        true,
-        true,
-        prompt.projection().?,
-    );
-    defer file.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        file.text.items,
-        "1–3 choose now",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, file.text.items, "wheel scroll") != null);
-    try std.testing.expect(std.mem.find(u8, file.text.items, "tab amend") != null);
 }

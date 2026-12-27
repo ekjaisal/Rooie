@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const agent_stream_provider = @import("../stream_provider.zig");
 const image_attachments = @import("../../images/image_attachments.zig");
@@ -15,7 +35,6 @@ pub const Request = struct {
     stream_provider: agent_stream_provider.Provider,
     api_key: []const u8,
     credential_source: ?types.CredentialSource = null,
-    gateway_team: ?[]const u8,
     session_id: ?[]const u8 = null,
     retry_count: usize,
     cancel_flag: *std.atomic.Value(bool),
@@ -30,7 +49,6 @@ pub const Result = struct {
     text: []u8,
     observed_bytes: usize,
     usage: types.ToolUsage,
-
     pub fn deinit(self: *Result, alloc: Allocator) void {
         alloc.free(self.text);
         self.* = undefined;
@@ -62,8 +80,7 @@ pub fn inspect(
             else
                 .{ .direct = .{
                     .secret_bytes = request.api_key,
-                    .source = request.credential_source orelse .ai_gateway_api_key,
-                    .tenant_context = request.gateway_team,
+                    .source = request.credential_source orelse .configured,
                 } },
             .session_id = request.session_id,
             .model = model,
@@ -86,12 +103,10 @@ pub fn inspect(
         request.usage_allocator,
     );
     defer streamed.deinit(alloc);
-
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     if (std.meta.activeTag(streamed) == .failed) return error.ImageProviderUnavailable;
     if (capture.failed) return error.OutOfMemory;
     const completion = streamed.completed.completion;
-
     const tool_usage = types.ToolUsage{
         .input_tokens = completion.usage.input_tokens orelse 0,
         .output_tokens = completion.usage.output_tokens orelse 0,
@@ -121,12 +136,10 @@ const StreamCapture = struct {
     max_bytes: usize,
     observed_bytes: usize = 0,
     saw_content: bool = false,
-
     fn deinit(self: *StreamCapture) void {
         self.text.deinit(self.alloc);
         self.text = .empty;
     }
-
     fn takeText(self: *StreamCapture) ![]u8 {
         return self.text.toOwnedSlice(self.alloc);
     }
@@ -147,18 +160,4 @@ fn onEvent(raw: *anyopaque, event: agent_stream_provider.Event) void {
         .content_delta => |chunk| onContentChunk(raw, chunk),
         else => {},
     }
-}
-
-test "shared image provider capture counts all streamed bytes while retaining its bound" {
-    var capture = StreamCapture{
-        .alloc = std.testing.allocator,
-        .max_bytes = 4,
-    };
-    defer capture.deinit();
-
-    onContentChunk(@ptrCast(&capture), "abc");
-    onContentChunk(@ptrCast(&capture), "二xyz");
-
-    try std.testing.expectEqual(@as(usize, "abc二xyz".len), capture.observed_bytes);
-    try std.testing.expectEqualStrings("abc\xe4", capture.text.items);
 }

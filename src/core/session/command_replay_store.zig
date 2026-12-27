@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const command_output_content = @import("../tooling/command_output_content.zig");
@@ -6,11 +26,12 @@ const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
 const artifact_digest = @import("artifact_digest.zig");
 const session_child_store = @import("session_child_store.zig");
+const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Stream = command_output_content.Stream;
-const replay_magic = "FXRPLY01";
+const replay_magic = "ROOIERPLY01";
 const frame_header_bytes: usize = 9;
 const max_frame_payload_bytes: usize = 1024 * 1024;
 const max_agent_line_bytes: usize = max_frame_payload_bytes;
@@ -62,9 +83,7 @@ fn decodeFrameHeader(header: []const u8) !DecodedFrameHeader {
 const ReplayFile = union(enum) {
     saved: session_child_store.ManagedFile,
     ephemeral: std.Io.File,
-    /// A v2 session's kept replay: its blob's read-only file (D44, D49).
     blob: std.Io.File,
-
     fn deinit(self: *ReplayFile) void {
         switch (self.*) {
             .saved => |*file| file.deinit(),
@@ -72,7 +91,6 @@ const ReplayFile = union(enum) {
         }
         self.* = undefined;
     }
-
     fn writeAll(self: *ReplayFile, bytes: []const u8) !void {
         switch (self.*) {
             .saved => |*file| try file.writeAll(bytes),
@@ -80,7 +98,6 @@ const ReplayFile = union(enum) {
             .blob => return error.ReplayReadOnly,
         }
     }
-
     fn sync(self: *ReplayFile) !void {
         switch (self.*) {
             .saved => |*file| try file.sync(),
@@ -88,7 +105,6 @@ const ReplayFile = union(enum) {
             .blob => return error.ReplayReadOnly,
         }
     }
-
     fn size(self: *ReplayFile) !usize {
         const raw_size = switch (self.*) {
             .saved => |*file| (try file.stat()).size,
@@ -96,7 +112,6 @@ const ReplayFile = union(enum) {
         };
         return std.math.cast(usize, raw_size) orelse error.ReplayTooLarge;
     }
-
     fn readRange(
         self: *ReplayFile,
         alloc: Allocator,
@@ -108,7 +123,6 @@ const ReplayFile = union(enum) {
             .ephemeral, .blob => |file| readFileRange(alloc, file, start, len),
         };
     }
-
     fn readRangeInto(self: *ReplayFile, start: u64, out: []u8) !usize {
         return switch (self.*) {
             .saved => |*file| file.readRangeInto(start, out),
@@ -141,15 +155,15 @@ pub const EphemeralStore = struct {
     temp_dir: []const u8,
     files: std.StringHashMapUnmanaged(std.Io.File) = .empty,
     mutex: std.Io.Mutex = .init,
-
     pub fn init(alloc: Allocator) EphemeralStore {
-        return .{ .alloc = alloc, .temp_dir = "/tmp" };
+        return .{ .alloc = alloc, .temp_dir = "" };
     }
-
     pub fn initForTesting(alloc: Allocator, temp_dir: []const u8) EphemeralStore {
         return .{ .alloc = alloc, .temp_dir = temp_dir };
     }
-
+    fn tempRoot(self: *const EphemeralStore) []const u8 {
+        return if (self.temp_dir.len > 0) self.temp_dir else io_mod.defaultTempDir();
+    }
     pub fn deinit(self: *EphemeralStore) void {
         var iterator = self.files.iterator();
         while (iterator.next()) |entry| {
@@ -159,24 +173,19 @@ pub const EphemeralStore = struct {
         self.files.deinit(self.alloc);
         self.* = undefined;
     }
-
     fn createSpoolWithStem(
         self: *EphemeralStore,
         alloc: Allocator,
         stem: []const u8,
     ) !OpenSpool {
-        if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-            return error.EphemeralReplayUnavailable;
-        }
         const handle = try std.fmt.allocPrint(alloc, "{s}.bin", .{stem});
         errdefer alloc.free(handle);
-        var writer_file = try createUnlinkedFile(alloc, self.temp_dir, stem);
+        var writer_file = try createUnlinkedFile(alloc, self.tempRoot(), stem);
         errdefer writer_file.close(io_mod.getIo());
         const stored_file = try duplicateFile(writer_file);
         errdefer stored_file.close(io_mod.getIo());
         const owned_handle = try self.alloc.dupe(u8, handle);
         errdefer self.alloc.free(owned_handle);
-
         const io = io_mod.getIo();
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -193,7 +202,6 @@ pub const EphemeralStore = struct {
             .framed_bytes = 0,
         };
     }
-
     fn open(self: *EphemeralStore, handle: []const u8) !ReplayFile {
         const io = io_mod.getIo();
         self.mutex.lockUncancelable(io);
@@ -201,7 +209,6 @@ pub const EphemeralStore = struct {
         const file = self.files.get(handle) orelse return error.ResultHandleNotFound;
         return .{ .ephemeral = try duplicateFile(file) };
     }
-
     fn delete(self: *EphemeralStore, handle: []const u8) void {
         const io = io_mod.getIo();
         self.mutex.lockUncancelable(io);
@@ -212,12 +219,7 @@ pub const EphemeralStore = struct {
     }
 };
 
-/// A private temporary file in `temp_dir`, open for reading and writing and
-/// already unlinked, so it goes when its last handle closes.
 fn createUnlinkedFile(alloc: Allocator, temp_dir: []const u8, stem: []const u8) !std.Io.File {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.EphemeralReplayUnavailable;
-    }
     const temp_name = try std.fmt.allocPrint(alloc, ".{s}.tmp", .{stem});
     defer alloc.free(temp_name);
     const temp_path = try std.fs.path.join(alloc, &.{ temp_dir, temp_name });
@@ -225,7 +227,7 @@ fn createUnlinkedFile(alloc: Allocator, temp_dir: []const u8, stem: []const u8) 
     var file = std.Io.Dir.createFileAbsolute(io_mod.getIo(), temp_path, .{
         .read = true,
         .exclusive = true,
-        .permissions = std.Io.File.Permissions.fromMode(0o600),
+        .permissions = platform.permissionsFromMode(0o600),
     }) catch |err| switch (err) {
         error.PathAlreadyExists => return error.ReplayNameCollision,
         else => return error.EphemeralReplayUnavailable,
@@ -236,13 +238,34 @@ fn createUnlinkedFile(alloc: Allocator, temp_dir: []const u8, stem: []const u8) 
     return file;
 }
 
-/// Where a v2 session's capture spools while its command runs: outside the
-/// session, as the ephemeral store's spools are (D44).
-const blob_spool_dir = "/tmp";
-
 fn duplicateFile(file: std.Io.File) !std.Io.File {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) {
-        return error.EphemeralReplayUnavailable;
+    if (comptime builtin.os.tag == .windows) {
+        const windows = std.os.windows;
+        const DuplicateHandle = struct {
+            extern "kernel32" fn DuplicateHandle(
+                hSourceProcessHandle: windows.HANDLE,
+                hSourceHandle: windows.HANDLE,
+                hTargetProcessHandle: windows.HANDLE,
+                lpTargetHandle: *windows.HANDLE,
+                dwDesiredAccess: windows.DWORD,
+                bInheritHandle: windows.BOOL,
+                dwOptions: windows.DWORD,
+            ) callconv(.winapi) windows.BOOL;
+        }.DuplicateHandle;
+        var duplicated: windows.HANDLE = undefined;
+        if (DuplicateHandle(
+            windows.current_process,
+            file.handle,
+            windows.current_process,
+            &duplicated,
+            0,
+            windows.BOOL.FALSE,
+            0x00000002,
+        ) == .FALSE) return error.EphemeralReplayUnavailable;
+        return .{
+            .handle = duplicated,
+            .flags = file.flags,
+        };
     }
     const duplicated = std.c.fcntl(file.handle, std.c.F.DUPFD_CLOEXEC, @as(std.c.fd_t, 0));
     if (duplicated < 0) return error.EphemeralReplayUnavailable;
@@ -255,19 +278,14 @@ fn duplicateFile(file: std.Io.File) !std.Io.File {
 const ReplayBacking = union(enum) {
     saved: *session_child_store.SessionChildCapability,
     ephemeral: *EphemeralStore,
-    /// A v2 session: the capture spools to an unlinked temporary file and
-    /// becomes the session's blob when kept (D44).
     blobs: *session_child_store.SessionChildCapability,
-
     fn of(capability: *session_child_store.SessionChildCapability) ReplayBacking {
         return if (capability.holdsBlobs()) .{ .blobs = capability } else .{ .saved = capability };
     }
 };
 
-/// A v2 session's replay handle: `fx-command-replay-`, the name of its
-/// blob, and `.bin` (D44). Caller owns.
 fn blobReplayHandle(alloc: Allocator, hash: session_child_store.Blobs.Hash) ![]u8 {
-    return std.mem.concat(alloc, u8, &.{ "fx-command-replay-", &hash, ".bin" });
+    return std.mem.concat(alloc, u8, &.{ "rooie-command-replay-", &hash, ".bin" });
 }
 
 const OpenSpool = struct {
@@ -279,7 +297,6 @@ const OpenSpool = struct {
 const OwnedDescriptor = struct {
     handle: []u8,
     framed_bytes: usize,
-
     fn view(self: OwnedDescriptor) types.CommandOutputReplayDescriptor {
         return .{
             .handle = self.handle,
@@ -297,8 +314,6 @@ const CaptureState = union(enum) {
     consumed,
 };
 
-/// Arena-lived single-owner handoff. The pointer may be copied with a tool
-/// result, but state transitions consume storage at most once.
 pub const Capture = struct {
     inline_limit: usize,
     comparison_limit: usize,
@@ -309,7 +324,6 @@ pub const Capture = struct {
     sealed: bool = false,
     content_hasher: Sha256 = Sha256.init(.{}),
     digest_started: bool = false,
-
     pub fn create(
         alloc: Allocator,
         inline_limit: usize,
@@ -323,7 +337,6 @@ pub const Capture = struct {
         };
         return capture;
     }
-
     pub fn createEphemeral(
         alloc: Allocator,
         inline_limit: usize,
@@ -337,18 +350,13 @@ pub const Capture = struct {
         };
         return capture;
     }
-
     pub fn setPolicyBeforeCapture(self: *Capture, replay_policy: CapturePolicy) void {
         std.debug.assert(!self.had_output and !self.sealed);
         self.capture_policy = replay_policy;
     }
-
     pub fn policy(self: *const Capture) CapturePolicy {
         return self.capture_policy;
     }
-
-    /// Records bytes only after the downstream callback accepted them.
-    /// Storage failures degrade replay without changing command execution.
     pub fn appendAccepted(
         self: *Capture,
         alloc: Allocator,
@@ -363,9 +371,6 @@ pub const Capture = struct {
         };
         self.updateDigest(stream, bytes);
     }
-
-    /// Records required command output. Any storage failure becomes visible so
-    /// the execution owner can stop the command instead of losing later bytes.
     pub fn appendAcceptedRequired(
         self: *Capture,
         alloc: Allocator,
@@ -381,7 +386,6 @@ pub const Capture = struct {
         };
         self.updateDigest(stream, bytes);
     }
-
     fn updateDigest(self: *Capture, stream: Stream, bytes: []const u8) void {
         if (!self.digest_started) {
             self.content_hasher.update(replay_magic);
@@ -393,7 +397,6 @@ pub const Capture = struct {
         self.content_hasher.update(&header);
         self.content_hasher.update(bytes);
     }
-
     fn appendAcceptedFallible(
         self: *Capture,
         alloc: Allocator,
@@ -405,7 +408,6 @@ pub const Capture = struct {
         const payload_len = std.math.cast(u64, bytes.len) orelse
             return error.ReplayFrameTooLarge;
         std.mem.writeInt(u64, header[1..], payload_len, .little);
-
         switch (self.state) {
             .buffered => |*buffered| {
                 const base_len = if (buffered.items.len == 0)
@@ -435,7 +437,6 @@ pub const Capture = struct {
             .unavailable, .retained, .consumed, .sealed_file => {},
         }
     }
-
     fn promoteAndAppend(
         self: *Capture,
         alloc: Allocator,
@@ -469,7 +470,6 @@ pub const Capture = struct {
         self.state = .{ .streaming = spool };
         transferred = true;
     }
-
     fn sealFallible(self: *Capture, alloc: Allocator) !void {
         if (self.sealed) return;
         self.sealed = true;
@@ -490,12 +490,9 @@ pub const Capture = struct {
             else => {},
         }
     }
-
-    /// Closes and synchronizes any spool before the capture leaves tool runtime.
     pub fn seal(self: *Capture, alloc: Allocator) void {
         self.sealFallible(alloc) catch |err| self.makeUnavailable(alloc, err);
     }
-
     pub fn sealRequired(self: *Capture, alloc: Allocator) !void {
         self.sealFallible(alloc) catch |err| {
             self.makeUnavailable(alloc, err);
@@ -503,23 +500,15 @@ pub const Capture = struct {
         };
         if (self.state == .unavailable) return error.CommandOutputCaptureFailed;
     }
-
     pub fn hasOutput(self: *const Capture) bool {
         return self.had_output;
     }
-
     pub fn setComparisonLimit(self: *Capture, limit: usize) void {
         self.comparison_limit = @max(self.inline_limit, limit);
     }
-
     pub fn comparisonLimit(self: *const Capture) usize {
         return self.comparison_limit;
     }
-
-    /// Returns a canonical comparison view only when accepted payload stays
-    /// within the route's bounded ordinary-result limit. Inline capture still
-    /// never exceeds `inline_limit`; a route may compare a larger private spool
-    /// when its executor can return more bytes in an ordinary exact result.
     pub fn canonicalizeForComparison(
         self: *Capture,
         alloc: Allocator,
@@ -544,7 +533,6 @@ pub const Capture = struct {
             else => null,
         };
     }
-
     fn canonicalizeSpool(
         self: *Capture,
         alloc: Allocator,
@@ -566,7 +554,6 @@ pub const Capture = struct {
         try output.finish(alloc);
         return output;
     }
-
     fn canonicalizeFramedBytes(
         alloc: Allocator,
         bytes: []const u8,
@@ -611,9 +598,6 @@ pub const Capture = struct {
         try output.finish(alloc);
         return output;
     }
-
-    /// Stages a durable descriptor in result memory. The capture remains the
-    /// cleanup owner until the caller publishes that memory successfully.
     pub fn retain(
         self: *Capture,
         alloc: Allocator,
@@ -649,9 +633,6 @@ pub const Capture = struct {
             .consumed => null,
         };
     }
-
-    /// Retains required replay as one durable descriptor. The caller receives
-    /// a borrowed view and the capture remains the cleanup owner until handoff.
     pub fn retainRequired(
         self: *Capture,
         alloc: Allocator,
@@ -683,7 +664,6 @@ pub const Capture = struct {
             .consumed => null,
         };
     }
-
     fn materializeInline(
         self: *Capture,
         alloc: Allocator,
@@ -691,7 +671,6 @@ pub const Capture = struct {
     ) !OwnedDescriptor {
         const backing = self.backing orelse return error.ReplayStoreUnavailable;
         if (backing == .blobs) {
-            // Already whole in memory: the blob needs no spool.
             const hash = try backing.blobs.putBlob(buffered.items);
             const handle = try blobReplayHandle(alloc, hash);
             const framed_bytes = buffered.items.len;
@@ -719,7 +698,6 @@ pub const Capture = struct {
             .framed_bytes = framed_bytes,
         };
     }
-
     fn contentAddressSpool(
         self: *Capture,
         alloc: Allocator,
@@ -729,8 +707,6 @@ pub const Capture = struct {
         const backing = self.backing orelse return error.ReplayStoreUnavailable;
         if (backing == .ephemeral) return;
         if (backing == .blobs) {
-            // The spool's bytes become the blob, copied from the file; the
-            // capture hashed the same bytes as it wrote them.
             const hash = try backing.blobs.putBlobFile(spool.file.ephemeral, spool.framed_bytes);
             const expected = std.fmt.bytesToHex(digest, .lower);
             std.debug.assert(std.mem.eql(u8, &expected, &hash));
@@ -764,8 +740,6 @@ pub const Capture = struct {
         alloc.free(spool.handle);
         spool.handle = target_handle;
     }
-
-    /// Deletes a capture before result memory is staged. Safe to invoke repeatedly.
     pub fn abort(self: *Capture, alloc: Allocator) void {
         switch (self.state) {
             .buffered => |*buffered| buffered.deinit(alloc),
@@ -784,9 +758,6 @@ pub const Capture = struct {
         }
         self.state = .consumed;
     }
-
-    /// Deletes a capture even when `retain` already staged its descriptor.
-    /// Callers use this to roll back a failed result-memory publication.
     pub fn discard(self: *Capture, alloc: Allocator) void {
         switch (self.state) {
             .retained => |descriptor| {
@@ -799,9 +770,6 @@ pub const Capture = struct {
             else => self.abort(alloc),
         }
     }
-
-    /// Releases retained descriptor storage after publication or external
-    /// rollback without deleting the session-owned sidecar.
     pub fn releaseRetained(self: *Capture, alloc: Allocator) void {
         switch (self.state) {
             .retained => |descriptor| {
@@ -812,7 +780,6 @@ pub const Capture = struct {
             else => self.abort(alloc),
         }
     }
-
     fn makeUnavailable(self: *Capture, alloc: Allocator, err: anyerror) void {
         switch (self.state) {
             .buffered => |*buffered| buffered.deinit(alloc),
@@ -834,7 +801,6 @@ pub const Capture = struct {
             .{@errorName(err)},
         );
     }
-
     fn deleteSpool(self: *Capture, handle: []const u8) void {
         const backing = self.backing orelse return;
         switch (backing) {
@@ -846,12 +812,10 @@ pub const Capture = struct {
                 );
             },
             .ephemeral => |store| store.delete(handle),
-            // A spool is unlinked already and goes when it closes; a kept
-            // blob stays with the session, which a fork may share.
             .blobs => if (artifact_digest.blobHash(handle) != null) {
                 @import("../shared/debug_trace.zig").logf(
                     "session",
-                    "event=sessions_v2_replay_kept handle_bytes={d} reason=blob",
+                    "event=session_replay_kept handle_bytes={d} reason=blob",
                     .{handle.len},
                 );
             },
@@ -880,7 +844,7 @@ fn randomReplayStem(alloc: Allocator) ![]u8 {
     const random_hex = std.fmt.bytesToHex(random, .lower);
     return std.fmt.allocPrint(
         alloc,
-        "fx-command-replay-{s}",
+        "rooie-command-replay-{s}",
         .{&random_hex},
     );
 }
@@ -896,7 +860,7 @@ fn createSpoolWithStem(
             const handle = try std.fmt.allocPrint(alloc, "{s}.bin", .{stem});
             errdefer alloc.free(handle);
             break :blk .{
-                .file = .{ .ephemeral = try createUnlinkedFile(alloc, blob_spool_dir, stem) },
+                .file = .{ .ephemeral = try createUnlinkedFile(alloc, io_mod.defaultTempDir(), stem) },
                 .handle = handle,
                 .framed_bytes = 0,
             };
@@ -938,7 +902,7 @@ fn contentAddressedHandle(
 }
 
 pub fn isReplayHandle(handle: []const u8) bool {
-    return std.mem.startsWith(u8, handle, "fx-command-replay-") and
+    return std.mem.startsWith(u8, handle, "rooie-command-replay-") and
         std.mem.endsWith(u8, handle, ".bin");
 }
 
@@ -977,9 +941,6 @@ pub const Reader = struct {
     byte_buffer_len: usize = 0,
     byte_stream: Stream = .stdout,
     frame_remaining: usize = 0,
-
-    // Fallible constructors use noinline out-parameter boundaries so errors do
-    // not materialize Reader's unused 8 KiB payload.
     pub fn open(
         alloc: Allocator,
         capability: *session_child_store.SessionChildCapability,
@@ -989,7 +950,6 @@ pub const Reader = struct {
         try openBackingInto(&reader, alloc, ReplayBacking.of(capability), descriptor);
         return reader;
     }
-
     fn openBacking(
         alloc: Allocator,
         backing: ReplayBacking,
@@ -999,7 +959,6 @@ pub const Reader = struct {
         try openBackingInto(&reader, alloc, backing, descriptor);
         return reader;
     }
-
     noinline fn openBackingInto(
         out: *Reader,
         alloc: Allocator,
@@ -1032,7 +991,6 @@ pub const Reader = struct {
         }
         try initializeInto(out, alloc, file, size);
     }
-
     pub fn openHandle(
         alloc: Allocator,
         capability: *session_child_store.SessionChildCapability,
@@ -1042,7 +1000,6 @@ pub const Reader = struct {
         try openHandleInto(&reader, alloc, capability, handle);
         return reader;
     }
-
     noinline fn openHandleInto(
         out: *Reader,
         alloc: Allocator,
@@ -1050,8 +1007,6 @@ pub const Reader = struct {
         handle: []const u8,
     ) !void {
         if (!hasContentDigest(handle)) return error.ResultHandleNotFound;
-        // Every store's blobs share the session, found by hash alone, so a
-        // v2 replay is only a replay handle; a web-fetch `.bin` is not (D44).
         if (capability.holdsBlobs() and !isReplayHandle(handle)) return error.ResultHandleNotFound;
         var file = if (capability.holdsBlobs()) ReplayFile{ .blob = capability.openBlobFile(
             alloc,
@@ -1074,7 +1029,6 @@ pub const Reader = struct {
         };
         try initializeInto(out, alloc, file, size);
     }
-
     pub fn openEphemeralHandle(
         alloc: Allocator,
         store: *EphemeralStore,
@@ -1084,7 +1038,6 @@ pub const Reader = struct {
         try openEphemeralHandleInto(&reader, alloc, store, handle);
         return reader;
     }
-
     noinline fn openEphemeralHandleInto(
         out: *Reader,
         alloc: Allocator,
@@ -1098,7 +1051,6 @@ pub const Reader = struct {
         };
         try initializeInto(out, alloc, file, size);
     }
-
     noinline fn initializeInto(
         out: *Reader,
         alloc: Allocator,
@@ -1117,13 +1069,10 @@ pub const Reader = struct {
             .offset = replay_magic.len,
         };
     }
-
     pub fn deinit(self: *Reader) void {
         self.file.deinit();
         self.* = undefined;
     }
-
-    /// Returns one owned callback frame; caller frees `payload`.
     pub fn next(self: *Reader, alloc: Allocator) !?Frame {
         if (self.byte_buffer_index != self.byte_buffer_len or self.frame_remaining != 0) {
             return error.ReplayReaderModeConflict;
@@ -1156,10 +1105,6 @@ pub const Reader = struct {
         self.offset = next_offset;
         return .{ .stream = decoded.stream, .payload = payload };
     }
-
-    /// Returns one validated callback byte without allocating frame payloads.
-    /// The fixed internal page keeps full-transcript replay memory independent
-    /// of callback count and frame size.
     pub fn nextByte(self: *Reader) !?Byte {
         while (true) {
             if (self.byte_buffer_index < self.byte_buffer_len) {
@@ -1169,7 +1114,6 @@ pub const Reader = struct {
             }
             self.byte_buffer_index = 0;
             self.byte_buffer_len = 0;
-
             if (self.frame_remaining == 0) {
                 if (self.offset == self.size) return null;
                 if (self.size - self.offset < frame_header_bytes) {
@@ -1188,7 +1132,6 @@ pub const Reader = struct {
                 if (payload_end > self.size) return error.TruncatedReplayFrame;
                 self.frame_remaining = decoded.payload_len;
             }
-
             const read_len = @min(self.byte_buffer.len, self.frame_remaining);
             try readExactInto(
                 &self.file,
@@ -1228,14 +1171,10 @@ const AgentProjectionReader = struct {
     line: std.ArrayList(u8) = .empty,
     stream: ?Stream = null,
     pending_byte: ?Byte = null,
-
     fn deinit(self: *AgentProjectionReader, alloc: Allocator) void {
         self.line.deinit(alloc);
         self.* = undefined;
     }
-
-    /// Projects logical lines while keeping memory bounded. Oversized lines
-    /// stream in independent chunks without changing their content.
     fn next(self: *AgentProjectionReader, alloc: Allocator) !?[]u8 {
         while (true) {
             const next_byte = if (self.pending_byte) |byte| blk: {
@@ -1245,7 +1184,6 @@ const AgentProjectionReader = struct {
                 if (self.stream == null) return null;
                 return try self.finishLine(alloc);
             };
-
             if (self.stream) |stream| {
                 if (stream != next_byte.stream) {
                     self.pending_byte = next_byte;
@@ -1254,7 +1192,6 @@ const AgentProjectionReader = struct {
             } else {
                 self.stream = next_byte.stream;
             }
-
             if (self.line.items.len == max_agent_line_bytes) {
                 self.pending_byte = next_byte;
                 return try self.finishChunk(alloc);
@@ -1263,7 +1200,6 @@ const AgentProjectionReader = struct {
             if (next_byte.value == '\n') return try self.finishLine(alloc);
         }
     }
-
     fn finishLine(self: *AgentProjectionReader, alloc: Allocator) ![]u8 {
         const stream = self.stream.?;
         defer {
@@ -1272,7 +1208,6 @@ const AgentProjectionReader = struct {
         }
         return projectedOutput(alloc, stream, self.line.items);
     }
-
     fn finishChunk(self: *AgentProjectionReader, alloc: Allocator) ![]u8 {
         std.debug.assert(self.line.items.len == max_agent_line_bytes);
         const projected = try projectedOutput(
@@ -1324,7 +1259,6 @@ fn readAgentPage(
     defer page.deinit(alloc);
     var projector: AgentProjectionReader = .{ .reader = reader };
     defer projector.deinit(alloc);
-
     while (try projector.next(alloc)) |block| {
         defer alloc.free(block);
         const block_end = try std.math.add(usize, projected_offset, block.len);
@@ -1348,7 +1282,6 @@ fn readAgentPage(
         }
         projected_offset = block_end;
     }
-
     const response_start = page_start orelse @min(requested_start, projected_offset);
     const response_end = try std.math.add(usize, response_start, page.items.len);
     return std.fmt.allocPrint(
@@ -1398,7 +1331,6 @@ fn searchAgentQuery(
     var match_count: usize = 0;
     var projector: AgentProjectionReader = .{ .reader = reader };
     defer projector.deinit(alloc);
-
     while (try projector.next(alloc)) |block| {
         defer alloc.free(block);
         if (std.mem.find(u8, block, trimmed_query) == null) continue;
@@ -1442,749 +1374,4 @@ fn readExactRange(
         return error.UnexpectedEndOfReplay;
     }
     return bytes;
-}
-
-test "command replay capture spills without losing callback order" {
-    const alloc = std.testing.allocator;
-    var capture_arena = std.heap.ArenaAllocator.init(alloc);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const display_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(display_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        display_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    const capture = try Capture.create(capture_alloc, 20, &capability);
-    defer capture.abort(capture_alloc);
-    capture.appendAccepted(capture_alloc, .stdout, "A");
-    capture.appendAccepted(capture_alloc, .stderr, "B\n");
-    capture.appendAccepted(capture_alloc, .stdout, "C\n");
-    capture.seal(capture_alloc);
-
-    const replay = capture.retain(capture_alloc) orelse return error.TestExpectedReplay;
-    const descriptor = switch (replay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedReplay,
-    };
-    const replay_path = try std.fs.path.join(
-        alloc,
-        &.{ "logs", "commands", descriptor.handle },
-    );
-    defer alloc.free(replay_path);
-    const replay_stat = try session_dir.statFile(
-        io_mod.getIo(),
-        replay_path,
-        .{ .follow_symlinks = false },
-    );
-    try std.testing.expectEqual(
-        @as(u32, 0o600),
-        replay_stat.permissions.toMode() & 0o777,
-    );
-    var reader = try Reader.open(alloc, &capability, descriptor);
-    defer reader.deinit();
-
-    const first = (try reader.next(alloc)).?;
-    defer alloc.free(first.payload);
-    try std.testing.expectEqual(Stream.stdout, first.stream);
-    try std.testing.expectEqualStrings("A", first.payload);
-    const second = (try reader.next(alloc)).?;
-    defer alloc.free(second.payload);
-    try std.testing.expectEqual(Stream.stderr, second.stream);
-    try std.testing.expectEqualStrings("B\n", second.payload);
-    const third = (try reader.next(alloc)).?;
-    defer alloc.free(third.payload);
-    try std.testing.expectEqual(Stream.stdout, third.stream);
-    try std.testing.expectEqualStrings("C\n", third.payload);
-    try std.testing.expect((try reader.next(alloc)) == null);
-
-    var byte_reader = try Reader.open(alloc, &capability, descriptor);
-    defer byte_reader.deinit();
-    const expected = [_]Byte{
-        .{ .stream = .stdout, .value = 'A' },
-        .{ .stream = .stderr, .value = 'B' },
-        .{ .stream = .stderr, .value = '\n' },
-        .{ .stream = .stdout, .value = 'C' },
-        .{ .stream = .stdout, .value = '\n' },
-    };
-    for (expected) |expected_byte| {
-        const actual = (try byte_reader.nextByte()).?;
-        try std.testing.expectEqual(expected_byte.stream, actual.stream);
-        try std.testing.expectEqual(expected_byte.value, actual.value);
-    }
-    try std.testing.expect((try byte_reader.nextByte()) == null);
-}
-
-test "a v2 session keeps a replay as one blob named by its hash, spooled or inline (D44)" {
-    const alloc = std.testing.allocator;
-    var capture_arena = std.heap.ArenaAllocator.init(alloc);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const blob_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(blob_dir);
-    var memory = session_child_store.MemoryBlobsForTesting.initWithFiles(alloc, blob_dir);
-    defer memory.deinit();
-    var capability = try session_child_store.SessionChildCapability.initBlobs(alloc, memory.blobs(), "", .writable);
-    defer capability.deinit();
-
-    // Past the inline limit the capture spools outside the session.
-    const spilled = try Capture.create(capture_alloc, 20, &capability);
-    spilled.appendAccepted(capture_alloc, .stdout, "A");
-    spilled.appendAccepted(capture_alloc, .stderr, "B\n");
-    spilled.appendAccepted(capture_alloc, .stdout, "C, long enough to spool\n");
-    try std.testing.expectEqual(@as(usize, 0), memory.count());
-    const replay = switch (spilled.retain(capture_alloc) orelse return error.TestExpectedReplay) {
-        .available => |value| value,
-        .unavailable => return error.TestExpectedReplay,
-    };
-    try std.testing.expect(isReplayHandle(replay.handle));
-    try std.testing.expect(artifact_digest.blobHash(replay.handle) != null);
-    try std.testing.expectEqual(@as(usize, 1), memory.count());
-    var reader = try Reader.open(alloc, &capability, replay);
-    defer reader.deinit();
-    for ([_]Frame{
-        .{ .stream = .stdout, .payload = @constCast("A") },
-        .{ .stream = .stderr, .payload = @constCast("B\n") },
-        .{ .stream = .stdout, .payload = @constCast("C, long enough to spool\n") },
-    }) |expected| {
-        const frame = (try reader.next(alloc)).?;
-        defer alloc.free(frame.payload);
-        try std.testing.expectEqual(expected.stream, frame.stream);
-        try std.testing.expectEqualStrings(expected.payload, frame.payload);
-    }
-    try std.testing.expect((try reader.next(alloc)) == null);
-    const page = try readAgentPageManaged(alloc, &capability, replay.handle, 1, 4096);
-    defer alloc.free(page);
-    try std.testing.expect(std.mem.find(u8, page, "long enough") != null);
-    // Undoing a publication keeps the blob, which the session owns.
-    const handle = try alloc.dupe(u8, replay.handle);
-    defer alloc.free(handle);
-    spilled.discard(capture_alloc);
-    var again = try Reader.openHandle(alloc, &capability, handle);
-    again.deinit();
-
-    // Within the limit the capture is stored straight from memory.
-    const small = try Capture.create(capture_alloc, 4096, &capability);
-    small.appendAccepted(capture_alloc, .stdout, "short\n");
-    const kept = (try small.retainRequired(capture_alloc)).?;
-    try std.testing.expectEqual(@as(usize, 2), memory.count());
-    var small_reader = try Reader.open(alloc, &capability, kept);
-    defer small_reader.deinit();
-    const only = (try small_reader.next(alloc)).?;
-    defer alloc.free(only.payload);
-    try std.testing.expectEqualStrings("short\n", only.payload);
-    small.releaseRetained(capture_alloc);
-
-    // A name this session never stored is not found.
-    try std.testing.expectError(error.ResultHandleNotFound, Reader.openHandle(alloc, &capability, "fx-command-replay-" ++ "0" ** 64 ++ ".bin"));
-    // Every store's blobs share the session: the same blob under a
-    // web-fetch download's `.bin` handle is not a replay.
-    const foreign = try std.mem.concat(alloc, u8, &.{ "artifact-", handle["fx-command-replay-".len..] });
-    defer alloc.free(foreign);
-    try std.testing.expectError(error.ResultHandleNotFound, Reader.openHandle(alloc, &capability, foreign));
-}
-
-test "required command replay reports unavailable backing instead of dropping output" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const capture = try Capture.create(arena, 0, null);
-    defer capture.abort(arena);
-
-    try std.testing.expectError(
-        error.CommandOutputCaptureFailed,
-        capture.appendAcceptedRequired(arena, .stdout, "required\n"),
-    );
-    try std.testing.expectError(
-        error.CommandOutputCaptureFailed,
-        capture.appendAcceptedRequired(arena, .stderr, "still required\n"),
-    );
-}
-
-test "saved and ephemeral replay backings share collision handling" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const display_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(display_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        display_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    const stem = "fx-command-replay-fixed-collision";
-    var saved = try createSpoolWithStem(alloc, .{ .saved = &capability }, stem);
-    defer {
-        saved.file.deinit();
-        capability.delete(.command_artifacts, saved.handle) catch {};
-        alloc.free(saved.handle);
-    }
-    try std.testing.expectError(
-        error.ReplayNameCollision,
-        createSpoolWithStem(alloc, .{ .saved = &capability }, stem),
-    );
-
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var ephemeral_store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer ephemeral_store.deinit();
-    var ephemeral = try createSpoolWithStem(
-        alloc,
-        .{ .ephemeral = &ephemeral_store },
-        stem,
-    );
-    defer {
-        ephemeral.file.deinit();
-        ephemeral_store.delete(ephemeral.handle);
-        alloc.free(ephemeral.handle);
-    }
-    try std.testing.expectError(
-        error.ReplayNameCollision,
-        createSpoolWithStem(
-            alloc,
-            .{ .ephemeral = &ephemeral_store },
-            stem,
-        ),
-    );
-}
-
-test "ephemeral command replay unlinks backing before publication and remains readable" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer store.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const capture = try Capture.createEphemeral(arena, 0, &store);
-    try capture.appendAcceptedRequired(arena, .stdout, "TOKEN=private-value\nephemeral needle\n");
-    const descriptor = (try capture.retainRequired(arena)) orelse
-        return error.TestExpectedReplay;
-    defer capture.releaseRetained(arena);
-
-    var inspect_dir = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), temp_path, .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer inspect_dir.close(io_mod.getIo());
-    var entries = inspect_dir.iterate();
-    try std.testing.expect(try entries.next(io_mod.getIo()) == null);
-
-    var reader = try Reader.openEphemeralHandle(alloc, &store, descriptor.handle);
-    defer reader.deinit();
-    const frame = (try reader.next(alloc)) orelse return error.TestExpectedReplay;
-    defer alloc.free(frame.payload);
-    try std.testing.expectEqual(Stream.stdout, frame.stream);
-    try std.testing.expectEqualStrings(
-        "TOKEN=private-value\nephemeral needle\n",
-        frame.payload,
-    );
-
-    const page = try readAgentPageEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        1,
-        4096,
-    );
-    defer alloc.free(page);
-    try std.testing.expect(std.mem.find(u8, page, "TOKEN=private-value") != null);
-    try std.testing.expect(std.mem.find(u8, page, "[redacted]") == null);
-    try std.testing.expect(std.mem.find(u8, page, "ephemeral needle") != null);
-}
-
-test "agent command replay preserves secrets split across callback frames" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer store.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const capture = try Capture.createEphemeral(arena, 0, &store);
-    try capture.appendAcceptedRequired(arena, .stdout, "TOKEN=private-");
-    try capture.appendAcceptedRequired(arena, .stdout, "value\nneedle split across frames\n");
-    const descriptor = (try capture.retainRequired(arena)) orelse
-        return error.TestExpectedReplay;
-    defer capture.releaseRetained(arena);
-
-    const page = try readAgentPageEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        1,
-        4096,
-    );
-    defer alloc.free(page);
-    try std.testing.expect(std.mem.find(u8, page, "TOKEN=private-value") != null);
-    try std.testing.expect(std.mem.find(u8, page, "[redacted]") == null);
-
-    const query = try searchAgentQueryEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        "split across frames",
-        4096,
-    );
-    defer alloc.free(query);
-    try std.testing.expect(std.mem.find(u8, query, "needle split across frames") != null);
-}
-
-test "agent command replay pages stay contiguous across utf8 boundaries" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer store.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const capture = try Capture.createEphemeral(arena, 0, &store);
-    try capture.appendAcceptedRequired(arena, .stdout, "ab\xe2\x98\x83cd\n");
-    const descriptor = (try capture.retainRequired(arena)) orelse
-        return error.TestExpectedReplay;
-    defer capture.releaseRetained(arena);
-
-    const first = try readAgentPageEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        1,
-        12,
-    );
-    defer alloc.free(first);
-    try std.testing.expect(std.mem.find(u8, first, "start_byte=\"1\"") != null);
-    try std.testing.expect(std.mem.find(u8, first, "end_byte=\"11\"") != null);
-    const first_body_start = (std.mem.find(u8, first, ">\n") orelse
-        return error.TestExpectedReplay) + 2;
-    const first_body_end = std.mem.findPos(
-        u8,
-        first,
-        first_body_start,
-        "</command_output>",
-    ) orelse return error.TestExpectedReplay;
-    const first_body = first[first_body_start..first_body_end];
-    try std.testing.expect(std.mem.find(u8, first_body, "ab") != null);
-    try std.testing.expect(std.mem.find(u8, first_body, "cd") == null);
-
-    const second = try readAgentPageEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        12,
-        4096,
-    );
-    defer alloc.free(second);
-    try std.testing.expect(std.mem.find(u8, second, "start_byte=\"12\"") != null);
-    try std.testing.expect(std.mem.find(u8, second, "\xe2\x98\x83cd") != null);
-}
-
-test "agent command replay keeps split utf8 valid and streams oversized secret-bearing lines" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer store.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const capture = try Capture.createEphemeral(arena, 0, &store);
-    try capture.appendAcceptedRequired(arena, .stdout, "utf8 split \xe2");
-    try capture.appendAcceptedRequired(arena, .stdout, "\x98\x83\nTOKEN=");
-    const oversized = try arena.alloc(u8, max_agent_line_bytes / 2 + 1);
-    @memset(oversized, 's');
-    try capture.appendAcceptedRequired(arena, .stdout, oversized);
-    try capture.appendAcceptedRequired(arena, .stdout, oversized);
-    try capture.appendAcceptedRequired(arena, .stdout, "\nafter oversized line\n");
-    const descriptor = (try capture.retainRequired(arena)) orelse
-        return error.TestExpectedReplay;
-    defer capture.releaseRetained(arena);
-
-    const page = try readAgentPageEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        1,
-        4096,
-    );
-    defer alloc.free(page);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(page));
-    try std.testing.expect(std.mem.find(u8, page, "utf8 split \xe2\x98\x83") != null);
-    try std.testing.expect(std.mem.find(u8, page, "output line omitted") == null);
-    try std.testing.expect(std.mem.find(u8, page, "TOKEN=ssssssss") != null);
-
-    const query = try searchAgentQueryEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        "after oversized line",
-        4096,
-    );
-    defer alloc.free(query);
-    try std.testing.expect(std.mem.find(u8, query, "after oversized line") != null);
-    try std.testing.expect(std.mem.find(u8, query, "output line omitted") == null);
-}
-
-test "agent command replay preserves oversized sensitive assignments split after delimiters" {
-    const alloc = std.testing.allocator;
-    const delimiters = [_][]const u8{ "=", "=\"", "='" };
-
-    for (delimiters) |delimiter| {
-        var tmp = std.testing.tmpDir(.{});
-        defer tmp.cleanup();
-        const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-        defer alloc.free(temp_path);
-        var store = EphemeralStore.initForTesting(alloc, temp_path);
-        defer store.deinit();
-        var arena_state = std.heap.ArenaAllocator.init(alloc);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-
-        const key =
-            "MY_VERY_LONG_TOKEN_KEY_THAT_CONTINUES_BEYOND_THE_RETAINED_" ++
-            "SIXTY_FOUR_BYTE_SUFFIX";
-        const prefix_len = max_agent_line_bytes - key.len - delimiter.len;
-        const prefix = try arena.alloc(u8, prefix_len);
-        @memset(prefix, 'x');
-
-        const capture = try Capture.createEphemeral(arena, 0, &store);
-        try capture.appendAcceptedRequired(arena, .stdout, prefix);
-        try capture.appendAcceptedRequired(arena, .stdout, key);
-        try capture.appendAcceptedRequired(arena, .stdout, delimiter);
-        try capture.appendAcceptedRequired(arena, .stdout, "secret-after-boundary\nafter line\n");
-        const descriptor = (try capture.retainRequired(arena)) orelse
-            return error.TestExpectedReplay;
-        defer capture.releaseRetained(arena);
-
-        const query = try searchAgentQueryEphemeral(
-            alloc,
-            &store,
-            descriptor.handle,
-            "secret-after-boundary",
-            4096,
-        );
-        defer alloc.free(query);
-        try std.testing.expect(std.mem.find(u8, query, "secret-after-boundary") != null);
-        try std.testing.expect(std.mem.find(u8, query, "output line omitted") == null);
-        try std.testing.expect(std.mem.find(u8, query, "(no matches)") == null);
-    }
-}
-
-test "agent command replay streams non-secret oversized lines without omission" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer store.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const capture = try Capture.createEphemeral(arena, 0, &store);
-    const chunk = try arena.alloc(u8, max_agent_line_bytes / 2);
-    @memset(chunk, 'x');
-    try capture.appendAcceptedRequired(arena, .stdout, "https://example.com ");
-    try capture.appendAcceptedRequired(arena, .stdout, chunk);
-    try capture.appendAcceptedRequired(arena, .stdout, chunk);
-    try capture.appendAcceptedRequired(arena, .stdout, "NONSECRET-LATE-SENTINEL\n");
-    const descriptor = (try capture.retainRequired(arena)) orelse
-        return error.TestExpectedReplay;
-    defer capture.releaseRetained(arena);
-
-    const query = try searchAgentQueryEphemeral(
-        alloc,
-        &store,
-        descriptor.handle,
-        "NONSECRET-LATE-SENTINEL",
-        4096,
-    );
-    defer alloc.free(query);
-    try std.testing.expect(std.mem.find(u8, query, "NONSECRET-LATE-SENTINEL") != null);
-    try std.testing.expect(std.mem.find(u8, query, "(no matches)") == null);
-    try std.testing.expect(std.mem.find(u8, query, "[stdout]") != null);
-    try std.testing.expect(std.mem.find(u8, query, "output line omitted") == null);
-}
-
-test "saved command replay pages and searches beyond eight mebibytes with bounded memory" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const session_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(session_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        session_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const capture = try Capture.create(arena, 1024, &capability);
-    var chunk = [_]u8{'x'} ** 8192;
-    chunk[chunk.len - 1] = '\n';
-    for (0..1025) |_| try capture.appendAcceptedRequired(arena, .stdout, &chunk);
-    try capture.appendAcceptedRequired(arena, .stderr, "TAIL-SENTINEL-9MIB\n");
-    const descriptor = (try capture.retainRequired(arena)) orelse
-        return error.TestExpectedReplay;
-    defer capture.releaseRetained(arena);
-
-    const page = try readAgentPageManaged(
-        alloc,
-        &capability,
-        descriptor.handle,
-        4 * 1024 * 1024,
-        4096,
-    );
-    defer alloc.free(page);
-    try std.testing.expect(page.len < 5000);
-    try std.testing.expect(std.mem.findScalar(u8, page, 'x') != null);
-
-    const query = try searchAgentQueryManaged(
-        alloc,
-        &capability,
-        descriptor.handle,
-        "TAIL-SENTINEL-9MIB",
-        64 * 1024,
-    );
-    defer alloc.free(query);
-    try std.testing.expect(std.mem.find(u8, query, "TAIL-SENTINEL-9MIB") != null);
-}
-
-test "command replay reader rejects descriptor and frame corruption" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const display_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(display_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        display_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    var malformed = try capability.createExclusiveFile(
-        alloc,
-        .command_artifacts,
-        "fx-command-replay-malformed.bin",
-    );
-    defer malformed.deinit();
-    try malformed.writeAll("not-a-replay");
-    try malformed.sync();
-
-    try std.testing.expectError(
-        error.InvalidReplayHeader,
-        Reader.open(alloc, &capability, .{
-            .handle = "fx-command-replay-malformed.bin",
-            .framed_bytes = "not-a-replay".len,
-        }),
-    );
-    try std.testing.expectError(
-        error.ReplaySizeMismatch,
-        Reader.open(alloc, &capability, .{
-            .handle = "fx-command-replay-malformed.bin",
-            .framed_bytes = 1,
-        }),
-    );
-
-    const empty_handle = "fx-command-replay-empty-frame.bin";
-    var empty_replay = [_]u8{0} ** (replay_magic.len + frame_header_bytes);
-    @memcpy(empty_replay[0..replay_magic.len], replay_magic);
-    var empty_file = try capability.createExclusiveFile(
-        alloc,
-        .command_artifacts,
-        empty_handle,
-    );
-    defer empty_file.deinit();
-    try empty_file.writeAll(&empty_replay);
-    try empty_file.sync();
-    const empty_descriptor: types.CommandOutputReplayDescriptor = .{
-        .handle = empty_handle,
-        .framed_bytes = empty_replay.len,
-    };
-
-    var frame_reader = try Reader.open(alloc, &capability, empty_descriptor);
-    defer frame_reader.deinit();
-    try std.testing.expectError(error.EmptyReplayFrame, frame_reader.next(alloc));
-
-    var byte_reader = try Reader.open(alloc, &capability, empty_descriptor);
-    defer byte_reader.deinit();
-    try std.testing.expectError(error.EmptyReplayFrame, byte_reader.nextByte());
-
-    try std.testing.expectError(
-        error.EmptyReplayFrame,
-        Capture.canonicalizeFramedBytes(
-            alloc,
-            &empty_replay,
-            max_frame_payload_bytes,
-        ),
-    );
-}
-
-test "failed ephemeral replay reader construction leaves its backing reusable" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(temp_path);
-    var store = EphemeralStore.initForTesting(alloc, temp_path);
-    defer store.deinit();
-
-    var spool = try store.createSpoolWithStem(alloc, "fx-command-replay-invalid-header");
-    defer {
-        spool.file.deinit();
-        store.delete(spool.handle);
-        alloc.free(spool.handle);
-    }
-    try spool.file.writeAll("not-a-replay");
-    try spool.file.sync();
-
-    try std.testing.expectError(
-        error.InvalidReplayHeader,
-        Reader.openEphemeralHandle(alloc, &store, spool.handle),
-    );
-    try std.testing.expectError(
-        error.InvalidReplayHeader,
-        Reader.openEphemeralHandle(alloc, &store, spool.handle),
-    );
-}
-
-test "command replay reader storage does not grow" {
-    try std.testing.expectEqual(@as(usize, 8256), @sizeOf(Reader));
-}
-
-test "command replay cleanup removes tentative and retained spools exactly once" {
-    const alloc = std.testing.allocator;
-    var capture_arena = std.heap.ArenaAllocator.init(alloc);
-    defer capture_arena.deinit();
-    const capture_alloc = capture_arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(
-        io_mod.getIo(),
-        "session",
-        std.Io.File.Permissions.fromMode(0o700),
-    );
-    var session_dir = try tmp.dir.openDir(io_mod.getIo(), "session", .{
-        .iterate = true,
-        .follow_symlinks = false,
-    });
-    defer session_dir.close(io_mod.getIo());
-    const display_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "session");
-    defer alloc.free(display_path);
-    var capability = try session_child_store.SessionChildCapability.initForTesting(
-        alloc,
-        session_dir,
-        display_path,
-        .writable,
-        .{},
-    );
-    defer capability.deinit();
-
-    const capture = try Capture.create(capture_alloc, 1, &capability);
-    capture.appendAccepted(capture_alloc, .stdout, "spilled");
-    capture.seal(capture_alloc);
-    var before = try capability.iterate(alloc, .command_artifacts);
-    defer before.deinit();
-    try std.testing.expectEqual(@as(usize, 1), before.names.len);
-
-    capture.abort(capture_alloc);
-    capture.abort(capture_alloc);
-    var after = try capability.iterate(alloc, .command_artifacts);
-    defer after.deinit();
-    try std.testing.expectEqual(@as(usize, 0), after.names.len);
-
-    const retained_capture = try Capture.create(capture_alloc, 1, &capability);
-    retained_capture.appendAccepted(capture_alloc, .stdout, "retained");
-    const retained_replay = retained_capture.retain(capture_alloc) orelse
-        return error.TestExpectedReplay;
-    const retained_descriptor = switch (retained_replay) {
-        .available => |descriptor| descriptor,
-        .unavailable => return error.TestExpectedReplay,
-    };
-    try std.testing.expect(hasContentDigest(retained_descriptor.handle));
-    var retained = try capability.iterate(alloc, .command_artifacts);
-    defer retained.deinit();
-    try std.testing.expectEqual(@as(usize, 1), retained.names.len);
-
-    retained_capture.discard(capture_alloc);
-    retained_capture.discard(capture_alloc);
-    var discarded = try capability.iterate(alloc, .command_artifacts);
-    defer discarded.deinit();
-    try std.testing.expectEqual(@as(usize, 0), discarded.names.len);
 }

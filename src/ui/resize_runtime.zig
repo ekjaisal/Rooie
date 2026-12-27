@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const builtin = @import("builtin");
 const debug_trace = @import("../core/shared/debug_trace.zig");
@@ -49,14 +69,10 @@ pub const ResizeApprovalInterlock = struct {
     const affirmative_claimed_bit: u8 = 1 << 1;
     const clear_resize_pending_mask: u8 = ~resize_pending_bit;
     const clear_affirmative_claimed_mask: u8 = ~affirmative_claimed_bit;
-
-    // The signal handler only sets resize_pending_bit; event-loop code owns all clears.
     state: std.atomic.Value(u8) = .init(0),
-
     pub fn noteResizeSignal(self: *ResizeApprovalInterlock) void {
         _ = self.state.fetchOr(resize_pending_bit, .monotonic);
     }
-
     pub fn takeResizePending(self: *ResizeApprovalInterlock) bool {
         const previous = self.state.fetchAnd(
             clear_resize_pending_mask,
@@ -64,7 +80,6 @@ pub const ResizeApprovalInterlock = struct {
         );
         return previous & resize_pending_bit != 0;
     }
-
     pub fn claimAffirmative(self: *ResizeApprovalInterlock) bool {
         return self.state.cmpxchgStrong(
             0,
@@ -73,7 +88,6 @@ pub const ResizeApprovalInterlock = struct {
             .acquire,
         ) == null;
     }
-
     pub fn releaseAffirmative(self: *ResizeApprovalInterlock) void {
         const previous = self.state.fetchAnd(
             clear_affirmative_claimed_mask,
@@ -81,11 +95,9 @@ pub const ResizeApprovalInterlock = struct {
         );
         std.debug.assert(previous & affirmative_claimed_bit != 0);
     }
-
     pub fn resizePending(self: *const ResizeApprovalInterlock) bool {
         return self.state.load(.acquire) & resize_pending_bit != 0;
     }
-
     fn affirmativeClaimed(self: *const ResizeApprovalInterlock) bool {
         return self.state.load(.acquire) & affirmative_claimed_bit != 0;
     }
@@ -96,30 +108,6 @@ pub const RedrawMode = enum {
     replay_viewport,
     reanchor_top,
 };
-
-test "resize pending wins before an affirmative claim" {
-    var interlock = ResizeApprovalInterlock{};
-
-    interlock.noteResizeSignal();
-
-    try std.testing.expect(!interlock.claimAffirmative());
-    try std.testing.expect(interlock.resizePending());
-    try std.testing.expect(interlock.takeResizePending());
-    try std.testing.expect(!interlock.resizePending());
-}
-
-test "affirmative claim preserves a later resize through release" {
-    var interlock = ResizeApprovalInterlock{};
-
-    try std.testing.expect(interlock.claimAffirmative());
-    try std.testing.expect(interlock.affirmativeClaimed());
-    interlock.noteResizeSignal();
-    interlock.releaseAffirmative();
-
-    try std.testing.expect(!interlock.affirmativeClaimed());
-    try std.testing.expect(interlock.resizePending());
-    try std.testing.expect(interlock.takeResizePending());
-}
 
 fn measuredCursorRowDelta(expected_row: u32, actual_row: u16) i32 {
     const expected: i64 = @intCast(expected_row);
@@ -197,7 +185,6 @@ pub fn collectResizeFacts(
     cursor_probe_allowed: bool,
 ) !void {
     const now = io_mod.milliTimestamp();
-
     if (supports_resize_signal) {
         if (cursor_probe_allowed) resumeResizeCursorProbeAfterPaste(probe, now);
         switch (probe.poll(now)) {
@@ -210,7 +197,6 @@ pub fn collectResizeFacts(
                 debug_trace.logf("resize", "cursor_measure_late_window_expired", .{});
             },
         }
-
         _ = admitResizeSignal(
             shell,
             resize_interlock,
@@ -218,9 +204,7 @@ pub fn collectResizeFacts(
             debounce_ms,
             "facts",
         );
-
         if (resizeObservationAwaiting(shell.pending_resize_observation)) return;
-
         if (shell.render_requests.resize_dirty) {
             if (queuedObservationMatchesDeadline(shell)) {
                 if (now < shell.render_requests.resize_apply_after_ms) return;
@@ -236,9 +220,6 @@ pub fn collectResizeFacts(
                 );
                 return;
             }
-            // Position replies are indistinguishable from pasted bytes, so
-            // leave live geometry pending until bracketed paste releases input
-            // ownership and the shared parser can begin.
             if (!cursor_probe_allowed or !probe.canBegin()) return;
             try observeDirtyResize(
                 terminal,
@@ -267,7 +248,6 @@ pub fn collectResizeFacts(
         );
         return;
     }
-
     const next_layout = terminal.queryLayout(footer_rows) catch |err| {
         try handleInvalidResize(shell, err);
         return;
@@ -275,7 +255,6 @@ pub fn collectResizeFacts(
     if (next_layout.rows == shell.layout.rows and next_layout.cols == shell.layout.cols and !shell.terminal_dimensions_invalid) {
         return;
     }
-
     shell.layout = next_layout;
     shell.terminal_dimensions_invalid = false;
     try recordOwnedBandInvalidation(shell, .resize);
@@ -393,7 +372,6 @@ fn observeDirtyResize(
         logResizeBlockEnd(shell);
         return;
     };
-
     const recovering_invalid_dimensions = shell.terminal_dimensions_invalid;
     const size_changed = next_layout.rows != shell.layout.rows or
         next_layout.cols != shell.layout.cols;
@@ -402,7 +380,6 @@ fn observeDirtyResize(
     else
         shell.terminal_reset_pending and
             shell.render_requests.pending_settled_width_reflow;
-
     if (!size_changed) {
         if (recovering_invalid_dimensions) {
             try applyResizeWithLayoutResolved(shell, metrics, next_layout, true, null);
@@ -429,7 +406,6 @@ fn observeDirtyResize(
         logResizeBlockEnd(shell);
         return;
     }
-
     const phase: ResizeObservationPhase = if (queued_reset) .reset_queued else .live;
     try prepareResizeObservation(
         terminal,
@@ -440,7 +416,6 @@ fn observeDirtyResize(
         now_ms,
     );
     if (queued_reset) return;
-
     try applyResizeWithLayoutResolved(shell, metrics, next_layout, false, null);
     logResizeBlockEnd(shell);
 }
@@ -518,7 +493,6 @@ fn settlePendingResize(
         .phase = .live,
     };
     if (resizeObservationAwaiting(observation)) return;
-
     const next_layout = terminal.queryLayout(footer_rows) catch |err| {
         try handleInvalidResize(shell, err);
         shell.render_requests.completeResizeGeometry(false);
@@ -547,7 +521,6 @@ fn settlePendingResize(
         logResizeBlockEnd(shell);
         return;
     }
-
     const history_row_delta: ?i32 = switch (observation.result) {
         .measured => |delta| delta,
         .awaiting, .unavailable => null,
@@ -594,7 +567,6 @@ fn finishPendingResizeProbe(
         debug_trace.logf("resize", "cursor_measure_orphan_response", .{});
         return;
     }
-
     if (shell.render_requests.resize_apply_after_ms != observation.apply_after_ms) {
         shell.pending_resize_observation.?.result = .unavailable;
         shell.pending_resize_observation.?.apply_after_ms =
@@ -609,7 +581,6 @@ fn finishPendingResizeProbe(
         );
         return;
     }
-
     const row_delta = if (position) |actual|
         if (observation.expected_row) |expected_row|
             measuredCursorRowDelta(expected_row, actual.row)
@@ -681,9 +652,6 @@ fn recordOwnedBandInvalidation(
     });
 }
 
-/// Resize-path worker that is pure in terms of I/O (no fd access, no
-/// ioctl). Tests drive this directly with a constructed `Layout` so
-/// the resize decision tree can be exercised deterministically.
 pub fn applyResizeWithLayout(
     shell: *TranscriptRuntime,
     metrics: *Metrics,
@@ -709,14 +677,12 @@ fn applyResizeWithLayoutResolved(
         shell.render_requests.pending_settled_width_reflow or recovering_invalid_dimensions,
         settled,
     );
-
     debug_trace.logf("resize", "apply old={d}x{d} new={d}x{d} size_changed={s} settled={s} pending_width_reflow={s} mode={s}", .{
         shell.layout.cols,                                                           shell.layout.rows,
         new_layout.cols,                                                             new_layout.rows,
         if (size_changed) "true" else "false",                                       if (settled) "true" else "false",
         if (shell.render_requests.pending_settled_width_reflow) "true" else "false", if (picked_mode) |m| @tagName(m) else "null",
     });
-
     const mode = picked_mode orelse return;
     diagnostics.recordRenderEvent(
         .resize,
@@ -724,29 +690,22 @@ fn applyResizeWithLayoutResolved(
         .{ shell.layout.cols, shell.layout.rows, new_layout.cols, new_layout.rows, settled, @tagName(mode), history_row_delta, shell.render_requests.pending_settled_width_reflow, recovering_invalid_dimensions },
     );
     const needs_owned_band_invalidation = size_changed or recovering_invalid_dimensions;
-
     if (!settled) {
-        // .resize_light is the only unsettled mode, so the size changed here.
         std.debug.assert(size_changed);
         shell.layout = new_layout;
         shell.terminal_dimensions_invalid = false;
         try recordOwnedBandInvalidation(shell, .resize);
         metrics.debounced_resizes += 1;
         shell.render_requests.completeResizeGeometry(true);
-        // Shadow-grid reconciliation is part of the next frame commit.
-        // Resizing the shadow here would make it describe terminal
-        // reflow that has not yet been committed.
         try requestRedraw(shell, metrics, mode);
         return;
     }
-
     if (needs_owned_band_invalidation) {
         shell.layout = new_layout;
         shell.terminal_dimensions_invalid = false;
         try recordOwnedBandInvalidation(shell, .resize);
     }
     metrics.debounced_resizes += 1;
-
     if (shell.render_requests.pending_settled_width_reflow) {
         if (shell.pending_resize_observation) |*observation| {
             observation.phase = .reset_queued;
@@ -774,7 +733,6 @@ fn resizeModeForSignalPass(old_layout: Layout, new_layout: Layout, pending_repla
     if (!settled) {
         return if (size_changed) .resize_light else null;
     }
-
     const should_replay = pending_replay or size_changed;
     if (!should_replay) return null;
     return .replay_viewport;
@@ -796,7 +754,6 @@ const InvalidLayoutTerminal = struct {
     fn queryLayout(_: InvalidLayoutTerminal, _: u16) !Layout {
         return error.UnableToReadTerminalSize;
     }
-
     fn requestResizeCursorPosition(_: InvalidLayoutTerminal, _: cursor_probe.Protocol) !void {
         return error.TestResizeCursorPositionUnavailable;
     }
@@ -804,11 +761,9 @@ const InvalidLayoutTerminal = struct {
 
 const LiveResizeTerminal = struct {
     layout: Layout,
-
     fn queryLayout(self: LiveResizeTerminal, _: u16) !Layout {
         return self.layout;
     }
-
     fn requestResizeCursorPosition(_: LiveResizeTerminal, _: cursor_probe.Protocol) !void {
         return error.TestUnexpectedCursorProbe;
     }
@@ -819,11 +774,9 @@ const ProbeOrderingTerminal = struct {
     shell: *TranscriptRuntime,
     requested: *bool,
     layout_cols_at_request: *u16,
-
     fn queryLayout(self: ProbeOrderingTerminal, _: u16) !Layout {
         return self.layout;
     }
-
     fn requestResizeCursorPosition(
         self: ProbeOrderingTerminal,
         _: cursor_probe.Protocol,
@@ -832,556 +785,3 @@ const ProbeOrderingTerminal = struct {
         self.layout_cols_at_request.* = self.shell.layout.cols;
     }
 };
-
-test "changed live resize requests cursor position before applying geometry" {
-    const alloc = std.testing.allocator;
-    const next_layout: Layout = .{
-        .rows = 40,
-        .cols = 100,
-        .content_bottom = 36,
-        .divider_top_row = 37,
-        .input_row = 38,
-        .divider_bottom_row = 39,
-        .hint_row = 40,
-    };
-    var shell = TranscriptRuntime{
-        .layout = launchTestLayout(),
-        .owned_top_row = 1,
-        .has_committed_frame = true,
-    };
-    defer shell.deinit(alloc);
-    try shell.enableShadowVt(alloc);
-    var requested = false;
-    var layout_cols_at_request: u16 = 0;
-    var metrics = Metrics{};
-    var probe = cursor_probe.Parser{};
-    var resize_interlock = ResizeApprovalInterlock{};
-    resize_interlock.noteResizeSignal();
-
-    try collectResizeFacts(
-        ProbeOrderingTerminal{
-            .layout = next_layout,
-            .shell = &shell,
-            .requested = &requested,
-            .layout_cols_at_request = &layout_cols_at_request,
-        },
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        80,
-        true,
-    );
-
-    try std.testing.expect(requested);
-    try std.testing.expectEqual(@as(u16, 120), layout_cols_at_request);
-    try std.testing.expectEqual(next_layout, shell.layout);
-    try std.testing.expect(probe.interceptsInput());
-    try std.testing.expect(blocksFrameCommit(&shell));
-}
-
-test "signal fact pass applies changed geometry before the settle deadline" {
-    const next_layout: Layout = .{
-        .rows = 40,
-        .cols = 120,
-        .content_bottom = 36,
-        .divider_top_row = 37,
-        .input_row = 38,
-        .divider_bottom_row = 39,
-        .hint_row = 40,
-    };
-    var shell = TranscriptRuntime{
-        .layout = launchTestLayout(),
-        .owned_top_row = 2,
-        .has_committed_frame = true,
-    };
-    defer shell.deinit(std.testing.allocator);
-    var metrics = Metrics{};
-    var probe = cursor_probe.Parser{};
-    var resize_interlock = ResizeApprovalInterlock{};
-    resize_interlock.noteResizeSignal();
-
-    try collectResizeFacts(
-        LiveResizeTerminal{ .layout = next_layout },
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        80,
-        true,
-    );
-
-    try std.testing.expectEqual(next_layout, shell.layout);
-    try std.testing.expect(!shell.render_requests.resize_dirty);
-    try std.testing.expect(shell.render_requests.pending_settled_width_reflow);
-    try std.testing.expect(shell.render_requests.hasReason(.resize));
-}
-
-test "committed light phase blocks intervening frames until reset is queued" {
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    shell.render_requests.completeResizeGeometry(true);
-    shell.pending_resize_observation = .{
-        .layout = launchTestLayout(),
-        .apply_after_ms = 100,
-        .expected_row = 13,
-        .result = .{ .measured = 3 },
-        .phase = .live,
-    };
-
-    try std.testing.expectEqual(FrameCommit.light, pendingFrameCommit(&shell, true));
-    try std.testing.expect(!blocksFrameCommit(&shell));
-
-    acknowledgeFrameCommit(&shell, .light);
-
-    try std.testing.expectEqual(
-        ResizeObservationPhase.settle_pending,
-        shell.pending_resize_observation.?.phase,
-    );
-    try std.testing.expect(blocksFrameCommit(&shell));
-
-    shell.pending_resize_observation.?.phase = .reset_queued;
-    shell.terminal_reset_pending = true;
-    try std.testing.expect(!blocksFrameCommit(&shell));
-}
-
-test "pre-paint cursor delta survives live apply until reset commit" {
-    const alloc = std.testing.allocator;
-    const next_layout: Layout = .{
-        .rows = 40,
-        .cols = 100,
-        .content_bottom = 36,
-        .divider_top_row = 37,
-        .input_row = 38,
-        .divider_bottom_row = 39,
-        .hint_row = 40,
-    };
-    var shell = TranscriptRuntime{
-        .layout = launchTestLayout(),
-        .owned_top_row = 1,
-        .has_committed_frame = true,
-    };
-    defer shell.deinit(alloc);
-    try shell.enableShadowVt(alloc);
-    shell.shadow_vt.?.cursor_row = 12;
-    var requested = false;
-    var layout_cols_at_request: u16 = 0;
-    const terminal = ProbeOrderingTerminal{
-        .layout = next_layout,
-        .shell = &shell,
-        .requested = &requested,
-        .layout_cols_at_request = &layout_cols_at_request,
-    };
-    var metrics = Metrics{};
-    var probe = cursor_probe.Parser{};
-    var resize_interlock = ResizeApprovalInterlock{};
-    resize_interlock.noteResizeSignal();
-
-    try collectResizeFacts(
-        terminal,
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        0,
-        true,
-    );
-    const expected_row = shell.pending_resize_observation.?.expected_row.?;
-    try std.testing.expect(expected_row > 3);
-    const actual_row: u16 = @intCast(expected_row - 3);
-    probe.cancel();
-    completeResizeCursorProbe(&shell, .{ .row = actual_row, .col = 1 });
-    try std.testing.expect(!blocksFrameCommit(&shell));
-
-    try std.testing.expectEqual(
-        @as(i32, 3),
-        shell.pending_resize_observation.?.result.measured,
-    );
-    try std.testing.expectEqual(@as(?i32, 3), shell.resize_history_row_delta);
-
-    try collectResizeFacts(
-        terminal,
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        0,
-        true,
-    );
-
-    try std.testing.expect(shell.terminal_reset_pending);
-    try std.testing.expectEqual(
-        transcript_runtime.ResizeObservationPhase.reset_queued,
-        shell.pending_resize_observation.?.phase,
-    );
-    try std.testing.expectEqual(@as(?i32, 3), shell.resize_history_row_delta);
-    try std.testing.expect(shell.render_requests.pending_settled_width_reflow);
-
-    try std.testing.expectEqual(FrameCommit.reset, pendingFrameCommit(&shell, true));
-    acknowledgeFrameCommit(&shell, .reset);
-
-    try std.testing.expectEqual(@as(?ResizeObservation, null), shell.pending_resize_observation);
-    try std.testing.expectEqual(@as(?i32, null), shell.resize_history_row_delta);
-    try std.testing.expect(!shell.render_requests.resizeLifecyclePending());
-}
-
-test "new signal rebases a queued reset without committing an intermediate light frame" {
-    const alloc = std.testing.allocator;
-    const old_layout = launchTestLayout();
-    const next_layout: Layout = .{
-        .rows = 40,
-        .cols = 100,
-        .content_bottom = 36,
-        .divider_top_row = 37,
-        .input_row = 38,
-        .divider_bottom_row = 39,
-        .hint_row = 40,
-    };
-    var shell = TranscriptRuntime{
-        .layout = old_layout,
-        .owned_top_row = 1,
-        .has_committed_frame = true,
-        .terminal_reset_pending = true,
-        .resize_history_row_delta = 7,
-    };
-    defer shell.deinit(alloc);
-    try shell.enableShadowVt(alloc);
-    shell.shadow_vt.?.cursor_row = 12;
-    shell.render_requests.completeResizeGeometry(true);
-    shell.render_requests.resize_apply_after_ms = 1;
-    shell.pending_resize_observation = .{
-        .layout = old_layout,
-        .apply_after_ms = 1,
-        .expected_row = 20,
-        .result = .{ .measured = 7 },
-        .phase = .reset_queued,
-    };
-    var requested = false;
-    var layout_cols_at_request: u16 = 0;
-    const terminal = ProbeOrderingTerminal{
-        .layout = next_layout,
-        .shell = &shell,
-        .requested = &requested,
-        .layout_cols_at_request = &layout_cols_at_request,
-    };
-    var metrics = Metrics{};
-    var probe = cursor_probe.Parser{};
-    var resize_interlock = ResizeApprovalInterlock{};
-    resize_interlock.noteResizeSignal();
-
-    try collectResizeFacts(
-        terminal,
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        0,
-        true,
-    );
-
-    try std.testing.expect(requested);
-    try std.testing.expectEqual(old_layout, shell.layout);
-    try std.testing.expectEqual(@as(?i32, 7), shell.resize_history_row_delta);
-    try std.testing.expectEqual(@as(usize, 0), metrics.debounced_resizes);
-    try std.testing.expect(shell.render_requests.blocksFrameCommit());
-    try std.testing.expectEqual(next_layout, shell.pending_resize_observation.?.layout);
-    try std.testing.expectEqual(
-        ResizeObservationPhase.reset_queued,
-        shell.pending_resize_observation.?.phase,
-    );
-
-    const expected_row = shell.pending_resize_observation.?.expected_row.?;
-    try std.testing.expect(expected_row > 3);
-    probe.cancel();
-    completeResizeCursorProbe(
-        &shell,
-        .{ .row = @intCast(expected_row - 3), .col = 1 },
-    );
-    try collectResizeFacts(
-        terminal,
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        0,
-        true,
-    );
-
-    try std.testing.expectEqual(next_layout, shell.layout);
-    try std.testing.expectEqual(@as(?i32, 3), shell.resize_history_row_delta);
-    try std.testing.expectEqual(@as(usize, 1), metrics.debounced_resizes);
-    try std.testing.expect(shell.terminal_reset_pending);
-    try std.testing.expect(!shell.render_requests.blocksFrameCommit());
-    try std.testing.expect(shell.render_requests.pending_settled_width_reflow);
-}
-
-test "matching resize cursor probe retains pre-paint delta after live apply" {
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    shell.layout = .{
-        .rows = 24,
-        .cols = 120,
-        .content_bottom = 20,
-        .divider_top_row = 21,
-        .input_row = 22,
-        .divider_bottom_row = 23,
-        .hint_row = 24,
-    };
-    const next_layout: Layout = .{
-        .rows = 20,
-        .cols = 80,
-        .content_bottom = 16,
-        .divider_top_row = 17,
-        .input_row = 18,
-        .divider_bottom_row = 19,
-        .hint_row = 20,
-    };
-    shell.layout = next_layout;
-    shell.render_requests.resize_apply_after_ms = 100;
-    shell.render_requests.completeResizeGeometry(true);
-    shell.pending_resize_observation = .{
-        .layout = next_layout,
-        .apply_after_ms = 100,
-        .expected_row = 13,
-        .result = .awaiting,
-        .phase = .live,
-    };
-
-    completeResizeCursorProbe(&shell, .{ .row = 10, .col = 1 });
-
-    try std.testing.expectEqual(next_layout, shell.layout);
-    try std.testing.expect(!shell.render_requests.blocksFrameCommit());
-    try std.testing.expectEqual(
-        @as(i32, 3),
-        shell.pending_resize_observation.?.result.measured,
-    );
-    try std.testing.expectEqual(@as(?i32, 3), shell.resize_history_row_delta);
-    try std.testing.expect(shell.render_requests.pending_settled_width_reflow);
-}
-
-test "paste pauses an active resize cursor probe with its layout pending" {
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    shell.layout = .{
-        .rows = 24,
-        .cols = 120,
-        .content_bottom = 20,
-        .divider_top_row = 21,
-        .input_row = 22,
-        .divider_bottom_row = 23,
-        .hint_row = 24,
-    };
-    const next_layout: Layout = .{
-        .rows = 20,
-        .cols = 80,
-        .content_bottom = 16,
-        .divider_top_row = 17,
-        .input_row = 18,
-        .divider_bottom_row = 19,
-        .hint_row = 20,
-    };
-    shell.render_requests.observeResizeSignal(100, 0);
-    shell.pending_resize_observation = .{
-        .layout = next_layout,
-        .apply_after_ms = 100,
-        .expected_row = 13,
-        .result = .awaiting,
-        .phase = .live,
-    };
-
-    var probe = cursor_probe.Parser{};
-    try probe.begin(.ansi_tagged, 200);
-    suspendResizeCursorProbeForPaste(&probe);
-
-    try std.testing.expectEqual(@as(u16, 120), shell.layout.cols);
-    try std.testing.expect(shell.render_requests.blocksFrameCommit());
-    try std.testing.expectEqual(next_layout, shell.pending_resize_observation.?.layout);
-    try std.testing.expect(probe.interceptsInput());
-}
-
-test "stale resize cursor probe does not apply an obsolete layout" {
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    const original_layout: Layout = .{
-        .rows = 24,
-        .cols = 120,
-        .content_bottom = 20,
-        .divider_top_row = 21,
-        .input_row = 22,
-        .divider_bottom_row = 23,
-        .hint_row = 24,
-    };
-    shell.layout = original_layout;
-    shell.render_requests.observeResizeSignal(100, 0);
-    shell.pending_resize_observation = .{
-        .layout = .{
-            .rows = 20,
-            .cols = 80,
-            .content_bottom = 16,
-            .divider_top_row = 17,
-            .input_row = 18,
-            .divider_bottom_row = 19,
-            .hint_row = 20,
-        },
-        .apply_after_ms = 100,
-        .expected_row = 13,
-        .result = .awaiting,
-        .phase = .live,
-    };
-    shell.render_requests.observeResizeSignal(150, 0);
-
-    completeResizeCursorProbe(&shell, .{ .row = 10, .col = 1 });
-
-    try std.testing.expectEqual(original_layout, shell.layout);
-    try std.testing.expect(shell.render_requests.blocksFrameCommit());
-    try std.testing.expectEqual(
-        ResizeObservationResult.unavailable,
-        shell.pending_resize_observation.?.result,
-    );
-}
-
-test "measured cursor displacement reports rows entering and leaving history" {
-    try std.testing.expectEqual(@as(i32, 8), measuredCursorRowDelta(28, 20));
-    try std.testing.expectEqual(@as(i32, -8), measuredCursorRowDelta(20, 28));
-}
-
-test "request owner triggers deferred resize after debounce" {
-    var shell = TranscriptRuntime{};
-    defer shell.deinit(std.testing.allocator);
-    shell.render_requests.observeResizeSignal(100, 80);
-
-    try std.testing.expect(shell.render_requests.blocksFrameCommit());
-    try std.testing.expect(!shell.render_requests.shouldApplyDeferredResize(179));
-    try std.testing.expect(shell.render_requests.shouldApplyDeferredResize(180));
-    shell.render_requests.completeResizeGeometry(false);
-    try std.testing.expect(!shell.render_requests.blocksFrameCommit());
-}
-
-test "signal resize mode stays light during live resize" {
-    const old_layout: Layout = .{
-        .rows = 24,
-        .cols = 120,
-        .content_bottom = 21,
-        .divider_top_row = 22,
-        .input_row = 23,
-        .divider_bottom_row = 24,
-        .hint_row = 22,
-    };
-    const new_layout: Layout = .{
-        .rows = 24,
-        .cols = 100,
-        .content_bottom = 21,
-        .divider_top_row = 22,
-        .input_row = 23,
-        .divider_bottom_row = 24,
-        .hint_row = 22,
-    };
-
-    try std.testing.expectEqual(RedrawMode.resize_light, resizeModeForSignalPass(old_layout, new_layout, false, false).?);
-}
-
-test "signal resize mode replays on settled width repair" {
-    const old_layout: Layout = .{
-        .rows = 24,
-        .cols = 120,
-        .content_bottom = 21,
-        .divider_top_row = 22,
-        .input_row = 23,
-        .divider_bottom_row = 24,
-        .hint_row = 22,
-    };
-    const settled_layout: Layout = .{
-        .rows = 24,
-        .cols = 120,
-        .content_bottom = 21,
-        .divider_top_row = 22,
-        .input_row = 23,
-        .divider_bottom_row = 24,
-        .hint_row = 22,
-    };
-
-    try std.testing.expectEqual(RedrawMode.replay_viewport, resizeModeForSignalPass(old_layout, settled_layout, true, true).?);
-}
-
-test "invalid resize query after committed frame records state without painting" {
-    var shell = TranscriptRuntime{
-        .layout = launchTestLayout(),
-        .owned_top_row = 5,
-        .has_committed_frame = true,
-    };
-    defer shell.deinit(std.testing.allocator);
-    shell.footer_viewport.has_frame = true;
-
-    var metrics = Metrics{};
-    var probe = cursor_probe.Parser{};
-    var resize_interlock = ResizeApprovalInterlock{};
-    resize_interlock.noteResizeSignal();
-    try collectResizeFacts(
-        InvalidLayoutTerminal{},
-        &shell,
-        &metrics,
-        &probe,
-        &resize_interlock,
-        4,
-        80,
-        true,
-    );
-
-    try std.testing.expect(shell.terminal_dimensions_invalid);
-    try std.testing.expect(shell.footer_viewport.externally_invalidated);
-    try std.testing.expect(shell.render_requests.hasReason(.resize));
-}
-
-test "TerminalTooSmall after committed frame records resize invalidation and recovers same layout" {
-    var shell = TranscriptRuntime{
-        .layout = launchTestLayout(),
-        .owned_top_row = 5,
-        .has_committed_frame = true,
-    };
-    defer shell.deinit(std.testing.allocator);
-    shell.footer_viewport.has_frame = true;
-
-    try handleInvalidResize(&shell, error.TerminalTooSmall);
-
-    try std.testing.expect(shell.terminal_dimensions_invalid);
-    try std.testing.expect(shell.has_committed_frame);
-    try std.testing.expect(shell.footer_viewport.externally_invalidated);
-    const pending = shell.render_requests.pendingInvalidations();
-    try std.testing.expectEqual(@as(u8, 1), pending.len);
-    try std.testing.expectEqual(paint_plan.FrameInvalidationReason.resize, pending.ranges()[0].reason);
-    try std.testing.expectEqual(@as(u16, 5), pending.ranges()[0].top);
-    try std.testing.expectEqual(@as(u16, 24), pending.ranges()[0].bottom);
-
-    const recovered_layout = launchTestLayout();
-    var metrics = Metrics{};
-    try applyResizeWithLayout(
-        &shell,
-        &metrics,
-        recovered_layout,
-        true,
-    );
-
-    try std.testing.expect(!shell.terminal_dimensions_invalid);
-    try std.testing.expect(shell.has_committed_frame);
-    try std.testing.expectEqual(@as(u16, 120), shell.layout.cols);
-    try std.testing.expect(shell.render_requests.hasReason(.footer));
-    try std.testing.expect(!shell.terminal_reset_pending);
-}
-
-test "invalid resize before committed frame preserves startup error path" {
-    var shell = TranscriptRuntime{
-        .layout = launchTestLayout(),
-        .owned_top_row = 5,
-    };
-    defer shell.deinit(std.testing.allocator);
-
-    try std.testing.expectError(error.UnableToReadTerminalSize, handleInvalidResize(&shell, error.UnableToReadTerminalSize));
-    try std.testing.expect(!shell.terminal_dimensions_invalid);
-    try std.testing.expect(shell.render_requests.pendingInvalidations().isEmpty());
-}

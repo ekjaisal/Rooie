@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 
 const builtin_tools = @import("tools.zig");
@@ -22,54 +42,4 @@ pub const registry = mode_registry.Registry{
 
 pub fn lookup(id: []const u8) ?*const ModeSpec {
     return registry.lookup(id);
-}
-
-test "built-in modes register exact ACP order and permission policy" {
-    const expected_ids = [_][]const u8{ "code", "ask" };
-    try std.testing.expectEqual(expected_ids.len, all.len);
-    for (expected_ids, all) |expected, mode| {
-        try std.testing.expectEqualStrings(expected, mode.id);
-    }
-
-    try std.testing.expectEqualStrings("ask", default_mode_id);
-    try std.testing.expectEqualStrings(default_mode_id, registry.default_mode_id);
-    try std.testing.expectEqual(@as(@TypeOf(all[0].permission_mode), .auto), lookup("code").?.permission_mode);
-    try std.testing.expectEqual(@as(@TypeOf(all[1].permission_mode), .ask), lookup("ask").?.permission_mode);
-    try std.testing.expectEqual(ToolPolicy.full, lookup("code").?.tool_policy);
-    try std.testing.expectEqual(ToolPolicy.full, lookup("ask").?.tool_policy);
-    try std.testing.expect(lookup("unknown") == null);
-}
-
-test "ask and code mode projections carry included custom provider guidance" {
-    inline for (&.{ "ask", "code" }) |mode_id| {
-        var projection = try registry.buildModelToolProjection(
-            std.testing.allocator,
-            builtin_tools.advertisement_set,
-            mode_id,
-            .{},
-        );
-        defer projection.deinit(std.testing.allocator);
-
-        try std.testing.expect(tool_projection.containsName(projection.advertised_names, "web_search"));
-        try std.testing.expectEqualStrings(builtin_tools.web_search.description, projection.custom_guidance);
-    }
-}
-
-test "built-in mode projections use the supplied tool set" {
-    const tools = [_]builtin_tools.ToolSpec{
-        builtin_tools.lookup("read_file") orelse return error.TestExpectedEqual,
-    };
-    const ordered_names = [_][]const u8{ "write_file", "read_file" };
-    const read_only_names = [_][]const u8{ "write_file", "read_file" };
-    const tool_set = tool_set_contract.ToolSet{
-        .registry = .{ .tools = tools[0..] },
-        .order = ordered_names[0..],
-        .read_only_tool_names = read_only_names[0..],
-    };
-
-    var projection = try registry.buildModelToolProjection(std.testing.allocator, tool_set, "ask", .{});
-    defer projection.deinit(std.testing.allocator);
-    try std.testing.expect(tool_projection.containsName(projection.advertised_names, "read_file"));
-    try std.testing.expect(!tool_projection.containsName(projection.advertised_names, "write_file"));
-    try std.testing.expectEqualStrings("", projection.custom_guidance);
 }

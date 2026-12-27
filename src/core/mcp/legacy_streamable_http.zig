@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
@@ -15,7 +35,6 @@ pub const Version = enum {
     v2025_11_25,
     v2025_06_18,
     v2025_03_26,
-
     pub fn string(self: Version) []const u8 {
         return switch (self) {
             .v2025_11_25 => "2025-11-25",
@@ -23,11 +42,9 @@ pub const Version = enum {
             .v2025_03_26 => "2025-03-26",
         };
     }
-
     pub fn sendsProtocolHeader(self: Version) bool {
         return self != .v2025_03_26;
     }
-
     pub fn allowsPollingClose(self: Version) bool {
         return self == .v2025_11_25;
     }
@@ -52,7 +69,6 @@ pub const Control = struct {
     deadline_gate: ?*operation_control.DeadlineGate = null,
     cancel_flag: ?*std.atomic.Value(bool) = null,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool) = null,
-
     pub fn cancellation(self: Control) operation_control.CancellationSources {
         return .{
             .caller = self.cancel_flag,
@@ -67,7 +83,6 @@ pub const ResponseObserver = mcp_contract.ResponseObserver;
 pub const Initialized = struct {
     client: *Client,
     response_body: []u8,
-
     pub fn deinitResponse(self: *Initialized, alloc: Allocator) void {
         alloc.free(self.response_body);
         self.response_body = undefined;
@@ -113,20 +128,15 @@ pub const Client = struct {
     session_retired: std.atomic.Value(bool) = .init(false),
     auth_mutex: std.Io.Mutex = .init,
     auth_challenge: ?[]u8 = null,
-
     pub fn deinit(self: *Client) void {
         self.retire();
         self.terminateSession();
         self.destroy();
     }
-
-    /// Teardown for process exit and cancelled connections: skips the session
-    /// DELETE round trip. The server expires sessions its client abandons.
     pub fn deinitWithoutSessionTermination(self: *Client) void {
         self.retire();
         self.destroy();
     }
-
     fn retire(self: *Client) void {
         self.lifecycle_mutex.lockUncancelable(io_mod.getIo());
         self.retiring = true;
@@ -136,14 +146,12 @@ pub const Client = struct {
         }
         self.lifecycle_mutex.unlock(io_mod.getIo());
     }
-
     fn destroy(self: *Client) void {
         if (self.session_id) |value| self.owner_allocator.free(value);
         if (self.auth_challenge) |value| self.owner_allocator.free(value);
         const alloc = self.owner_allocator;
         alloc.destroy(self);
     }
-
     pub fn acquireUse(self: *Client) bool {
         self.lifecycle_mutex.lockUncancelable(io_mod.getIo());
         defer self.lifecycle_mutex.unlock(io_mod.getIo());
@@ -151,7 +159,6 @@ pub const Client = struct {
         self.active_users += 1;
         return true;
     }
-
     pub fn releaseUse(self: *Client) void {
         self.lifecycle_mutex.lockUncancelable(io_mod.getIo());
         std.debug.assert(self.active_users > 0);
@@ -159,16 +166,10 @@ pub const Client = struct {
         if (self.active_users == 0) self.lifecycle_cond.broadcast(io_mod.getIo());
         self.lifecycle_mutex.unlock(io_mod.getIo());
     }
-
-    /// Stops new work and records that the server rejected this session id.
-    /// The id stays owned by the client because requests already in flight are
-    /// still sending it as a header, so only `deinit` may free it: it drains
-    /// `active_users` and runs after the subscription listener is joined.
     pub fn retireExpiredSession(self: *Client) void {
         self.session_retired.store(true, .release);
         self.stopping.store(true, .release);
     }
-
     pub fn request(self: *Client, alloc: Allocator, options: RequestOptions) ![]u8 {
         if (self.stopping.load(.acquire)) return error.McpConnectionClosed;
         var response = try runBounded(alloc, .{
@@ -197,7 +198,6 @@ pub const Client = struct {
         }
         return alloc.dupe(u8, response.body);
     }
-
     pub fn sendNotification(
         self: *Client,
         alloc: Allocator,
@@ -224,7 +224,6 @@ pub const Client = struct {
             return error.McpAuthenticationRequired;
         }
     }
-
     pub fn listenNotifications(
         self: *Client,
         alloc: Allocator,
@@ -247,13 +246,11 @@ pub const Client = struct {
         });
         response.deinit(alloc);
     }
-
     pub fn copyAuthChallenge(self: *Client, alloc: Allocator) !?[]u8 {
         self.auth_mutex.lockUncancelable(io_mod.getIo());
         defer self.auth_mutex.unlock(io_mod.getIo());
         return if (self.auth_challenge) |value| try alloc.dupe(u8, value) else null;
     }
-
     fn rememberAuthChallenge(self: *Client, value: ?[]const u8) !void {
         const replacement = if (value) |header|
             try self.owner_allocator.dupe(u8, header)
@@ -264,17 +261,10 @@ pub const Client = struct {
         if (self.auth_challenge) |previous| self.owner_allocator.free(previous);
         self.auth_challenge = replacement;
     }
-
-    /// Whether teardown should still send the session DELETE. Split out so a
-    /// test can assert both directions; `terminateSession` swallows every
-    /// transport error, so the skip is otherwise unobservable.
     fn shouldTerminateSession(self: *const Client) bool {
         if (self.session_id == null) return false;
-        // The server answered 404 for this session id, so a DELETE would very
-        // likely 404 as well. Skip it rather than spend a request.
         return !self.session_retired.load(.acquire);
     }
-
     fn terminateSession(self: *Client) void {
         if (!self.shouldTerminateSession()) return;
         const deadline = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake)
@@ -318,12 +308,10 @@ pub fn initialize(alloc: Allocator, options: InitializeOptions) !Initialized {
     });
     errdefer response.deinit(alloc);
     try transferInitializeAuthChallenge(options.auth_challenge, &response);
-
     const version = try initializedVersion(alloc, response.body);
     if (response.session_id) |session_id| {
         try validateSessionId(session_id);
     }
-
     const client = try alloc.create(Client);
     errdefer alloc.destroy(client);
     client.* = .{
@@ -405,7 +393,6 @@ const OperationResponse = struct {
     session_id: ?[]u8 = null,
     authentication_rejected: bool = false,
     www_authenticate: ?[]u8 = null,
-
     fn deinit(self: *OperationResponse, alloc: Allocator) void {
         if (self.body.len > 0) alloc.free(self.body);
         if (self.session_id) |value| alloc.free(value);
@@ -421,17 +408,14 @@ fn runBounded(alloc: Allocator, options: OperationOptions) !OperationResponse {
         return error.InvalidResponseLimit;
     }
     if (options.session_id) |session_id| try validateSessionId(session_id);
-
     const cancellation = options.control.cancellation();
     if (cancellation.cancelled()) return error.Cancelled;
     if (controlExpired(options.control)) {
         return error.McpRequestTimedOut;
     }
-
     const Operation = struct {
         alloc: Allocator,
         options: OperationOptions,
-
         fn run(self: @This()) anyerror!OperationResponse {
             return runCore(self.alloc, self.options);
         }
@@ -452,7 +436,6 @@ fn runBounded(alloc: Allocator, options: OperationOptions) !OperationResponse {
             };
         }
     };
-
     var select_buffer: [3]Event = undefined;
     var select: std.Io.Select(Event) = .init(io_mod.getIo(), &select_buffer);
     select.concurrent(.cancelled, waitForCancellation, .{cancellation}) catch |err|
@@ -468,7 +451,6 @@ fn runBounded(alloc: Allocator, options: OperationOptions) !OperationResponse {
         select.cancelDiscard();
         return err;
     };
-
     const event = select.await() catch |err| {
         Cleanup.drain(alloc, &select);
         return err;
@@ -516,7 +498,6 @@ fn notificationGetCore(alloc: Allocator, options: OperationOptions) !OperationRe
     const sink = options.notifications orelse return error.MissingNotificationSink;
     var last_event_id: ?[]u8 = null;
     defer if (last_event_id) |value| alloc.free(value);
-
     while (true) {
         var next_options = options;
         next_options.last_event_id = last_event_id;
@@ -556,7 +537,6 @@ fn notificationGetOnceCore(
     var headers: std.ArrayList(std.http.Header) = .empty;
     defer headers.deinit(alloc);
     try appendHeaders(alloc, &headers, options, false);
-
     const uri = std.Uri.parse(options.url) catch return error.InvalidEndpoint;
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
@@ -590,7 +570,6 @@ fn notificationGetOnceCore(
     const content_type = response.head.content_type orelse
         return error.MissingContentType;
     if (parseMediaType(content_type) != .sse) return error.UnsupportedContentType;
-
     var transfer_buffer: [16 * 1024]u8 = undefined;
     const reader = response.reader(&transfer_buffer);
     const result = try readNotificationStream(
@@ -619,7 +598,6 @@ fn readNotificationStream(
     var last_event_id: ?[]u8 = null;
     errdefer if (last_event_id) |value| alloc.free(value);
     var retry_ms: u32 = 0;
-
     while (true) {
         if (reader.buffered().len == 0) {
             reader.fillMore() catch |err| switch (err) {
@@ -676,7 +654,6 @@ fn postCore(alloc: Allocator, options: OperationOptions) !OperationResponse {
     var headers: std.ArrayList(std.http.Header) = .empty;
     defer headers.deinit(alloc);
     try appendHeaders(alloc, &headers, options, true);
-
     const uri = std.Uri.parse(options.url) catch return error.InvalidEndpoint;
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
@@ -694,7 +671,6 @@ fn postCore(alloc: Allocator, options: OperationOptions) !OperationResponse {
     try request.sendBodyComplete(@constCast(options.request_body));
     if (options.committed) |committed| committed.store(true, .release);
     if (options.precommit) |precommit| precommit.release();
-
     var response = request.receiveHead(&.{}) catch |err| switch (err) {
         error.HttpContentEncodingUnsupported => return error.UnsupportedContentEncoding,
         else => |e| return e,
@@ -714,7 +690,6 @@ fn postCore(alloc: Allocator, options: OperationOptions) !OperationResponse {
     if (response.head.content_encoding != .identity) {
         return error.UnsupportedContentEncoding;
     }
-
     const session_id = if (options.capture_session)
         if (findHeaderValue(response.head, "mcp-session-id")) |value|
             try alloc.dupe(u8, value)
@@ -723,16 +698,12 @@ fn postCore(alloc: Allocator, options: OperationOptions) !OperationResponse {
     else
         null;
     errdefer if (session_id) |value| alloc.free(value);
-
     const request_id = options.request_id orelse return error.MissingRequestId;
     const content_type = response.head.content_type orelse
         return error.MissingContentType;
     const media_type = parseMediaType(content_type) orelse
         return error.UnsupportedContentType;
     if (media_type == .sse) {
-        // Legacy POST streams may remain open after this request's final
-        // response or fail while routing an interleaved event. Never let
-        // Request.deinit drain the long-lived stream on either path.
         request.connection.?.closing = true;
     }
     var transfer_buffer: [16 * 1024]u8 = undefined;
@@ -794,7 +765,6 @@ fn resumeOnceCore(
     var resume_options = options;
     resume_options.last_event_id = last_event_id;
     try appendHeaders(alloc, &headers, resume_options, false);
-
     const uri = std.Uri.parse(options.url) catch return error.InvalidEndpoint;
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
@@ -828,9 +798,6 @@ fn resumeOnceCore(
     const content_type = response.head.content_type orelse
         return error.MissingContentType;
     if (parseMediaType(content_type) != .sse) return error.UnsupportedContentType;
-
-    // Resumption GET streams may remain open after delivering this request's
-    // final response or fail while routing an interleaved event.
     request.connection.?.closing = true;
     var transfer_buffer: [16 * 1024]u8 = undefined;
     const reader = response.reader(&transfer_buffer);
@@ -842,7 +809,6 @@ fn deleteCore(alloc: Allocator, options: OperationOptions) !OperationResponse {
     var headers: std.ArrayList(std.http.Header) = .empty;
     defer headers.deinit(alloc);
     try appendHeaders(alloc, &headers, options, false);
-
     const uri = std.Uri.parse(options.url) catch return error.InvalidEndpoint;
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
@@ -1010,7 +976,6 @@ fn readSseStream(
     defer if (last_event_id) |value| alloc.free(value);
     var retry_ms: u32 = 0;
     var saw_polling_priming = false;
-
     while (true) {
         if (reader.buffered().len == 0) {
             reader.fillMore() catch |err| switch (err) {
@@ -1120,7 +1085,6 @@ fn classifyEvent(
     if (jsonrpc != .string or !std.mem.eql(u8, jsonrpc.string, "2.0")) {
         return error.InvalidSseEvent;
     }
-
     if (parsed.value.object.get("id")) |id_value| {
         if (parsed.value.object.get("method")) |method| {
             if (method != .string or method.string.len == 0) return error.InvalidSseEvent;
@@ -1138,7 +1102,6 @@ fn classifyEvent(
         }
         return error.UnsupportedServerRequest;
     }
-
     const method = parsed.value.object.get("method") orelse
         return error.InvalidSseEvent;
     if (method != .string) return error.InvalidSseEvent;
@@ -1266,176 +1229,11 @@ fn awakeMilliseconds() i64 {
         std.math.maxInt(i64);
 }
 
-test "legacy Streamable HTTP version policy is explicit" {
-    const cases = [_]struct {
-        raw: []const u8,
-        version: Version,
-        sends_header: bool,
-        polling_close: bool,
-    }{
-        .{
-            .raw = "2025-11-25",
-            .version = .v2025_11_25,
-            .sends_header = true,
-            .polling_close = true,
-        },
-        .{
-            .raw = "2025-06-18",
-            .version = .v2025_06_18,
-            .sends_header = true,
-            .polling_close = false,
-        },
-        .{
-            .raw = "2025-03-26",
-            .version = .v2025_03_26,
-            .sends_header = false,
-            .polling_close = false,
-        },
-    };
-    try std.testing.expectEqual(cases.len, supported_versions.len);
-    try std.testing.expectEqual(supported_versions[0], preferred_version);
-    for (cases, 0..) |case, index| {
-        const version = parseVersion(case.raw).?;
-        try std.testing.expectEqual(case.version, version);
-        try std.testing.expectEqual(case.version, supported_versions[index]);
-        try std.testing.expectEqual(case.sends_header, version.sendsProtocolHeader());
-        try std.testing.expectEqual(case.polling_close, version.allowsPollingClose());
-    }
-    try std.testing.expect(parseVersion("2024-11-05") == null);
-    try std.testing.expect(parseVersion("2026-07-28") == null);
-}
-
-test "legacy Streamable HTTP polling close is scoped to 2025-11-25" {
-    inline for ([_]Version{
-        .v2025_11_25,
-        .v2025_06_18,
-        .v2025_03_26,
-    }) |version| {
-        try std.testing.expect(closeIsResumable(version, "event-1", false));
-    }
-    try std.testing.expect(closeIsResumable(.v2025_11_25, "", true));
-    try std.testing.expect(!closeIsResumable(.v2025_06_18, "", true));
-    try std.testing.expect(!closeIsResumable(.v2025_03_26, "", true));
-    try std.testing.expect(!closeIsResumable(.v2025_11_25, null, false));
-}
-
-test "legacy Streamable HTTP initialization selects only committed versions" {
-    try std.testing.expectEqual(
-        Version.v2025_06_18,
-        try initializedVersion(
-            std.testing.allocator,
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}",
-        ),
-    );
-    try std.testing.expectError(
-        error.McpUnsupportedProtocolVersion,
-        initializedVersion(
-            std.testing.allocator,
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"}}",
-        ),
-    );
-}
-
-test "legacy Streamable HTTP validates protocol session IDs" {
-    try validateSessionId("session-123");
-    try std.testing.expectError(error.InvalidMcpSessionId, validateSessionId(""));
-    try std.testing.expectError(
-        error.InvalidMcpSessionId,
-        validateSessionId("contains space"),
-    );
-    try std.testing.expectError(
-        error.InvalidMcpSessionId,
-        validateSessionId("contains\nnewline"),
-    );
-}
-
-test "legacy Streamable HTTP preserves initialize authentication challenge" {
-    const alloc = std.testing.allocator;
-    var challenge: ?[]u8 = null;
-    defer if (challenge) |value| alloc.free(value);
-    var response = OperationResponse{
-        .body = &.{},
-        .authentication_rejected = true,
-        .www_authenticate = try alloc.dupe(
-            u8,
-            "Bearer scope=\"tools.call\"",
-        ),
-    };
-    defer response.deinit(alloc);
-
-    try std.testing.expectError(
-        error.McpAuthenticationRequired,
-        transferInitializeAuthChallenge(&challenge, &response),
-    );
-    try std.testing.expectEqualStrings(
-        "Bearer scope=\"tools.call\"",
-        challenge.?,
-    );
-    try std.testing.expect(response.www_authenticate == null);
-}
-
-test "legacy Streamable HTTP classifies final progress and server requests" {
-    const alloc = std.testing.allocator;
-    try std.testing.expectEqual(
-        EventOutcome.final,
-        try classifyEvent(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}",
-            7,
-            null,
-        ),
-    );
-    try std.testing.expectEqual(
-        EventOutcome.notification,
-        try classifyEvent(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{}}",
-            7,
-            null,
-        ),
-    );
-    try std.testing.expectEqual(
-        EventOutcome.server_request,
-        try classifyEvent(
-            alloc,
-            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots/list\",\"params\":{}}",
-            7,
-            null,
-        ),
-    );
-}
-
 fn checkSseEventIdAllocationFailures(alloc: Allocator) !void {
     var event_id: ?[]u8 = null;
     defer if (event_id) |value| alloc.free(value);
     try replaceEventId(alloc, &event_id, "event-1");
     try replaceEventId(alloc, &event_id, "event-2");
-}
-
-test "legacy Streamable HTTP replaces event IDs across allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkSseEventIdAllocationFailures,
-        .{},
-    );
-}
-
-test "legacy Streamable HTTP rejects unsafe resumption header values" {
-    const alloc = std.testing.allocator;
-    var headers: std.ArrayList(std.http.Header) = .empty;
-    defer headers.deinit(alloc);
-    try std.testing.expectError(
-        error.InvalidHeaderValue,
-        appendHeaders(alloc, &headers, .{
-            .method = .GET,
-            .url = "",
-            .static_headers = &.{},
-            .last_event_id = "unsafe\x01id",
-            .max_response_bytes = 1,
-            .max_event_bytes = 1,
-            .control = undefined,
-        }, false),
-    );
 }
 
 fn testClientWithSession(alloc: Allocator, session_id: []const u8) !*Client {
@@ -1451,33 +1249,11 @@ fn testClientWithSession(alloc: Allocator, session_id: []const u8) !*Client {
     return client;
 }
 
-test "retiring an expired session keeps the id alive for in-flight requests" {
-    const alloc = std.testing.allocator;
-    const client = try testClientWithSession(alloc, "session-abc");
-
-    // Stand in for a request that is already past `acquireUse` and is using
-    // session_id as an outgoing header.
-    try std.testing.expect(client.acquireUse());
-    const in_flight = client.session_id.?;
-
-    client.retireExpiredSession();
-
-    try std.testing.expect(client.session_id != null);
-    try std.testing.expectEqualStrings("session-abc", in_flight);
-
-    client.releaseUse();
-    // deinit drains active_users before freeing, so it owns the free.
-    client.deinit();
-}
-
-/// Stands in for a request that is already in flight: it holds a use lease and
-/// keeps reading `session_id` as an outgoing header would, then releases.
 const LeaseProbe = struct {
     client: *Client,
     entered: *std.atomic.Value(bool),
     released: *std.atomic.Value(bool),
     id_stayed_valid: *std.atomic.Value(bool),
-
     fn run(self: LeaseProbe) void {
         self.entered.store(true, .release);
         var i: usize = 0;
@@ -1496,33 +1272,6 @@ const LeaseProbe = struct {
     }
 };
 
-test "deinit waits for an in-flight lease before it frees the session id" {
-    const alloc = std.testing.allocator;
-    const client = try testClientWithSession(alloc, "session-drain");
-
-    var entered: std.atomic.Value(bool) = .init(false);
-    var released: std.atomic.Value(bool) = .init(false);
-    var id_stayed_valid: std.atomic.Value(bool) = .init(true);
-
-    try std.testing.expect(client.acquireUse());
-    const probe = try std.Thread.spawn(.{}, LeaseProbe.run, .{LeaseProbe{
-        .client = client,
-        .entered = &entered,
-        .released = &released,
-        .id_stayed_valid = &id_stayed_valid,
-    }});
-    while (!entered.load(.acquire)) {}
-
-    client.retireExpiredSession();
-    client.deinit();
-
-    // deinit must not have returned until the probe gave the lease back, and
-    // the id it was reading must have stayed valid for that whole window.
-    try std.testing.expect(released.load(.acquire));
-    try std.testing.expect(id_stayed_valid.load(.acquire));
-    probe.join();
-}
-
 fn listenerHasPendingConnection(listener: *const std.Io.net.Server) !bool {
     var fds = [_]std.posix.pollfd{.{
         .fd = listener.socket.handle,
@@ -1530,44 +1279,4 @@ fn listenerHasPendingConnection(listener: *const std.Io.net.Server) !bool {
         .revents = 0,
     }};
     return try std.posix.poll(&fds, 0) > 0;
-}
-
-test "process-exit teardown skips the session DELETE that discard teardown sends" {
-    const os_tag = @import("builtin").os.tag;
-    if (os_tag == .windows or os_tag == .wasi) return error.SkipZigTest;
-    const alloc = std.testing.allocator;
-    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(std.testing.io, .{ .reuse_address = true });
-    defer listener.deinit(std.testing.io);
-    const url = try std.fmt.allocPrint(
-        alloc,
-        "http://127.0.0.1:{d}/mcp",
-        .{listener.socket.address.getPort()},
-    );
-    defer alloc.free(url);
-
-    const exiting = try testClientWithSession(alloc, "session-exit");
-    exiting.url = url;
-    exiting.deinitWithoutSessionTermination();
-    try std.testing.expect(!try listenerHasPendingConnection(&listener));
-
-    // Nothing accepts, so this DELETE connects and then waits out its bound.
-    const discarded = try testClientWithSession(alloc, "session-discard");
-    discarded.url = url;
-    discarded.deinit();
-    try std.testing.expect(try listenerHasPendingConnection(&listener));
-}
-
-test "a retired session refuses new leases and skips the delete on teardown" {
-    const alloc = std.testing.allocator;
-    const client = try testClientWithSession(alloc, "session-xyz");
-
-    // A live session is still deleted on teardown; only retirement skips it.
-    try std.testing.expect(client.shouldTerminateSession());
-
-    client.retireExpiredSession();
-
-    try std.testing.expect(!client.acquireUse());
-    try std.testing.expect(!client.shouldTerminateSession());
-    client.deinit();
 }

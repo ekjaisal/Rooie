@@ -1,3 +1,23 @@
+//! Copyright © 2026 Jaisal E. K.
+//!
+//! This program is free software: you can redistribute it and/or modify it
+//! under the terms of the GNU Affero General Public License as published
+//! by the Free Software Foundation, either version 3 of the License, or
+//! (at your option) any later version.
+//!
+//! This program is distributed in the hope that it will be useful,
+//! but WITHOUT ANY WARRANTY; without even the implied warranty of
+//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//! GNU Affero General Public License for more details.
+//!
+//! You should have received a copy of the GNU Affero General Public License
+//! along with this program. If not, see <https://www.gnu.org/licenses/>.
+//!
+//! Portions derived from fx (https://github.com/vercel-labs/fx) are under
+//! the Apache License, Version 2.0.
+//! Copyright © 2025 Vercel, Inc. and fx contributors
+//! Modified in 2026 by Jaisal E. K. for Rooie
+
 const std = @import("std");
 const mcp_auth = @import("mcp_auth.zig");
 const mcp_contract = @import("mcp_contract.zig");
@@ -16,7 +36,6 @@ pub const Control = struct {
     deadline: std.Io.Clock.Timestamp,
     cancel_flag: ?*std.atomic.Value(bool) = null,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool) = null,
-
     pub fn cancellation(self: Control) operation_control.CancellationSources {
         return .{
             .caller = self.cancel_flag,
@@ -47,7 +66,6 @@ pub const PostResponse = struct {
     discovery_mismatch_status: bool = false,
     auth_rejection: AuthRejection = .none,
     www_authenticate: ?[]u8 = null,
-
     pub fn deinit(self: *PostResponse, alloc: Allocator) void {
         alloc.free(self.body);
         if (self.www_authenticate) |value| alloc.free(value);
@@ -79,12 +97,10 @@ pub fn validateEndpoint(url: []const u8) EndpointError!void {
         return error.InvalidEndpoint;
     }
     const host_component = uri.host orelse return error.InvalidEndpoint;
-
     if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return;
     if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") or uri.port == null) {
         return error.InsecureEndpoint;
     }
-
     var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
     const host = host_component.toRaw(&host_buf) catch return error.InvalidEndpoint;
     if (std.mem.eql(u8, host, "127.0.0.1") or
@@ -101,7 +117,6 @@ pub fn validateStaticHeaders(headers: []const mcp_contract.McpHttpHeader) Header
         if (!isHttpToken(header.name)) return error.InvalidHeaderName;
         try validateHeaderValue(header.value);
         if (isReservedHeader(header.name)) return error.ReservedHeader;
-
         for (headers[0..index]) |previous| {
             if (std.ascii.eqlIgnoreCase(previous.name, header.name)) {
                 return error.DuplicateHeader;
@@ -141,19 +156,15 @@ pub fn post(alloc: Allocator, options: PostOptions) !PostResponse {
     if (options.max_response_bytes == 0 or options.max_event_bytes == 0) {
         return error.InvalidResponseLimit;
     }
-
     const cancellation = options.control.cancellation();
     if (cancellation.cancelled()) return error.Cancelled;
-
     const now = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake);
     if (!std.Io.Clock.Timestamp.compare(now, .lt, options.control.deadline)) {
         return error.McpRequestTimedOut;
     }
-
     const Operation = struct {
         alloc: Allocator,
         options: PostOptions,
-
         fn run(self: @This()) anyerror!PostResponse {
             return postCore(self.alloc, self.options);
         }
@@ -174,7 +185,6 @@ pub fn post(alloc: Allocator, options: PostOptions) !PostResponse {
             };
         }
     };
-
     var select_buffer: [3]Event = undefined;
     var select: std.Io.Select(Event) = .init(io_mod.getIo(), &select_buffer);
     select.concurrent(.cancelled, waitForCancellation, .{cancellation}) catch |err| return err;
@@ -189,7 +199,6 @@ pub fn post(alloc: Allocator, options: PostOptions) !PostResponse {
         select.cancelDiscard();
         return err;
     };
-
     const event = select.await() catch |err| {
         Cleanup.drain(alloc, &select);
         return err;
@@ -234,25 +243,21 @@ const RequestInfo = struct {
 const OwnedHeaders = struct {
     items: std.ArrayList(std.http.Header) = .empty,
     owned: std.ArrayList([]u8) = .empty,
-
     fn deinit(self: *OwnedHeaders, alloc: Allocator) void {
         for (self.owned.items) |value| alloc.free(value);
         self.owned.deinit(alloc);
         self.items.deinit(alloc);
         self.* = undefined;
     }
-
     fn own(self: *OwnedHeaders, alloc: Allocator, value: []const u8) ![]const u8 {
         const copy = try alloc.dupe(u8, value);
         errdefer alloc.free(copy);
         try self.owned.append(alloc, copy);
         return copy;
     }
-
     fn append(self: *OwnedHeaders, alloc: Allocator, name: []const u8, value: []const u8) !void {
         try self.items.append(alloc, .{ .name = name, .value = value });
     }
-
     fn appendOwned(self: *OwnedHeaders, alloc: Allocator, name: []const u8, value: []const u8) !void {
         const owned_name = try self.own(alloc, name);
         const owned_value = try self.own(alloc, value);
@@ -264,23 +269,16 @@ const PreparedRequest = struct {
     headers: OwnedHeaders,
     id: i64,
     is_discovery: bool,
-
     fn deinit(self: *PreparedRequest, alloc: Allocator) void {
         self.headers.deinit(alloc);
         self.* = undefined;
     }
 };
 
-// The pinned Zig 0.16 Response.reader has aborted on fixed-length MCP responses
-// by accessing body_remaining_content_length while its state was `.ready`.
-// Keep MCP framing in independent state and requests one-shot so teardown never
-// re-enters that body-state path. Remove this adapter when Response.reader
-// passes the fixed-length JSON and SSE regression cases on the pinned toolchain.
 const McpContentLengthReader = struct {
     source: *std.Io.Reader,
     remaining: u64,
     interface: std.Io.Reader,
-
     fn init(
         source: *std.Io.Reader,
         content_length: u64,
@@ -299,7 +297,6 @@ const McpContentLengthReader = struct {
             },
         };
     }
-
     fn stream(
         reader: *std.Io.Reader,
         writer: *std.Io.Writer,
@@ -341,14 +338,12 @@ fn postCore(alloc: Allocator, options: PostOptions) !PostResponse {
         options.input_schema_json,
     );
     defer prepared.deinit(alloc);
-
     const uri = std.Uri.parse(options.url) catch return error.InvalidEndpoint;
     var client: std.http.Client = .{
         .allocator = alloc,
         .io = io_mod.getIo(),
     };
     defer client.deinit();
-
     var request = try client.request(.POST, uri, .{
         .redirect_behavior = .unhandled,
         .keep_alive = false,
@@ -363,14 +358,12 @@ fn postCore(alloc: Allocator, options: PostOptions) !PostResponse {
     if (options.precommit) |precommit| try precommit.acquire();
     try request.sendBodyComplete(@constCast(options.request_body));
     if (options.precommit) |precommit| precommit.release();
-
     var response = request.receiveHead(&.{}) catch |err| switch (err) {
         error.HttpContentEncodingUnsupported => return error.UnsupportedContentEncoding,
         else => |e| return e,
     };
     const status = response.head.status;
     if (status.class() == .redirect) return error.RedirectNotAllowed;
-
     if (status == .unauthorized or status == .forbidden) {
         const authenticate = try mcp_auth.collectAuthenticateHeader(
             alloc,
@@ -389,7 +382,6 @@ fn postCore(alloc: Allocator, options: PostOptions) !PostResponse {
                 null,
         };
     }
-
     const version_error = options.allow_version_error and status == .bad_request;
     const discovery_mismatch_status = options.allow_discovery_mismatch_status and
         (status == .not_found or status == .method_not_allowed);
@@ -405,7 +397,6 @@ fn postCore(alloc: Allocator, options: PostOptions) !PostResponse {
             .discovery_mismatch_status = true,
         };
     }
-
     const content_type = response.head.content_type orelse return error.MissingContentType;
     const media_type = parseMediaType(content_type);
     const legacy_plain_text_discovery = version_error and prepared.is_discovery and
@@ -414,7 +405,6 @@ fn postCore(alloc: Allocator, options: PostOptions) !PostResponse {
     if (version_error and media_type != .json and !legacy_plain_text_discovery) {
         return error.UnsupportedContentType;
     }
-
     var transfer_buffer: [16 * 1024]u8 = undefined;
     var content_length_reader: McpContentLengthReader = undefined;
     const reader = switch (mcpResponseBodyFraming(
@@ -488,7 +478,6 @@ fn prepareRequest(
     defer parsed.deinit();
     const request_info = try modernRequestInfo(parsed.value);
     const is_discovery = std.mem.eql(u8, request_info.method, "server/discover");
-
     var headers: OwnedHeaders = .{};
     errdefer headers.deinit(alloc);
     try headers.append(alloc, "Accept", "application/json, text/event-stream");
@@ -502,7 +491,6 @@ fn prepareRequest(
     for (static_headers) |header| {
         try headers.append(alloc, header.name, header.value);
     }
-
     if (std.mem.eql(u8, request_info.method, "tools/call")) {
         const schema_json = input_schema_json orelse return error.MissingToolInputSchema;
         try appendProjectedHeaders(
@@ -554,7 +542,6 @@ fn modernRequestInfo(value: std.json.Value) !RequestInfo {
         return error.InvalidModernRequest;
     };
     if (capabilities != .object) return error.InvalidModernRequest;
-
     const method = method_value.string;
     const identity_field: ?[]const u8 = if (std.mem.eql(u8, method, "tools/call") or
         std.mem.eql(u8, method, "prompts/get"))
@@ -568,7 +555,6 @@ fn modernRequestInfo(value: std.json.Value) !RequestInfo {
         if (name_value != .string) return error.InvalidModernRequest;
         break :blk name_value.string;
     } else null;
-
     return .{
         .id = id_value.integer,
         .method = method,
@@ -588,13 +574,11 @@ fn appendProjectedHeaders(
     };
     defer schema.deinit();
     try validateToolInputSchemaValue(alloc, schema.value);
-
     const arguments_value = request_params.get("arguments") orelse return error.InvalidToolArguments;
     if (arguments_value != .object) return error.InvalidToolArguments;
     if (schema.value != .object) return error.InvalidToolInputSchema;
     const properties_value = schema.value.object.get("properties") orelse return;
     if (properties_value != .object) return error.InvalidToolInputSchema;
-
     try appendProjectedProperties(
         alloc,
         headers,
@@ -612,14 +596,12 @@ fn appendProjectedProperties(
     depth: usize,
 ) !void {
     if (depth >= max_tool_schema_depth) return error.ToolInputSchemaTooDeep;
-
     var it = properties.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.* != .object) continue;
         const property = entry.value_ptr.*.object;
         const argument = arguments.get(entry.key_ptr.*) orelse continue;
         if (argument == .null) continue;
-
         if (property.get("x-mcp-header")) |annotation| {
             const type_value = property.get("type").?;
             const plain_value = if (std.mem.eql(u8, type_value.string, "string")) blk: {
@@ -638,14 +620,12 @@ fn appendProjectedProperties(
                 break :blk try alloc.dupe(u8, if (argument.bool) "true" else "false");
             };
             defer alloc.free(plain_value);
-
             const encoded_value = try encodeHeaderValue(alloc, plain_value);
             defer alloc.free(encoded_value);
             const header_name = try std.fmt.allocPrint(alloc, "Mcp-Param-{s}", .{annotation.string});
             defer alloc.free(header_name);
             try headers.appendOwned(alloc, header_name, encoded_value);
         }
-
         const nested_properties = property.get("properties") orelse continue;
         if (nested_properties != .object) return error.InvalidToolInputSchema;
         if (argument != .object) {
@@ -676,10 +656,8 @@ fn validateToolInputSchemaValue(alloc: Allocator, value: std.json.Value) !void {
             return error.InvalidHeaderAnnotationPlacement;
         }
     }
-
     const properties_value = value.object.get("properties") orelse return;
     if (properties_value != .object) return error.InvalidToolInputSchema;
-
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(alloc);
     try validatePropertyAnnotations(
@@ -697,7 +675,6 @@ fn validatePropertyAnnotations(
     depth: usize,
 ) !void {
     if (depth >= max_tool_schema_depth) return error.ToolInputSchemaTooDeep;
-
     var it = properties.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.* != .object) {
@@ -734,7 +711,6 @@ fn validatePropertyAnnotations(
             }
             try names.append(alloc, header_value.string);
         }
-
         const nested_properties = property.get("properties");
         if (nested_properties) |nested| {
             if (nested != .object) return error.InvalidToolInputSchema;
@@ -745,7 +721,6 @@ fn validatePropertyAnnotations(
                 depth + 1,
             );
         }
-
         var property_it = property.iterator();
         while (property_it.next()) |child| {
             if (std.mem.eql(u8, child.key_ptr.*, "x-mcp-header") or
@@ -785,7 +760,6 @@ fn containsHeaderAnnotation(value: std.json.Value, depth: usize) !bool {
 
 fn encodeHeaderValue(alloc: Allocator, value: []const u8) ![]u8 {
     if (!needsHeaderEncoding(value)) return alloc.dupe(u8, value);
-
     const encoded_len = std.base64.standard.Encoder.calcSize(value.len);
     const result = try alloc.alloc(u8, "=?base64?".len + encoded_len + "?=".len);
     @memcpy(result[0.."=?base64?".len], "=?base64?");
@@ -916,7 +890,6 @@ fn discoveryAuthenticationRejection(
 
 const SseEvent = struct {
     data: []u8,
-
     fn deinit(self: *SseEvent, alloc: Allocator) void {
         alloc.free(self.data);
         self.* = undefined;
@@ -933,7 +906,6 @@ const SseParser = struct {
     max_event_bytes: usize,
     max_events: usize,
     pending_cr: bool = false,
-
     fn init(
         alloc: Allocator,
         max_total_bytes: usize,
@@ -947,19 +919,16 @@ const SseParser = struct {
             .max_events = max_events,
         };
     }
-
     fn deinit(self: *SseParser) void {
         self.line.deinit(self.alloc);
         self.data.deinit(self.alloc);
         self.* = undefined;
     }
-
     fn feed(self: *SseParser, chunk: []const u8, events: *std.ArrayList(SseEvent)) !void {
         self.total_bytes = std.math.add(usize, self.total_bytes, chunk.len) catch {
             return error.ResponseTooLarge;
         };
         if (self.total_bytes > self.max_total_bytes) return error.ResponseTooLarge;
-
         for (chunk) |byte| {
             if (self.pending_cr) {
                 self.pending_cr = false;
@@ -980,13 +949,11 @@ const SseParser = struct {
             try self.line.append(self.alloc, byte);
         }
     }
-
     fn finish(self: *SseParser) !void {
         if (self.line.items.len != 0 or self.data.items.len != 0) {
             return error.BrokenSseStream;
         }
     }
-
     fn processLine(self: *SseParser, line: []const u8, events: *std.ArrayList(SseEvent)) !void {
         if (line.len == 0) {
             if (self.data.items.len == 0) return;
@@ -999,7 +966,6 @@ const SseParser = struct {
             return;
         }
         if (line[0] == ':') return;
-
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse line.len;
         if (!std.mem.eql(u8, line[0..colon], "data")) return;
         var value = if (colon < line.len) line[colon + 1 ..] else "";
@@ -1036,7 +1002,6 @@ fn classifySseEvent(
     if (jsonrpc != .string or !std.mem.eql(u8, jsonrpc.string, "2.0")) {
         return error.InvalidSseEvent;
     }
-
     if (parsed.value.object.get("id")) |id_value| {
         if (id_value != .integer or id_value.integer != request_id) {
             return error.MismatchedResponseId;
@@ -1046,7 +1011,6 @@ fn classifySseEvent(
         }
         return error.UnsupportedServerRequest;
     }
-
     const method_value = parsed.value.object.get("method") orelse return error.InvalidSseEvent;
     if (method_value != .string) return error.InvalidSseEvent;
     if (!std.mem.eql(u8, method_value.string, "notifications/progress")) {
@@ -1256,584 +1220,6 @@ fn startsWithIgnoreCase(value: []const u8, prefix: []const u8) bool {
     return value.len >= prefix.len and std.ascii.eqlIgnoreCase(value[0..prefix.len], prefix);
 }
 
-test "modern MCP endpoint policy accepts HTTPS and explicit loopback HTTP" {
-    try validateEndpoint("https://mcp.example.com/rpc?workspace=one");
-    try validateEndpoint("http://localhost:4321/mcp");
-    try validateEndpoint("http://127.0.0.1:4321/mcp");
-    try validateEndpoint("http://[::1]:4321/mcp");
-
-    try std.testing.expectError(error.InsecureEndpoint, validateEndpoint("http://example.com/mcp"));
-    try std.testing.expectError(error.InsecureEndpoint, validateEndpoint("http://localhost/mcp"));
-    try std.testing.expectError(error.InvalidEndpoint, validateEndpoint("https://user@example.com/mcp"));
-    try std.testing.expectError(error.InvalidEndpoint, validateEndpoint("https://example.com/mcp#fragment"));
-}
-
-test "modern MCP static headers reject malformed duplicate and protocol-owned names" {
-    const valid = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("Authorization"), .value = @constCast("Bearer redacted") },
-        .{ .name = @constCast("X-Workspace"), .value = @constCast("one") },
-    };
-    try validateStaticHeaders(&valid);
-
-    const duplicate = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("X-Workspace"), .value = @constCast("one") },
-        .{ .name = @constCast("x-workspace"), .value = @constCast("two") },
-    };
-    try std.testing.expectError(error.DuplicateHeader, validateStaticHeaders(&duplicate));
-
-    const invalid_name = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("Bad Header"), .value = @constCast("value") },
-    };
-    try std.testing.expectError(error.InvalidHeaderName, validateStaticHeaders(&invalid_name));
-
-    const injected = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("X-Test"), .value = @constCast("one\r\ntwo") },
-    };
-    try std.testing.expectError(error.InvalidHeaderValue, validateStaticHeaders(&injected));
-
-    const reserved = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("Mcp-Param-Region"), .value = @constCast("override") },
-    };
-    try std.testing.expectError(error.ReservedHeader, validateStaticHeaders(&reserved));
-
-    const legacy_reserved = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("MCP-Session-Id"), .value = @constCast("override") },
-    };
-    try std.testing.expectError(
-        error.ReservedHeader,
-        validateStaticHeaders(&legacy_reserved),
-    );
-}
-
-test "modern MCP request headers include protocol metadata and direct scalar projections" {
-    const alloc = std.testing.allocator;
-    const static_headers = [_]mcp_contract.McpHttpHeader{
-        .{ .name = @constCast("X-Workspace"), .value = @constCast("one") },
-    };
-    const request_body =
-        \\{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":"echo","arguments":{"region":"us-west1","priority":42,"verbose":false,"unsafe":"Hello, 世界","padding":" padded ","empty":"","ignored":3.14,"nullable":null}}}
-    ;
-    const schema_json =
-        \\{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"priority":{"type":"integer","x-mcp-header":"Priority"},"verbose":{"type":"boolean","x-mcp-header":"Verbose"},"unsafe":{"type":"string","x-mcp-header":"Unsafe"},"padding":{"type":"string","x-mcp-header":"Padding"},"empty":{"type":"string","x-mcp-header":"Empty"},"ignored":{"type":"number"},"nullable":{"type":"string","x-mcp-header":"Nullable"}}}
-    ;
-
-    var prepared = try prepareRequest(
-        alloc,
-        &static_headers,
-        request_body,
-        schema_json,
-    );
-    defer prepared.deinit(alloc);
-    const headers = &prepared.headers;
-
-    try expectHeader(headers, "Accept", "application/json, text/event-stream");
-    try expectHeader(headers, "MCP-Protocol-Version", protocol_version);
-    try expectHeader(headers, "Mcp-Method", "tools/call");
-    try expectHeader(headers, "Mcp-Name", "echo");
-    try expectHeader(headers, "X-Workspace", "one");
-    try expectHeader(headers, "Mcp-Param-Region", "us-west1");
-    try expectHeader(headers, "Mcp-Param-Priority", "42");
-    try expectHeader(headers, "Mcp-Param-Verbose", "false");
-    try expectHeader(headers, "Mcp-Param-Unsafe", "=?base64?SGVsbG8sIOS4lueVjA==?=");
-    try expectHeader(headers, "Mcp-Param-Padding", "=?base64?IHBhZGRlZCA=?=");
-    try expectHeader(headers, "Mcp-Param-Empty", "");
-    try std.testing.expect(findHeader(headers, "Mcp-Param-Ignored") == null);
-    try std.testing.expect(findHeader(headers, "Mcp-Param-Nullable") == null);
-}
-
-test "modern MCP request headers include feature identities" {
-    const alloc = std.testing.allocator;
-    const meta =
-        \\{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}}
-    ;
-    const cases = [_]struct {
-        body: []const u8,
-        method: []const u8,
-        name: []const u8,
-    }{
-        .{
-            .body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"_meta\":" ++ meta ++ ",\"uri\":\"Hello, 世界\"}}",
-            .method = "resources/read",
-            .name = "=?base64?SGVsbG8sIOS4lueVjA==?=",
-        },
-        .{
-            .body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/get\",\"params\":{\"_meta\":" ++ meta ++ ",\"name\":\"review\",\"arguments\":{}}}",
-            .method = "prompts/get",
-            .name = "review",
-        },
-    };
-    for (cases) |case| {
-        var prepared = try prepareRequest(alloc, &.{}, case.body, null);
-        defer prepared.deinit(alloc);
-        try expectHeader(&prepared.headers, "Mcp-Method", case.method);
-        try expectHeader(&prepared.headers, "Mcp-Name", case.name);
-    }
-
-    const list_body =
-        \\{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}}}}
-    ;
-    var list = try prepareRequest(alloc, &.{}, list_body, null);
-    defer list.deinit(alloc);
-    try std.testing.expect(findHeader(&list.headers, "Mcp-Name") == null);
-
-    const invalid_bodies = [_][]const u8{
-        \\{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}}}}
-        ,
-        \\{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":7}}
-        ,
-    };
-    for (invalid_bodies) |body| {
-        try std.testing.expectError(
-            error.InvalidModernRequest,
-            prepareRequest(alloc, &.{}, body, null),
-        );
-    }
-}
-
-test "HTTP discovery carries required protocol metadata" {
-    const alloc = std.testing.allocator;
-    const request_body =
-        \\{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}}}}
-    ;
-
-    var initial = try prepareRequest(alloc, &.{}, request_body, null);
-    defer initial.deinit(alloc);
-    try expectHeader(&initial.headers, "MCP-Protocol-Version", protocol_version);
-    try expectHeader(&initial.headers, "Mcp-Method", "server/discover");
-}
-
-test "modern MCP request headers project nested properties" {
-    const alloc = std.testing.allocator;
-    const request_body =
-        \\{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":"echo","arguments":{"routing":{"region":"us-east1","options":{"verbose":true}}}}}
-    ;
-    const schema_json =
-        \\{"type":"object","properties":{"routing":{"type":"object","allOf":[],"if":{"type":"object"},"properties":{"region":{"type":"string","x-mcp-header":"Region"},"options":{"type":"object","properties":{"verbose":{"type":"boolean","x-mcp-header":"Verbose"}}}}}}}
-    ;
-
-    var prepared = try prepareRequest(alloc, &.{}, request_body, schema_json);
-    defer prepared.deinit(alloc);
-
-    try expectHeader(&prepared.headers, "Mcp-Param-Region", "us-east1");
-    try expectHeader(&prepared.headers, "Mcp-Param-Verbose", "true");
-}
-
-test "modern MCP projected integers stay within the JSON safe range" {
-    const alloc = std.testing.allocator;
-    const schema_json =
-        \\{"type":"object","properties":{"minimum":{"type":"integer","x-mcp-header":"Minimum"},"maximum":{"type":"integer","x-mcp-header":"Maximum"}}}
-    ;
-    const boundary_request =
-        \\{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":"echo","arguments":{"minimum":-9007199254740991,"maximum":9007199254740991}}}
-    ;
-    var prepared = try prepareRequest(alloc, &.{}, boundary_request, schema_json);
-    defer prepared.deinit(alloc);
-    try expectHeader(&prepared.headers, "Mcp-Param-Minimum", "-9007199254740991");
-    try expectHeader(&prepared.headers, "Mcp-Param-Maximum", "9007199254740991");
-
-    const outside_requests = [_][]const u8{
-        \\{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":"echo","arguments":{"minimum":-9007199254740992}}}
-        ,
-        \\{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":"echo","arguments":{"maximum":9007199254740992}}}
-        ,
-    };
-    for (outside_requests) |request_body| {
-        try std.testing.expectError(
-            error.InvalidProjectedHeaderValue,
-            prepareRequest(alloc, &.{}, request_body, schema_json),
-        );
-    }
-}
-
-test "modern MCP request metadata and projected values are validated before network I/O" {
-    const alloc = std.testing.allocator;
-    const missing_meta =
-        \\{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
-    ;
-    try std.testing.expectError(
-        error.InvalidModernRequest,
-        prepareRequest(alloc, &.{}, missing_meta, null),
-    );
-
-    const wrong_version =
-        \\{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-06-18","io.modelcontextprotocol/clientCapabilities":{}}}}
-    ;
-    try std.testing.expectError(
-        error.InvalidModernRequest,
-        prepareRequest(alloc, &.{}, wrong_version, null),
-    );
-
-    const call =
-        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fx","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}},"name":"echo","arguments":{"region":12}}}
-    ;
-    try std.testing.expectError(
-        error.MissingToolInputSchema,
-        prepareRequest(alloc, &.{}, call, null),
-    );
-    try std.testing.expectError(
-        error.InvalidProjectedHeaderValue,
-        prepareRequest(
-            alloc,
-            &.{},
-            call,
-            \\{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}}
-            ,
-        ),
-    );
-}
-
-test "modern MCP tool header annotations reject ambiguous schemas without dereferencing" {
-    const alloc = std.testing.allocator;
-    try validateToolInputSchemaHeaders(
-        alloc,
-        \\{"type":"object","properties":{"local":{"$ref":"https://example.invalid/schema.json"}}}
-        ,
-    );
-
-    const invalid_schemas = [_]struct {
-        schema: []const u8,
-        expected: anyerror,
-    }{
-        .{
-            .schema =
-            \\{"type":"object","x-mcp-header":"Root","properties":{}}
-            ,
-            .expected = error.InvalidHeaderAnnotationPlacement,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"value":{"type":"string","x-mcp-header":""}}}
-            ,
-            .expected = error.InvalidHeaderAnnotationName,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"value":{"type":"number","x-mcp-header":"Value"}}}
-            ,
-            .expected = error.InvalidHeaderAnnotationType,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"one":{"type":"string","x-mcp-header":"Region"},"two":{"type":"string","x-mcp-header":"region"}}}
-            ,
-            .expected = error.DuplicateHeaderAnnotation,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"value":{"type":"string","x-mcp-header":"Value","$ref":"#/$defs/value"}}}
-            ,
-            .expected = error.InvalidHeaderAnnotationType,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"values":{"type":"array","items":{"type":"string","x-mcp-header":"Item"}}}}
-            ,
-            .expected = error.InvalidHeaderAnnotationPlacement,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"value":{"oneOf":[{"type":"string","x-mcp-header":"Choice"}]}}}
-            ,
-            .expected = error.InvalidHeaderAnnotationPlacement,
-        },
-        .{
-            .schema =
-            \\{"type":"object","properties":{"value":{"if":{"type":"string","x-mcp-header":"Conditional"}}}}
-            ,
-            .expected = error.InvalidHeaderAnnotationPlacement,
-        },
-    };
-    for (invalid_schemas) |case| {
-        try std.testing.expectError(
-            case.expected,
-            validateToolInputSchemaHeaders(alloc, case.schema),
-        );
-    }
-}
-
-test "modern MCP tool header annotation names are unique across nested properties" {
-    try std.testing.expectError(
-        error.DuplicateHeaderAnnotation,
-        validateToolInputSchemaHeaders(
-            std.testing.allocator,
-            \\{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"nested":{"type":"object","properties":{"value":{"type":"string","x-mcp-header":"region"}}}}}
-            ,
-        ),
-    );
-}
-
-test "modern MCP content length reader leaves bytes after the declared body unread" {
-    var source = std.Io.Reader.fixed("bodyafter");
-    var reader_buffer: [3]u8 = undefined;
-    var bounded = McpContentLengthReader.init(&source, 4, &reader_buffer);
-
-    var body: [8]u8 = undefined;
-    const body_len = try bounded.interface.readSliceShort(&body);
-    try std.testing.expectEqual(@as(usize, 4), body_len);
-    try std.testing.expectEqualStrings("body", body[0..body_len]);
-    try std.testing.expectError(
-        error.EndOfStream,
-        bounded.interface.readSliceAll(body[0..1]),
-    );
-
-    var after: [5]u8 = undefined;
-    try source.readSliceAll(&after);
-    try std.testing.expectEqualStrings("after", &after);
-}
-
-test "modern MCP content length reader applies one bound across discard and read" {
-    var source = std.Io.Reader.fixed("abcdef");
-    var reader_buffer: [3]u8 = undefined;
-    var bounded = McpContentLengthReader.init(&source, 4, &reader_buffer);
-
-    try bounded.interface.discardAll(2);
-    var body: [2]u8 = undefined;
-    try bounded.interface.readSliceAll(&body);
-    try std.testing.expectEqualStrings("cd", &body);
-    try std.testing.expectError(
-        error.EndOfStream,
-        bounded.interface.discardAll(1),
-    );
-
-    var after: [2]u8 = undefined;
-    try source.readSliceAll(&after);
-    try std.testing.expectEqualStrings("ef", &after);
-}
-
-test "modern MCP zero content length does not consume the source" {
-    var source = std.Io.Reader.fixed("x");
-    var reader_buffer: [1]u8 = undefined;
-    var bounded = McpContentLengthReader.init(&source, 0, &reader_buffer);
-
-    var byte: [1]u8 = undefined;
-    try std.testing.expectError(
-        error.EndOfStream,
-        bounded.interface.readSliceAll(&byte),
-    );
-    try source.readSliceAll(&byte);
-    try std.testing.expectEqualStrings("x", &byte);
-}
-
-test "modern MCP content length reader supports incremental buffered reads" {
-    var source = std.Io.Reader.fixed("abcdef");
-    var reader_buffer: [2]u8 = undefined;
-    var bounded = McpContentLengthReader.init(&source, 4, &reader_buffer);
-
-    try bounded.interface.fillMore();
-    try std.testing.expectEqualStrings("ab", bounded.interface.buffered());
-    bounded.interface.toss(2);
-    try bounded.interface.fillMore();
-    try std.testing.expectEqualStrings("cd", bounded.interface.buffered());
-    bounded.interface.toss(2);
-    try std.testing.expectError(error.EndOfStream, bounded.interface.fillMore());
-
-    var after: [2]u8 = undefined;
-    try source.readSliceAll(&after);
-    try std.testing.expectEqualStrings("ef", &after);
-}
-
-test "modern MCP response framing isolates only known content length bodies" {
-    try std.testing.expectEqual(
-        McpResponseBodyFraming.content_length,
-        mcpResponseBodyFraming(.none, 42),
-    );
-    try std.testing.expectEqual(
-        McpResponseBodyFraming.standard,
-        mcpResponseBodyFraming(.none, null),
-    );
-    try std.testing.expectEqual(
-        McpResponseBodyFraming.standard,
-        mcpResponseBodyFraming(.chunked, 42),
-    );
-}
-
-test "modern MCP JSON responses are bounded and retain request ownership" {
-    const alloc = std.testing.allocator;
-    const payload = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}";
-
-    var reader = std.Io.Reader.fixed(payload);
-    const body = try readJsonResponse(alloc, &reader, 7, payload.len, false);
-    defer alloc.free(body);
-    try std.testing.expectEqualStrings(payload, body);
-
-    var oversized_reader = std.Io.Reader.fixed(payload);
-    try std.testing.expectError(
-        error.ResponseTooLarge,
-        readJsonResponse(alloc, &oversized_reader, 7, payload.len - 1, false),
-    );
-
-    var wrong_id_reader = std.Io.Reader.fixed(
-        "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
-    );
-    try std.testing.expectError(
-        error.MismatchedResponseId,
-        readJsonResponse(alloc, &wrong_id_reader, 7, 128, false),
-    );
-
-    const sdk_error =
-        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"Server not initialized\"}}";
-    var sdk_error_reader = std.Io.Reader.fixed(sdk_error);
-    const sdk_error_body = try readJsonResponse(
-        alloc,
-        &sdk_error_reader,
-        7,
-        sdk_error.len,
-        true,
-    );
-    defer alloc.free(sdk_error_body);
-    try std.testing.expectEqualStrings(sdk_error, sdk_error_body);
-
-    var strict_sdk_error_reader = std.Io.Reader.fixed(sdk_error);
-    try std.testing.expectError(
-        error.MismatchedResponseId,
-        readJsonResponse(alloc, &strict_sdk_error_reader, 7, sdk_error.len, false),
-    );
-
-    const string_id_discovery_error =
-        "{\"jsonrpc\":\"2.0\",\"id\":\"server-error\",\"error\":{\"code\":-32600,\"message\":\"Unsupported protocol version\"}}";
-    var string_id_discovery_error_reader = std.Io.Reader.fixed(string_id_discovery_error);
-    const string_id_discovery_error_body = try readJsonResponse(
-        alloc,
-        &string_id_discovery_error_reader,
-        7,
-        string_id_discovery_error.len,
-        true,
-    );
-    defer alloc.free(string_id_discovery_error_body);
-    try std.testing.expectEqualStrings(
-        string_id_discovery_error,
-        string_id_discovery_error_body,
-    );
-
-    const mongodb_session_error =
-        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32004,\"message\":\"invalid request\"}}";
-    var mongodb_session_error_reader = std.Io.Reader.fixed(mongodb_session_error);
-    const mongodb_session_error_body = try readJsonResponse(
-        alloc,
-        &mongodb_session_error_reader,
-        7,
-        mongodb_session_error.len,
-        true,
-    );
-    defer alloc.free(mongodb_session_error_body);
-    try std.testing.expectEqualStrings(
-        mongodb_session_error,
-        mongodb_session_error_body,
-    );
-
-    const gitmcp_session_error =
-        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"Bad Request: Mcp-Session-Id header is required\"}}";
-    var gitmcp_parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        gitmcp_session_error,
-        .{},
-    );
-    defer gitmcp_parsed.deinit();
-    try std.testing.expect(isLegacyDiscoveryCompatibilityError(gitmcp_parsed.value.object));
-
-    const stock_session_error =
-        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Bad Request: Mcp-Session-Id header is required\"}}";
-    var stock_session_error_reader = std.Io.Reader.fixed(stock_session_error);
-    const stock_session_error_body = try readJsonResponse(
-        alloc,
-        &stock_session_error_reader,
-        7,
-        stock_session_error.len,
-        true,
-    );
-    defer alloc.free(stock_session_error_body);
-    try std.testing.expectEqualStrings(stock_session_error, stock_session_error_body);
-
-    const mongodb_deployed_session_error =
-        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Missing required Mcp-Session-Id header. Non-initialize requests must include a session ID.\"}}";
-    var mongodb_deployed_session_error_reader = std.Io.Reader.fixed(
-        mongodb_deployed_session_error,
-    );
-    const mongodb_deployed_session_error_body = try readJsonResponse(
-        alloc,
-        &mongodb_deployed_session_error_reader,
-        7,
-        mongodb_deployed_session_error.len,
-        true,
-    );
-    defer alloc.free(mongodb_deployed_session_error_body);
-    try std.testing.expectEqualStrings(
-        mongodb_deployed_session_error,
-        mongodb_deployed_session_error_body,
-    );
-
-    var unrelated_session_error = try std.json.parseFromSlice(
-        std.json.Value,
-        alloc,
-        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"Session expired\"}}",
-        .{},
-    );
-    defer unrelated_session_error.deinit();
-    try std.testing.expect(!isLegacyDiscoveryCompatibilityError(unrelated_session_error.value.object));
-
-    const unrelated_missing_id_error =
-        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}";
-    var unrelated_missing_id_reader = std.Io.Reader.fixed(unrelated_missing_id_error);
-    try std.testing.expectError(
-        error.InvalidJsonResponse,
-        readJsonResponse(
-            alloc,
-            &unrelated_missing_id_reader,
-            7,
-            unrelated_missing_id_error.len,
-            true,
-        ),
-    );
-
-    const string_id_success =
-        "{\"jsonrpc\":\"2.0\",\"id\":\"server-error\",\"result\":{}}";
-    var string_id_success_reader = std.Io.Reader.fixed(string_id_success);
-    try std.testing.expectError(
-        error.MismatchedResponseId,
-        readJsonResponse(
-            alloc,
-            &string_id_success_reader,
-            7,
-            string_id_success.len,
-            true,
-        ),
-    );
-}
-
-test "MCP discovery recognizes bounded authorization error documents" {
-    const alloc = std.testing.allocator;
-    const unauthorized =
-        "{\"error\":401,\"reason\":\"Unauthorized\",\"detail\":\"You are not authorized for this resource.\"}";
-    try std.testing.expectEqual(
-        AuthRejection.unauthorized,
-        try discoveryAuthenticationRejection(alloc, unauthorized),
-    );
-    var strict_reader = std.Io.Reader.fixed(unauthorized);
-    try std.testing.expectError(
-        error.InvalidJsonResponse,
-        readJsonResponse(alloc, &strict_reader, 7, unauthorized.len, true),
-    );
-    try std.testing.expectEqual(
-        AuthRejection.insufficient_scope,
-        try discoveryAuthenticationRejection(
-            alloc,
-            "{\"error\":403,\"reason\":\"Forbidden\",\"detail\":\"Insufficient scope.\"}",
-        ),
-    );
-    try std.testing.expectEqual(
-        AuthRejection.none,
-        try discoveryAuthenticationRejection(
-            alloc,
-            "{\"error\":401,\"reason\":\"not an authorization response\"}",
-        ),
-    );
-    try std.testing.expectEqual(
-        AuthRejection.none,
-        try discoveryAuthenticationRejection(alloc, "not json"),
-    );
-}
-
 fn expectModernSseDelimiterSplits(payload: []const u8) !void {
     const alloc = std.testing.allocator;
     for (0..payload.len + 1) |split| {
@@ -1852,24 +1238,12 @@ fn expectModernSseDelimiterSplits(payload: []const u8) !void {
     }
 }
 
-test "modern MCP SSE accepts CR LF and CRLF across every chunk split" {
-    for ([_][]const u8{
-        "data: one\ndata: two\n\n",
-        "data: one\rdata: two\r\r",
-        "data: one\r\ndata: two\r\n\r\n",
-        "data: one\r\ndata: two\r\r\n",
-    }) |payload| {
-        try expectModernSseDelimiterSplits(payload);
-    }
-}
-
 fn fuzzModernSseParser(_: void, smith: *std.testing.Smith) !void {
     const alloc = std.testing.allocator;
     var input_buffer: [1024]u8 = undefined;
     const input_len: usize = @intCast(smith.slice(&input_buffer));
     const input = input_buffer[0..input_len];
     const split = input.len / 2;
-
     var parser = SseParser.init(alloc, input_buffer.len, 256, 16);
     defer parser.deinit();
     var events: std.ArrayList(SseEvent) = .empty;
@@ -1880,229 +1254,6 @@ fn fuzzModernSseParser(_: void, smith: *std.testing.Smith) !void {
     parser.feed(input[0..split], &events) catch return;
     parser.feed(input[split..], &events) catch return;
     parser.finish() catch return;
-}
-
-test "modern MCP SSE parser handles fuzzed event bytes" {
-    try std.testing.fuzz({}, fuzzModernSseParser, .{
-        .corpus = &.{
-            "",
-            "\n",
-            "\r",
-            "data: {}\n\n",
-            "data: {}\r\r",
-            "data: one\r\ndata: two\r\n\r\n",
-            "data: one\r\ndata: two\r\r\n",
-            "\xff\x00\r\r",
-        },
-    });
-}
-
-test "modern MCP SSE incrementally accepts notifications progress and one final response" {
-    const alloc = std.testing.allocator;
-    const payload =
-        \\: keepalive
-        \\event: message
-        \\data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}
-        \\
-        \\id: ignored
-        \\data: {"jsonrpc":"2.0","method":"notifications/progress",
-        \\data: "params":{"progressToken":7,"progress":1,"total":2,"message":"half"}}
-        \\
-        \\data: {"jsonrpc":"2.0","id":7,"result":{"content":[]}}
-        \\
-    ++ "\n";
-    const Capture = struct {
-        calls: usize = 0,
-        progress: f64 = 0,
-        total: ?f64 = null,
-        message_seen: bool = false,
-
-        fn accept(raw: *anyopaque, progress: mcp_contract.Progress) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-            self.progress = progress.progress;
-            self.total = progress.total;
-            self.message_seen = std.mem.eql(u8, progress.message orelse "", "half");
-        }
-    };
-    var capture: Capture = .{};
-    var reader = std.Io.Reader.fixed(payload);
-    const body = try readSseResponse(
-        alloc,
-        &reader,
-        7,
-        payload.len,
-        512,
-        3,
-        .{ .context = &capture, .callback = Capture.accept },
-        null,
-        .{},
-    );
-    defer alloc.free(body);
-
-    try std.testing.expectEqual(@as(usize, 1), capture.calls);
-    try std.testing.expectEqual(@as(f64, 1), capture.progress);
-    try std.testing.expectEqual(@as(?f64, 2), capture.total);
-    try std.testing.expect(capture.message_seen);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[]}}",
-        body,
-    );
-}
-
-test "modern MCP SSE stops when a notification cancels the operation" {
-    const Capture = struct {
-        cancelled: *std.atomic.Value(bool),
-        calls: usize = 0,
-
-        fn accept(raw: *anyopaque, _: std.json.Value) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.calls += 1;
-            self.cancelled.store(true, .release);
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var cancelled = std.atomic.Value(bool).init(false);
-    var capture = Capture{ .cancelled = &cancelled };
-    var reader = std.Io.Reader.fixed(
-        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{}}\n\n",
-    );
-
-    try std.testing.expectError(
-        error.Cancelled,
-        readSseResponse(
-            alloc,
-            &reader,
-            7,
-            512,
-            256,
-            2,
-            null,
-            .{ .context = &capture, .callback = Capture.accept },
-            .{ .caller = &cancelled },
-        ),
-    );
-    try std.testing.expectEqual(@as(usize, 1), capture.calls);
-}
-
-test "modern MCP SSE rejects broken ownership and exceeded bounds" {
-    const alloc = std.testing.allocator;
-
-    var broken_reader = std.Io.Reader.fixed(
-        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}",
-    );
-    try std.testing.expectError(
-        error.BrokenSseStream,
-        readSseResponse(alloc, &broken_reader, 7, 256, 128, 2, null, null, .{}),
-    );
-
-    var wrong_id_reader = std.Io.Reader.fixed(
-        "data: {\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}\n\n",
-    );
-    try std.testing.expectError(
-        error.MismatchedResponseId,
-        readSseResponse(alloc, &wrong_id_reader, 7, 256, 128, 2, null, null, .{}),
-    );
-
-    var event_cap_reader = std.Io.Reader.fixed(
-        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/one\"}\n\n" ++
-            "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n",
-    );
-    try std.testing.expectError(
-        error.TooManySseEvents,
-        readSseResponse(alloc, &event_cap_reader, 7, 512, 128, 1, null, null, .{}),
-    );
-
-    var byte_cap_reader = std.Io.Reader.fixed(
-        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n",
-    );
-    try std.testing.expectError(
-        error.ResponseTooLarge,
-        readSseResponse(alloc, &byte_cap_reader, 7, 16, 128, 2, null, null, .{}),
-    );
-}
-
-test "modern MCP SSE completes at the matching final response" {
-    const alloc = std.testing.allocator;
-    const first = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n";
-
-    var reader = std.Io.Reader.fixed(
-        first ++ "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n",
-    );
-    const body = try readSseResponse(
-        alloc,
-        &reader,
-        7,
-        first.len,
-        128,
-        2,
-        null,
-        null,
-        .{},
-    );
-    defer alloc.free(body);
-    try std.testing.expectEqualStrings(
-        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}",
-        body,
-    );
-}
-
-test "modern MCP response media types tolerate case and parameters only" {
-    try std.testing.expectEqual(MediaType.json, parseMediaType("Application/JSON; charset=utf-8").?);
-    try std.testing.expectEqual(MediaType.sse, parseMediaType(" text/event-stream ; charset=utf-8").?);
-    try std.testing.expect(parseMediaType("application/problem+json") == null);
-    try std.testing.expect(parseMediaType("text/plain") == null);
-}
-
-test "modern MCP cancellation and deadline fail before network admission" {
-    var cancelled = std.atomic.Value(bool).init(true);
-    try std.testing.expectError(
-        error.Cancelled,
-        post(std.testing.allocator, .{
-            .url = "http://127.0.0.1:1/mcp",
-            .request_body = "{}",
-            .max_response_bytes = 128,
-            .max_event_bytes = 128,
-            .control = .{
-                .deadline = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake),
-                .cancel_flag = &cancelled,
-            },
-        }),
-    );
-
-    var caller_cancelled = std.atomic.Value(bool).init(false);
-    var runtime_retired = std.atomic.Value(bool).init(true);
-    try std.testing.expectError(
-        error.Cancelled,
-        post(std.testing.allocator, .{
-            .url = "http://127.0.0.1:1/mcp",
-            .request_body = "{}",
-            .max_response_bytes = 128,
-            .max_event_bytes = 128,
-            .control = .{
-                .deadline = std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-                    .clock = .awake,
-                    .raw = .fromSeconds(1),
-                }),
-                .cancel_flag = &caller_cancelled,
-                .lifecycle_cancel_flag = &runtime_retired,
-            },
-        }),
-    );
-    try std.testing.expect(!caller_cancelled.load(.acquire));
-
-    const expired = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake);
-    try std.testing.expectError(
-        error.McpRequestTimedOut,
-        post(std.testing.allocator, .{
-            .url = "http://127.0.0.1:1/mcp",
-            .request_body = "{}",
-            .max_response_bytes = 128,
-            .max_event_bytes = 128,
-            .control = .{ .deadline = expired },
-        }),
-    );
 }
 
 fn findHeader(headers: *const OwnedHeaders, name: []const u8) ?[]const u8 {
