@@ -122,7 +122,7 @@ jobs:
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           READY=0
-          for i in 1 2 3 4 5 6 7 8 9 10; do
+          for i in $(seq 1 50); do
             if python3 - "$PORT" <<'PY'
           import socket
           import sys
@@ -135,7 +135,11 @@ jobs:
             fi
             sleep 0.2
           done
-          test "$READY" -eq 1
+          if [ "$READY" -ne 1 ]; then
+            cat "$RUNNER_TEMP/mock.log" || true
+            lsof -nP -iTCP:"$PORT" -sTCP:LISTEN || true
+            exit 1
+          fi
           cat > "$HOME/.rooie/settings.toml" <<EOF
           provider = "mock"
 
