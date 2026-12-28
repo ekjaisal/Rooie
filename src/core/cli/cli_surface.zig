@@ -68,6 +68,7 @@ const tool_set_contract = @import("../tooling/tool_set.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 const usage_cli_runtime = @import("usage_cli_runtime.zig");
+const install_docs = @import("../upgrade/install_docs.zig");
 
 const Allocator = std.mem.Allocator;
 const CommandCatalog = command_specs.TopLevelRegistry;
@@ -76,6 +77,7 @@ const TopLevelKind = command_specs.TopLevelKind;
 pub const Command = union(enum) {
     interactive,
     help,
+    about: []const [:0]const u8,
     ask: []const [:0]const u8,
     acp: []const [:0]const u8,
     pr: []const [:0]const u8,
@@ -492,6 +494,7 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
             }
         },
         'a' => {
+            if (command_specs.matchesTopLevel(command_catalog, command, .about)) return .{ .about = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .ask)) return .{ .ask = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .acp)) return .{ .acp = args[1..] };
         },
@@ -764,6 +767,36 @@ fn runNonInteractiveWithDeps(
         .interactive, .resume_session => unreachable,
         .help => {
             try writeTopLevelHelp(alloc, cfg.command_catalog, deps, cfg.version, .stdout);
+            return .handled_success;
+        },
+        .about => |rest| {
+            const opts = parseLocalSurfaceArgs(rest) catch |err| {
+                try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .about, "about", err, rest);
+                return .handled_failure;
+            };
+            var arena_state = std.heap.ArenaAllocator.init(alloc);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
+            var snapshot = output_contracts.AboutSnapshot{ .version = cfg.version };
+            const environment = install_docs.Environment{
+                .local_app_data = deps.getenv(deps.env_ctx, "LOCALAPPDATA"),
+                .user_profile = deps.getenv(deps.env_ctx, "USERPROFILE"),
+                .xdg_data_home = deps.getenv(deps.env_ctx, "XDG_DATA_HOME"),
+                .home = deps.getenv(deps.env_ctx, "HOME"),
+            };
+            if (install_docs.directoryFromEnvironment(arena, environment)) |directory| {
+                const license_path = try install_docs.documentPath(arena, directory, "LICENSE");
+                snapshot.license_path = license_path;
+                snapshot.license_installed = install_docs.documentationPresent(license_path);
+                const notice_path = try install_docs.documentPath(arena, directory, "NOTICE");
+                snapshot.notice_path = notice_path;
+                snapshot.notice_installed = install_docs.documentationPresent(notice_path);
+            } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.HomeNotSet => {},
+            }
+            const text = try snapshot.render(arena, opts.format);
+            try writeFormattedOutput(deps, text, opts.format);
             return .handled_success;
         },
         .ask => |rest| {

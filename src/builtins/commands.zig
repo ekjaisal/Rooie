@@ -47,6 +47,17 @@ pub const top_level_specs = [_]TopLevelSpec{
         .summary = "Show this help",
     },
     .{
+        .kind = .about,
+        .token = "about",
+        .usage = "about [--json]",
+        .summary = "Show version, licence, and documentation paths",
+        .options = &.{json_option},
+        .details = &.{
+            "Prints the version, copyright, licence, source and release links, and the installed LICENSE and NOTICE paths.",
+            "Missing local files are reported with links to the canonical copies.",
+        },
+    },
+    .{
         .kind = .ask,
         .token = "ask",
         .usage = "ask [--auto|--full-access] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--image PATH] [--system TEXT] [--json] [--quiet] [--prompt-permissions] [--no-save] [--no-color] [--resume <last|id>|--resume-id <id>] [--continue-recovery] [--] <prompt>",
@@ -308,6 +319,7 @@ pub const top_level_help_groups = [_]TopLevelHelpGroup{
         .{ .kind = .usage, .usage = "usage [--period <24h|7d|30d>]", .summary = "Show locally recorded token usage and spend" },
     } },
     .{ .entries = &.{
+        .{ .kind = .about, .usage = "about" },
         .{ .kind = .status, .usage = "status" },
         .{ .kind = .doctor, .usage = "doctor" },
         .{ .kind = .mcp, .usage = "mcp <command> ..." },
@@ -386,6 +398,7 @@ pub const top_level_examples = [_]TopLevelExample{
     .{ .command = "rooie ask \"Explain the changes in this repository\"", .description = "Run one request and exit" },
     .{ .command = "rooie session resume last", .description = "Continue the latest session for this workspace" },
     .{ .command = "rooie status --json", .description = "Inspect the current configuration as JSON" },
+    .{ .command = "rooie about", .description = "Show version, licence, and documentation paths" },
 };
 
 pub const top_level_notes = [_][]const u8{

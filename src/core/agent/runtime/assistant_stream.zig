@@ -27,6 +27,7 @@ const debug_trace = @import("../../shared/debug_trace.zig");
 const token_estimate = @import("../../shared/token_estimate.zig");
 const assistant_presentation = @import("../assistant_presentation.zig");
 const io_mod = @import("../../shared/io.zig");
+const utf8_stream = @import("../../shared/utf8_stream.zig");
 const file_mutation = @import("../../tooling/file_mutation.zig");
 const tool_dispatch = @import("../../tooling/tool_dispatch.zig");
 const worker_runtime = @import("../worker_runtime.zig");
@@ -73,6 +74,8 @@ pub const SemanticPresentationSink = struct {
     thematic_rule: *const fn (ctx: *anyopaque) anyerror!void,
 };
 
+const Utf8StreamBuffer = utf8_stream.Utf8StreamBuffer;
+
 pub const StreamChunkContext = struct {
     hooks: *const AgentRuntimeDeps,
     flush_assistant_stream_per_content_chunk: bool = false,
@@ -100,6 +103,8 @@ pub const StreamChunkContext = struct {
     response_language_accepted: bool = false,
     response_language_hold_until_completion: bool = false,
     response_language_next_probe_bytes: usize = 5,
+    content_utf8: Utf8StreamBuffer = .{},
+    reasoning_utf8: Utf8StreamBuffer = .{},
     fn markModelOutput(self: *StreamChunkContext) void {
         if (self.first_model_output_at_ms == null) self.first_model_output_at_ms = io_mod.milliTimestamp();
     }
@@ -156,6 +161,8 @@ pub const StreamChunkContext = struct {
             std.mem.swap(std.ArrayList(u8), &self.raw_text, &self.interrupted_source);
             self.raw_text.clearRetainingCapacity();
         }
+        self.content_utf8.reset();
+        self.reasoning_utf8.reset();
         self.markdown.deinit(self.alloc);
         self.markdown = .{};
         self.initial_line_prefix.clearRetainingCapacity();
@@ -240,7 +247,14 @@ pub fn onStreamContentChunk(ctx: *anyopaque, chunk: []const u8) void {
             debug_trace.logf("agent", "token progress publication failed source=content err={s}", .{@errorName(err)});
         };
     }
-    streamAssistantChunk(stream_ctx, chunk) catch {};
+    var sanitized: std.ArrayList(u8) = .empty;
+    defer sanitized.deinit(stream_ctx.alloc);
+    stream_ctx.content_utf8.feed(stream_ctx.alloc, chunk, &sanitized) catch |err| {
+        debug_trace.logf("agent", "content UTF-8 buffering failed err={s}", .{@errorName(err)});
+        return;
+    };
+    if (sanitized.items.len == 0) return;
+    streamAssistantChunk(stream_ctx, sanitized.items) catch {};
     if (stream_ctx.flush_assistant_stream_per_content_chunk) {
         flushAssistantStream(stream_ctx) catch {};
     }
@@ -256,11 +270,17 @@ pub fn onStreamReasoningChunk(ctx: *anyopaque, chunk: []const u8) void {
             debug_trace.logf("agent", "token progress publication failed source=reasoning err={s}", .{@errorName(err)});
         };
     }
-    if (stream_ctx.hooks.push_reasoning_delta) |push| {
-        push(stream_ctx.hooks.ctx, chunk) catch |err| {
-            debug_trace.logf("agent", "reasoning publication failed err={s}", .{@errorName(err)});
-        };
-    }
+    const push = stream_ctx.hooks.push_reasoning_delta orelse return;
+    var sanitized: std.ArrayList(u8) = .empty;
+    defer sanitized.deinit(stream_ctx.alloc);
+    stream_ctx.reasoning_utf8.feed(stream_ctx.alloc, chunk, &sanitized) catch |err| {
+        debug_trace.logf("agent", "reasoning UTF-8 buffering failed err={s}", .{@errorName(err)});
+        return;
+    };
+    if (sanitized.items.len == 0) return;
+    push(stream_ctx.hooks.ctx, sanitized.items) catch |err| {
+        debug_trace.logf("agent", "reasoning publication failed err={s}", .{@errorName(err)});
+    };
 }
 
 pub fn publishTurnPhase(stream_ctx: *StreamChunkContext, phase: types.TurnPhase) void {
@@ -451,6 +471,7 @@ fn publishAssistantChunkResolved(stream_ctx: *StreamChunkContext, chunk: []const
 }
 
 pub fn flushAssistantStream(stream_ctx: *StreamChunkContext) !void {
+    try flushPendingUtf8(stream_ctx);
     if (stream_ctx.response_language_staging()) return;
     if (!stream_ctx.hooks.render_assistant_text) return;
     const alloc = stream_ctx.alloc;
@@ -493,6 +514,25 @@ pub fn flushAssistantStream(stream_ctx: *StreamChunkContext) !void {
         out.items;
     try stream_ctx.hooks.push_text(stream_ctx.hooks.ctx, .{ .assistant_rendered = text });
     stream_ctx.recordTextOutput(text);
+}
+
+fn flushPendingUtf8(stream_ctx: *StreamChunkContext) !void {
+    const alloc = stream_ctx.alloc;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    try stream_ctx.reasoning_utf8.finish(alloc, &out);
+    if (out.items.len > 0) {
+        if (stream_ctx.hooks.push_reasoning_delta) |push| {
+            push(stream_ctx.hooks.ctx, out.items) catch |err| {
+                debug_trace.logf("agent", "reasoning publication failed err={s}", .{@errorName(err)});
+            };
+        }
+        out.clearRetainingCapacity();
+    }
+    try stream_ctx.content_utf8.finish(alloc, &out);
+    if (out.items.len > 0) {
+        try streamAssistantChunk(stream_ctx, out.items);
+    }
 }
 
 fn beginsFootnoteProjection(text: []const u8) bool {

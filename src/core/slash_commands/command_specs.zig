@@ -30,6 +30,7 @@ const Allocator = std.mem.Allocator;
 
 pub const TopLevelKind = enum {
     help,
+    about,
     ask,
     acp,
     pr,

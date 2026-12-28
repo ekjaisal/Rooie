@@ -22,6 +22,7 @@ const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const helpers = @import("upgrade_helpers.zig");
+const install_docs = @import("install_docs.zig");
 const update_target = @import("update_target.zig");
 
 const Allocator = std.mem.Allocator;
@@ -254,18 +255,27 @@ pub const AutoUpgrade = struct {
         defer alloc.free(extracted_bin);
         var self_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         const self_exe = helpers.currentExecutablePath(&self_exe_buf) catch return error.SelfExeNotFound;
-        try self.installUnlessStopped(alloc, extracted_bin, self_exe);
+        try self.installUnlessStopped(alloc, extracted_bin, self_exe, tmp_dir);
     }
     fn installUnlessStopped(
         self: *AutoUpgrade,
         alloc: Allocator,
         extracted_bin: []const u8,
         self_exe: []const u8,
+        extracted_dir: []const u8,
     ) InstallError!void {
-        _ = alloc;
         self.install_mutex.lockUncancelable(io_mod.getIo());
         defer self.install_mutex.unlock(io_mod.getIo());
         if (self.should_stop.load(.acquire)) return error.Cancelled;
+        const docs_dir = install_docs.installDir(alloc) catch |err| return switch (err) {
+            error.OutOfMemory => error.AllocFailed,
+            error.HomeNotSet => error.InstallFailed,
+        };
+        defer alloc.free(docs_dir);
+        install_docs.installFromDir(alloc, extracted_dir, docs_dir) catch |err| return switch (err) {
+            error.OutOfMemory => error.AllocFailed,
+            else => error.InstallFailed,
+        };
         helpers.replaceBinary(extracted_bin, self_exe) catch return error.InstallFailed;
     }
     fn sleepInterruptible(self: *AutoUpgrade, total_ms: u64) void {

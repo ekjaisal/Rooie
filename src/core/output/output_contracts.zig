@@ -1254,6 +1254,121 @@ pub const DoctorSnapshot = struct {
     }
 };
 
+pub const about_copyright = "Copyright \xC2\xA9 2026 Jaisal E. K.";
+pub const about_license = "GNU Affero General Public License v3.0 or later";
+pub const about_license_spdx = "AGPL-3.0-or-later";
+pub const about_source_url = "https://github.com/ekjaisal/Rooie";
+pub const about_releases_url = "https://github.com/ekjaisal/Rooie/releases";
+pub const about_license_url = "https://github.com/ekjaisal/Rooie/blob/main/LICENSE";
+pub const about_notice_url = "https://github.com/ekjaisal/Rooie/blob/main/NOTICE";
+
+pub const AboutSnapshot = struct {
+    version: []const u8,
+    copyright: []const u8 = about_copyright,
+    license: []const u8 = about_license,
+    license_spdx: []const u8 = about_license_spdx,
+    source_url: []const u8 = about_source_url,
+    releases_url: []const u8 = about_releases_url,
+    license_url: []const u8 = about_license_url,
+    notice_url: []const u8 = about_notice_url,
+    license_path: ?[]const u8 = null,
+    license_installed: bool = false,
+    notice_path: ?[]const u8 = null,
+    notice_installed: bool = false,
+    pub fn render(self: AboutSnapshot, alloc: Allocator, format: OutputFormat) ![]u8 {
+        return switch (format) {
+            .text => self.renderText(alloc),
+            .json => self.renderJson(alloc),
+        };
+    }
+    pub fn renderText(self: AboutSnapshot, alloc: Allocator) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try out.writer.writeAll("Rooie ");
+        try writeVersionWithPrefix(&out.writer, self.version);
+        try out.writer.writeByte('\n');
+        try out.writer.writeAll(self.copyright);
+        try out.writer.print("\nLicence: {s} ({s})\nSource: {s}\nReleases: {s}\n", .{
+            self.license,
+            self.license_spdx,
+            self.source_url,
+            self.releases_url,
+        });
+        try writeAboutDocumentText(
+            &out.writer,
+            "LICENSE",
+            self.license_path,
+            self.license_installed,
+            self.license_url,
+        );
+        try writeAboutDocumentText(
+            &out.writer,
+            "NOTICE",
+            self.notice_path,
+            self.notice_installed,
+            self.notice_url,
+        );
+        return try out.toOwnedSlice();
+    }
+    pub fn renderJson(self: AboutSnapshot, alloc: Allocator) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try out.writer.writeAll("{\"kind\":\"about\",\"version\":");
+        try std.json.Stringify.value(self.version, .{}, &out.writer);
+        try out.writer.writeAll(",\"copyright\":");
+        try std.json.Stringify.value(self.copyright, .{}, &out.writer);
+        try out.writer.writeAll(",\"license\":");
+        try std.json.Stringify.value(self.license_spdx, .{}, &out.writer);
+        try out.writer.writeAll(",\"license_name\":");
+        try std.json.Stringify.value(self.license, .{}, &out.writer);
+        try out.writer.writeAll(",\"source_url\":");
+        try std.json.Stringify.value(self.source_url, .{}, &out.writer);
+        try out.writer.writeAll(",\"releases_url\":");
+        try std.json.Stringify.value(self.releases_url, .{}, &out.writer);
+        try out.writer.writeAll(",\"license_url\":");
+        try std.json.Stringify.value(self.license_url, .{}, &out.writer);
+        try out.writer.writeAll(",\"notice_url\":");
+        try std.json.Stringify.value(self.notice_url, .{}, &out.writer);
+        try writeOptionalAboutPath(&out.writer, "license_path", self.license_path);
+        try out.writer.print(",\"license_installed\":{}", .{self.license_installed});
+        try writeOptionalAboutPath(&out.writer, "notice_path", self.notice_path);
+        try out.writer.print(",\"notice_installed\":{}", .{self.notice_installed});
+        try out.writer.writeByte('}');
+        return try out.toOwnedSlice();
+    }
+};
+
+fn writeAboutDocumentText(
+    writer: *std.Io.Writer,
+    label: []const u8,
+    path: ?[]const u8,
+    installed: bool,
+    fallback_url: []const u8,
+) !void {
+    if (path) |value| {
+        if (installed) {
+            try writer.print("{s}: {s}\n", .{ label, value });
+        } else {
+            try writer.print("{s}: {s} (not installed; {s})\n", .{ label, value, fallback_url });
+        }
+        return;
+    }
+    try writer.print("{s}: not installed ({s})\n", .{ label, fallback_url });
+}
+
+fn writeOptionalAboutPath(
+    writer: *std.Io.Writer,
+    key: []const u8,
+    path: ?[]const u8,
+) !void {
+    try writer.print(",\"{s}\":", .{key});
+    if (path) |value| {
+        try std.json.Stringify.value(value, .{}, writer);
+    } else {
+        try writer.writeAll("null");
+    }
+}
+
 pub const UpgradeSnapshot = struct {
     current: []const u8,
     latest: []const u8,

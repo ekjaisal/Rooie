@@ -3057,6 +3057,7 @@ fn needsEarlyThreadedIo(args: []const [:0]const u8) bool {
         std.mem.eql(u8, command, "setup") or
         std.mem.eql(u8, command, "upgrade") or
         std.mem.eql(u8, command, "status") or
+        std.mem.eql(u8, command, "about") or
         std.mem.eql(u8, command, "doctor") or
         std.mem.eql(u8, command, "models");
 }

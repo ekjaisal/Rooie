@@ -345,25 +345,64 @@ pub fn writePromptResponseWithUsage(
     reason: StopReason,
     usage: core_types.Usage,
 ) !void {
+    const cache_read = usage.cache_read_tokens;
+    const cache_write = usage.cache_write_tokens;
+    var cached_total: u64 = 0;
+    if (cache_read) |value| cached_total = std.math.add(u64, cached_total, value) catch std.math.maxInt(u64);
+    if (cache_write) |value| cached_total = std.math.add(u64, cached_total, value) catch std.math.maxInt(u64);
+    const fresh_input: ?u64 = if (usage.input_tokens) |input| input -| cached_total else null;
+    const total_tokens: ?u64 = if (usage.input_tokens != null and usage.output_tokens != null)
+        std.math.add(u64, usage.input_tokens.?, usage.output_tokens.?) catch std.math.maxInt(u64)
+    else
+        null;
     try w.writeAll("{\"stopReason\":");
     try writeJsonStr(reason.jsonString(), w);
     try w.writeAll(",\"usage\":{");
     var first = true;
-    inline for (.{
-        .{ "inputTokens", usage.input_tokens },
-        .{ "outputTokens", usage.output_tokens },
-        .{ "cacheReadTokens", usage.cache_read_tokens },
-        .{ "cacheWriteTokens", usage.cache_write_tokens },
-        .{ "reasoningTokens", usage.reasoning_tokens },
+    for ([_]struct { name: []const u8, value: ?u64 }{
+        .{ .name = "inputTokens", .value = fresh_input },
+        .{ .name = "outputTokens", .value = usage.output_tokens },
+        .{ .name = "cachedReadTokens", .value = cache_read },
+        .{ .name = "cachedWriteTokens", .value = cache_write },
+        .{ .name = "thoughtTokens", .value = usage.reasoning_tokens },
+        .{ .name = "totalTokens", .value = total_tokens },
     }) |field| {
-        if (field[1]) |value| {
+        if (field.value) |value| {
             if (!first) try w.writeByte(',');
             first = false;
-            try writeJsonStr(field[0], w);
+            try writeJsonStr(field.name, w);
             try w.print(":{d}", .{value});
         }
     }
     try w.writeAll("}}");
+}
+
+test "prompt response usage uses ACP names and fresh input tokens" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writePromptResponseWithUsage(&out.writer, .end_turn, .{
+        .input_tokens = 1000,
+        .output_tokens = 200,
+        .cache_read_tokens = 600,
+        .cache_write_tokens = 100,
+        .reasoning_tokens = 50,
+    });
+    try std.testing.expectEqualStrings(
+        "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":300,\"outputTokens\":200,\"cachedReadTokens\":600,\"cachedWriteTokens\":100,\"thoughtTokens\":50,\"totalTokens\":1200}}",
+        out.written(),
+    );
+    var saturated: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer saturated.deinit();
+    try writePromptResponseWithUsage(&saturated.writer, .cancelled, .{
+        .input_tokens = 100,
+        .output_tokens = 10,
+        .cache_read_tokens = 80,
+        .cache_write_tokens = 70,
+    });
+    try std.testing.expectEqualStrings(
+        "{\"stopReason\":\"cancelled\",\"usage\":{\"inputTokens\":0,\"outputTokens\":10,\"cachedReadTokens\":80,\"cachedWriteTokens\":70,\"totalTokens\":110}}",
+        saturated.written(),
+    );
 }
 
 pub fn writeAvailableCommandsUpdate(w: *std.Io.Writer, commands_json: []const u8) !void {

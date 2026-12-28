@@ -250,9 +250,20 @@ fn mask_error_bytes(detail: []u8, value: []const u8) void {
     }
 }
 
+fn classify_arguments(
+    alloc: Allocator,
+    text: []const u8,
+) Error!types.ToolArgumentIntegrity {
+    check_json_depth(text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.JsonTooDeep => return .malformed_json,
+        else => return err,
+    };
+    return types.ToolArgumentIntegrity.classifyFunctionInput(alloc, text);
+}
+
 fn validate_arguments(alloc: Allocator, text: []const u8) Error!void {
-    try check_json_depth(text);
-    if (try types.ToolArgumentIntegrity.classifyFunctionInput(alloc, text) != .valid) return error.InvalidToolArguments;
+    if (try classify_arguments(alloc, text) != .valid) return error.InvalidToolArguments;
 }
 
 fn validate_history(alloc: Allocator, messages: []const types.ChatMessage) Error!void {
@@ -272,7 +283,6 @@ fn validate_history(alloc: Allocator, messages: []const types.ChatMessage) Error
             if (call.provenance != .rooie_local or call.provider_result != null) return error.UnsupportedToolProvenance;
             if (call.id.len == 0 or call.final_identity != .valid) return error.InvalidToolCallId;
             try validate_name(call.name);
-            if (call.argument_integrity != .valid) return error.InvalidToolArguments;
             if (call.arguments_json.len > max_history_arguments_bytes) return error.ArgumentsTooLarge;
             try validate_arguments(alloc, call.arguments_json);
             const entry = try pending.getOrPut(alloc, call.id);
@@ -892,7 +902,6 @@ pub const Reducer = struct {
         for (self.tools.items) |tool| {
             if (tool.id == null) return error.InvalidToolCallId;
             if (!self.known_name(tool.name.items)) return error.InvalidToolName;
-            try validate_arguments(self.alloc, tool.arguments.items);
         }
         const provider_state = self.reasoning_state() catch |err| switch (err) {
             error.WriteFailed => return error.OutOfMemory,
@@ -914,9 +923,25 @@ pub const Reducer = struct {
             errdefer self.alloc.free(id);
             const name = try tool.name.toOwnedSlice(self.alloc);
             errdefer self.alloc.free(name);
-            const arguments = try tool.arguments.toOwnedSlice(self.alloc);
+            var arguments = try tool.arguments.toOwnedSlice(self.alloc);
             errdefer self.alloc.free(arguments);
-            try calls.append(self.alloc, .{ .id = id, .name = name, .arguments_json = arguments });
+            const integrity = try classify_arguments(self.alloc, arguments);
+            var diagnostic: ?types.ToolArgumentDiagnostic = null;
+            if (integrity == .malformed_json) {
+                diagnostic = try types.ToolArgumentDiagnostic.diagnose(self.alloc, arguments);
+            }
+            if (integrity != .valid) {
+                const safe = try self.alloc.dupe(u8, "{}");
+                self.alloc.free(arguments);
+                arguments = safe;
+            }
+            try calls.append(self.alloc, .{
+                .id = id,
+                .name = name,
+                .arguments_json = arguments,
+                .argument_integrity = integrity,
+                .argument_diagnostic = diagnostic,
+            });
         }
         const content = if (self.content.items.len != 0) try self.content.toOwnedSlice(self.alloc) else null;
         errdefer if (content) |text| self.alloc.free(text);
@@ -1070,6 +1095,29 @@ fn test_usage_snapshot(reducer: *Reducer, usage: []const u8) Error!void {
     const chunk = try std.fmt.allocPrint(reducer.alloc, "{{\"choices\":{s},\"usage\":{s}}}", .{ choices, usage });
     defer reducer.alloc.free(chunk);
     try test_accept(reducer, chunk);
+}
+
+test "malformed tool arguments remain recoverable" {
+    const alloc = std.testing.allocator;
+    var request = test_tool_request();
+    request.tool_choice = .auto;
+    var reducer = try Reducer.init(alloc, request, .{});
+    defer reducer.deinit();
+    try test_accept(&reducer, "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}");
+    var result = try test_finish(&reducer, test_tools_finish);
+    defer result.deinit(alloc);
+    const completion = result.completed.completion;
+    try std.testing.expectEqual(@as(usize, 1), completion.tool_calls.len);
+    const call = completion.tool_calls[0];
+    try std.testing.expectEqual(types.ToolArgumentIntegrity.malformed_json, call.argument_integrity);
+    try std.testing.expectEqualStrings("{}", call.arguments_json);
+    try std.testing.expect(call.argument_diagnostic != null);
+    const calls = [_]types.ToolCall{call};
+    const history = [_]types.ChatMessage{
+        .{ .role = .assistant, .tool_calls = calls[0..] },
+        .{ .role = .tool, .tool_call_id = "call-1", .tool_name = "read_file", .content = "failed" },
+    };
+    try validate_history(alloc, &history);
 }
 
 fn test_allocation_paths(alloc: Allocator) !void {

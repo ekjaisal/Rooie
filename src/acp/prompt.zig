@@ -72,6 +72,7 @@ const mode_registry = @import("../core/modes/mode_registry.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const display_width = @import("../core/shared/display_width.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
+const utf8_stream = @import("../core/shared/utf8_stream.zig");
 const tool_projection_mod = @import("../core/tooling/tool_projection.zig");
 const model_tool_schema = @import("../core/tooling/model_tool_schema.zig");
 const tool_admission = @import("../core/tooling/tool_admission.zig");
@@ -192,6 +193,7 @@ const AcpContext = struct {
     state: *server.ServerState,
     session_id: []const u8,
     published_tool_calls: std.StringHashMapUnmanaged(ProviderTerminalPublication) = .empty,
+    tool_progress_utf8: std.StringHashMapUnmanaged(utf8_stream.Utf8StreamBuffer) = .empty,
     message_id: acp_types.MessageIdBuffer = undefined,
     message_kind: ?AgentMessageKind = null,
     stop_reason: acp_types.StopReason = .end_turn,
@@ -204,6 +206,36 @@ const AcpContext = struct {
         var keys = self.published_tool_calls.keyIterator();
         while (keys.next()) |key| self.alloc.free(key.*);
         self.published_tool_calls.deinit(self.alloc);
+        var progress_keys = self.tool_progress_utf8.keyIterator();
+        while (progress_keys.next()) |key| self.alloc.free(key.*);
+        self.tool_progress_utf8.deinit(self.alloc);
+    }
+    fn toolProgressUtf8(self: *AcpContext, tool_call_id: []const u8) !*utf8_stream.Utf8StreamBuffer {
+        if (self.tool_progress_utf8.getPtr(tool_call_id)) |buffer| return buffer;
+        try self.tool_progress_utf8.ensureUnusedCapacity(self.alloc, 1);
+        const key = try self.alloc.dupe(u8, tool_call_id);
+        errdefer self.alloc.free(key);
+        self.tool_progress_utf8.putAssumeCapacity(key, .{});
+        return self.tool_progress_utf8.getPtr(key).?;
+    }
+    fn clearToolProgressUtf8(self: *AcpContext, tool_call_id: []const u8) void {
+        if (self.tool_progress_utf8.fetchRemove(tool_call_id)) |entry| {
+            self.alloc.free(entry.key);
+        }
+    }
+    fn flushToolProgressUtf8(self: *AcpContext, tool_call_id: []const u8) !void {
+        const buffer = self.tool_progress_utf8.getPtr(tool_call_id) orelse return;
+        var emitted: std.ArrayList(u8) = .empty;
+        defer emitted.deinit(self.alloc);
+        try buffer.finish(self.alloc, &emitted);
+        if (emitted.items.len == 0) return;
+        try self.sendToolProgressUpdate(tool_call_id, emitted.items);
+    }
+    fn sendToolProgressUpdate(self: *AcpContext, tool_call_id: []const u8, plain: ?[]const u8) !void {
+        var out: std.Io.Writer.Allocating = .init(self.alloc);
+        defer out.deinit();
+        try acp_types.writeToolCallUpdate(&out.writer, tool_call_id, .in_progress, plain);
+        try self.sendUpdate(out.writer.buffered());
     }
     fn sendUpdate(self: *AcpContext, update_json: []const u8) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
@@ -334,10 +366,16 @@ const AcpContext = struct {
         defer if (plain) |value| if (text) |original| {
             if (value.ptr != original.ptr) self.alloc.free(value);
         };
-        var out: std.Io.Writer.Allocating = .init(self.alloc);
-        defer out.deinit();
-        try acp_types.writeToolCallUpdate(&out.writer, tool_call_id, .in_progress, plain);
-        try self.sendUpdate(out.writer.buffered());
+        if (plain) |value| {
+            var emitted: std.ArrayList(u8) = .empty;
+            defer emitted.deinit(self.alloc);
+            const buffer = try self.toolProgressUtf8(tool_call_id);
+            try buffer.feed(self.alloc, value, &emitted);
+            if (emitted.items.len == 0) return;
+            try self.sendToolProgressUpdate(tool_call_id, emitted.items);
+            return;
+        }
+        try self.sendToolProgressUpdate(tool_call_id, null);
     }
     fn sendWebSearchProgress(self: *AcpContext, tool_call_id: []const u8, progress: types.WebSearchProgress) !void {
         var out: std.Io.Writer.Allocating = .init(self.alloc);
@@ -352,19 +390,23 @@ const AcpContext = struct {
         try self.sendUpdate(out.writer.buffered());
     }
     fn sendToolCallCompletedWithCommandResult(self: *AcpContext, tool_call_id: []const u8, result_text: ?[]const u8, command_result_json: ?[]const u8) !void {
+        try self.flushToolProgressUtf8(tool_call_id);
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try acp_types.writeToolCallUpdateWithCommandResult(&out.writer, tool_call_id, .completed, result_text, command_result_json);
         try self.sendUpdate(out.writer.buffered());
+        self.clearToolProgressUtf8(tool_call_id);
     }
     fn sendToolCallError(self: *AcpContext, tool_call_id: []const u8, err_text: []const u8) !void {
         try self.sendToolCallErrorWithCommandResult(tool_call_id, err_text, null);
     }
     fn sendToolCallErrorWithCommandResult(self: *AcpContext, tool_call_id: []const u8, err_text: []const u8, command_result_json: ?[]const u8) !void {
+        try self.flushToolProgressUtf8(tool_call_id);
         var out: std.Io.Writer.Allocating = .init(self.alloc);
         defer out.deinit();
         try acp_types.writeToolCallUpdateWithCommandResult(&out.writer, tool_call_id, .failed, err_text, command_result_json);
         try self.sendUpdate(out.writer.buffered());
+        self.clearToolProgressUtf8(tool_call_id);
     }
     fn toolContext(self: *AcpContext) tool_runtime.Context {
         const session = if (self.state.active_session) |*active| active else unreachable;
@@ -1861,7 +1903,11 @@ fn requestAcpPermission(
 ) anyerror!permission_request.OwnedPermissionResponse {
     var validated_arguments: std.Io.Writer.Allocating = .init(alloc);
     defer validated_arguments.deinit();
-    try writeValidatedToolArguments(alloc, &validated_arguments.writer, call.arguments_json);
+    try writeValidatedToolArguments(
+        alloc,
+        &validated_arguments.writer,
+        if (call.argument_integrity == .valid) call.arguments_json else "{}",
+    );
     const ctx: *AcpContext = @ptrCast(@alignCast(raw_ctx));
     const request_id = server.beginPermissionRequest(ctx.state) orelse return error.PermissionRequestAlreadyPending;
     errdefer {
@@ -1903,8 +1949,13 @@ fn requestAcpPermission(
 }
 
 fn writeValidatedToolArguments(alloc: Allocator, writer: *std.Io.Writer, arguments_json: []const u8) !void {
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, arguments_json, .{}) catch
-        return error.InvalidToolArgumentsJson;
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, arguments_json, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            try writer.writeAll("{}");
+            return;
+        },
+    };
     defer parsed.deinit();
     try std.json.Stringify.value(parsed.value, .{}, writer);
 }

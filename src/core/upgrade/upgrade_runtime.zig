@@ -22,6 +22,7 @@ const std = @import("std");
 const io_mod = @import("../shared/io.zig");
 const output_contracts = @import("../output/output_contracts.zig");
 const helpers = @import("upgrade_helpers.zig");
+const install_docs = @import("install_docs.zig");
 const update_target = @import("update_target.zig");
 
 const Allocator = std.mem.Allocator;
@@ -44,6 +45,7 @@ const RunError = error{
     ChecksumFetchFailed,
     ChecksumMismatch,
     ExtractionFailed,
+    DocsInstallFailed,
     SelfExeNotFound,
     ReplaceFailed,
     OutOfMemory,
@@ -131,6 +133,7 @@ fn failureMessage(err: RunError) []const u8 {
         error.ChecksumFetchFailed => "failed to fetch checksum from GitHub",
         error.ChecksumMismatch => "downloaded archive failed integrity check",
         error.ExtractionFailed => "failed to extract release archive",
+        error.DocsInstallFailed => "failed to install LICENSE and NOTICE from the release archive",
         error.SelfExeNotFound => "could not determine path of running binary",
         error.ReplaceFailed => "failed to replace binary (permission denied?)",
         error.OutOfMemory => "out of memory",
@@ -145,6 +148,7 @@ fn workerErrorToRunError(err: UpgradeError) RunError {
         .checksum_fetch_failed => error.ChecksumFetchFailed,
         .checksum_mismatch => error.ChecksumMismatch,
         .extraction_failed => error.ExtractionFailed,
+        .docs_install_failed => error.DocsInstallFailed,
         .self_exe_not_found => error.SelfExeNotFound,
         .replace_failed => error.ReplaceFailed,
         .out_of_memory => error.OutOfMemory,
@@ -220,6 +224,14 @@ fn upgradeWorkerInner(
         result.err = .extraction_failed;
         return;
     };
+    const docs_dir = install_docs.installFromRelease(alloc, tmp_dir) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            result.err = .docs_install_failed;
+            return;
+        },
+    };
+    defer alloc.free(docs_dir);
     const extracted_bin = try std.fs.path.join(alloc, &.{ tmp_dir, helpers.extracted_binary_name });
     defer alloc.free(extracted_bin);
     var self_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -371,6 +383,7 @@ const UpgradeError = enum {
     checksum_fetch_failed,
     checksum_mismatch,
     extraction_failed,
+    docs_install_failed,
     self_exe_not_found,
     replace_failed,
     out_of_memory,

@@ -25,27 +25,67 @@ const platform = @import("../core/shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
 
+const utf8_replacement = "\xEF\xBF\xBD";
+
 pub fn writeJsonStr(s: []const u8, w: *std.Io.Writer) !void {
     try w.writeByte('"');
-    for (s) |c| {
-        switch (c) {
-            '"' => try w.writeAll("\\\""),
-            '\\' => try w.writeAll("\\\\"),
-            '\n' => try w.writeAll("\\n"),
-            '\r' => try w.writeAll("\\r"),
-            '\t' => try w.writeAll("\\t"),
-            0x08 => try w.writeAll("\\b"),
-            0x0c => try w.writeAll("\\f"),
-            else => {
-                if (c < 0x20) {
-                    try w.print("\\u{x:0>4}", .{c});
-                } else {
-                    try w.writeByte(c);
-                }
-            },
+    var index: usize = 0;
+    while (index < s.len) {
+        const c = s[index];
+        if (c < 0x80) {
+            switch (c) {
+                '"' => try w.writeAll("\\\""),
+                '\\' => try w.writeAll("\\\\"),
+                '\n' => try w.writeAll("\\n"),
+                '\r' => try w.writeAll("\\r"),
+                '\t' => try w.writeAll("\\t"),
+                0x08 => try w.writeAll("\\b"),
+                0x0c => try w.writeAll("\\f"),
+                else => {
+                    if (c < 0x20) {
+                        try w.print("\\u{x:0>4}", .{c});
+                    } else {
+                        try w.writeByte(c);
+                    }
+                },
+            }
+            index += 1;
+            continue;
+        }
+        const sequence_len = std.unicode.utf8ByteSequenceLength(c) catch {
+            try w.writeAll(utf8_replacement);
+            index += 1;
+            continue;
+        };
+        if (index + sequence_len > s.len) {
+            try w.writeAll(utf8_replacement);
+            index += 1;
+            continue;
+        }
+        const sequence = s[index .. index + sequence_len];
+        if (std.unicode.utf8Decode(sequence)) |_| {
+            try w.writeAll(sequence);
+            index += sequence_len;
+        } else |_| {
+            try w.writeAll(utf8_replacement);
+            index += 1;
         }
     }
     try w.writeByte('"');
+}
+
+test "writeJsonStr replaces invalid UTF-8 byte sequences" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeJsonStr("ok-\xFF-\xC3\x28-\xE2\x82\xAC", &out.writer);
+    try std.testing.expectEqualStrings(
+        "\"ok-\xEF\xBF\xBD-\xEF\xBF\xBD(-\xE2\x82\xAC\"",
+        out.written(),
+    );
+    var split: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer split.deinit();
+    try writeJsonStr("\xE2\x82", &split.writer);
+    try std.testing.expectEqualStrings("\"\xEF\xBF\xBD\xEF\xBF\xBD\"", split.written());
 }
 
 pub const ErrorCode = struct {
