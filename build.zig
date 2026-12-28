@@ -20,16 +20,9 @@
 
 const std = @import("std");
 
-const UpdateChannel = enum { stable, dev };
-
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const update_channel = b.option(
-        UpdateChannel,
-        "update-channel",
-        "Build update channel (stable or dev)",
-    ) orelse .stable;
     const zon_content = @embedFile("build.zig.zon");
     const version_start = std.mem.indexOf(u8, zon_content, ".version = \"") orelse @panic("No version found");
     const version_val_start = version_start + 12;
@@ -78,7 +71,6 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "git_commit", git_commit);
     options.addOption([]const u8, "version", version);
-    options.addOption([]const u8, "update_channel", @tagName(update_channel));
     const build_options = options.createModule();
     const exe = b.addExecutable(.{
         .name = "rooie",

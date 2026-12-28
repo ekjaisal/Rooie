@@ -205,9 +205,6 @@ pub const ResumeHandoffIntent = enum {
 
 const UpgradeNotice = struct {
     version: []const u8,
-    channel: update_target.Channel,
-    previous_revision: []const u8,
-    revision: []const u8,
 };
 
 const ResumeNotice = union(enum) {
@@ -217,20 +214,8 @@ const ResumeNotice = union(enum) {
 
 fn writeUpgradeNoticeBody(writer: *std.Io.Writer, upgrade: UpgradeNotice) !void {
     try writer.writeAll("rooie has been updated to ");
-    if (upgrade.channel == .dev and update_target.isValidRevision(upgrade.revision)) {
-        try writer.print("dev {s} (v{s})", .{
-            upgrade.revision[0..@min(upgrade.revision.len, 12)],
-            update_target.normalizeVersion(upgrade.version),
-        });
-    } else {
-        try writer.print("v{s}", .{update_target.normalizeVersion(upgrade.version)});
-    }
-    if (update_notes.destination(
-        upgrade.channel,
-        upgrade.version,
-        upgrade.previous_revision,
-        upgrade.revision,
-    )) |notes| {
+    try writer.print("v{s}", .{update_target.normalizeVersion(upgrade.version)});
+    if (update_notes.destination(upgrade.version)) |notes| {
         try writer.writeByte(' ');
         try notes.writeHyperlinkLabel(writer);
     }
@@ -1457,15 +1442,9 @@ pub fn Runtime(comptime App: type) type {
         pub fn resumeRequestedSessionAfterUpgrade(
             app: *App,
             version: []const u8,
-            channel: update_target.Channel,
-            previous_revision: []const u8,
-            revision: []const u8,
         ) !void {
             return resumeRequestedSessionWithNotice(app, .{ .upgrade = .{
                 .version = version,
-                .channel = channel,
-                .previous_revision = previous_revision,
-                .revision = revision,
             } });
         }
         fn resumeRequestedSessionWithNotice(
@@ -2559,8 +2538,7 @@ pub fn Runtime(comptime App: type) type {
                     result.session_error = err;
                 };
             }
-            if (result.session_error == null) {
-            }
+            if (result.session_error == null) {}
             app.session_persistence.write_mutex.lockUncancelable(io_mod.getIo());
             defer app.session_persistence.write_mutex.unlock(io_mod.getIo());
             const loaded = if (app.session_persistence.writable) |*value|
@@ -3453,26 +3431,26 @@ pub fn Runtime(comptime App: type) type {
             labels: *HistoricalSessionLabels,
         ) !void {
             if (app.session_persistence.writable) |*loaded| {
-                    if (app.session_persistence.store) |store| {
-                        const Visitor = struct {
-                            app: *App,
-                            sink: @TypeOf(sink),
-                            labels: *HistoricalSessionLabels,
-                            has_prior_turns: bool = false,
-                            pub fn append(self: *@This(), turn: types.HistoryTurn) !void {
-                                return replayHistoryToSinkIncremental(
-                                    self.app,
-                                    self.sink,
-                                    &.{turn},
-                                    &self.has_prior_turns,
-                                    self.labels,
-                                );
-                            }
-                        };
-                        var visitor = Visitor{ .app = app, .sink = sink, .labels = labels };
-                        return store.visitConversationHistory(app.alloc, loaded.active_id, &visitor);
-                    }
+                if (app.session_persistence.store) |store| {
+                    const Visitor = struct {
+                        app: *App,
+                        sink: @TypeOf(sink),
+                        labels: *HistoricalSessionLabels,
+                        has_prior_turns: bool = false,
+                        pub fn append(self: *@This(), turn: types.HistoryTurn) !void {
+                            return replayHistoryToSinkIncremental(
+                                self.app,
+                                self.sink,
+                                &.{turn},
+                                &self.has_prior_turns,
+                                self.labels,
+                            );
+                        }
+                    };
+                    var visitor = Visitor{ .app = app, .sink = sink, .labels = labels };
+                    return store.visitConversationHistory(app.alloc, loaded.active_id, &visitor);
                 }
+            }
             return replayHistoryToSink(app, sink, context_history, labels);
         }
         fn readNativeResumeDisplay(

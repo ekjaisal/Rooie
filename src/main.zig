@@ -114,9 +114,6 @@ const agent_runtime = @import("core/agent/agent_runtime.zig");
 const assistant_presentation = @import("core/agent/assistant_presentation.zig");
 const auto_upgrade = @import("core/upgrade/auto_upgrade.zig");
 const update_target = @import("core/upgrade/update_target.zig");
-
-const compiled_update_channel = update_target.Channel.parse(build_options.update_channel) orelse
-    @compileError("invalid compiled update channel");
 const shell_process_provider = @import("tools/shell/process_provider.zig");
 const process_provider = @import("core/execution/process_provider.zig");
 const terminal_client_runtime = @import("core/terminal/client.zig");
@@ -336,17 +333,13 @@ const app_oauth_transport = oauth_http.provider;
 const app_secret_store = native_host.secret_store;
 fn currentBuild() update_target.CurrentBuild {
     return .{
-        .channel = compiled_update_channel,
         .version = version,
-        .revision = build_options.git_commit,
     };
 }
 
 const App = struct {
     pub const app_version = version;
     pub const input_limits = paste_framing.default_input_limits;
-    pub const build_update_channel = compiled_update_channel;
-    pub const build_revision = build_options.git_commit;
     const Self = @This();
     const AgentAppRuntime = app_agent_runtime.Runtime(Self);
     const AuthAppRuntime = app_auth_runtime.Runtime(Self);
@@ -537,13 +530,10 @@ const App = struct {
         );
         app.context_limits.applyCommandLine(launch.modifiers.context_limit_overrides);
         if (app.requested_resume != null) {
-            if (launch.upgrade_relaunch != null) {
+            if (launch.upgrade_relaunch) {
                 try SessionAppRuntime.resumeRequestedSessionAfterUpgrade(
                     &app,
                     app_version,
-                    build_update_channel,
-                    launch.upgrade_relaunch.?.previous_revision orelse "",
-                    build_revision,
                 );
             } else {
                 try SessionAppRuntime.resumeRequestedSession(&app);
@@ -3074,8 +3064,6 @@ fn needsEarlyThreadedIo(args: []const [:0]const u8) bool {
 fn fullEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
     return .{
         .version = version,
-        .revision = build_options.git_commit,
-        .build_channel = compiled_update_channel,
         .auth_mode = auth_mode,
         .command_catalog = builtin_commands.top_level_registry,
         .default_model = default_model,
@@ -3112,8 +3100,6 @@ fn fullEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
 fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
     return .{
         .version = version,
-        .revision = build_options.git_commit,
-        .build_channel = compiled_update_channel,
         .auth_mode = auth_mode,
         .command_catalog = builtin_commands.top_level_registry,
         .default_model = default_model,
@@ -3150,8 +3136,6 @@ fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
 fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
     return .{
         .version = version,
-        .revision = build_options.git_commit,
-        .build_channel = compiled_update_channel,
         .auth_mode = auth_mode,
         .command_catalog = builtin_commands.top_level_registry,
         .default_model = "",

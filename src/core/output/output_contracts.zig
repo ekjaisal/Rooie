@@ -35,7 +35,6 @@ const usage_report = @import("../session/usage_report.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
 const update_notes = @import("../upgrade/update_notes.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 
@@ -436,9 +435,6 @@ pub const StatusSnapshot = struct {
     model_origin: ?[]const u8 = null,
     provider_endpoint: ?[]const u8 = null,
     provider: model_provider.ProviderId = .{},
-    update_channel: []const u8 = "stable",
-    build_channel: []const u8 = "stable",
-    build_revision: []const u8 = "",
     auth: auth_runtime.StatusSnapshot = .{},
     auth_help: ?[]const u8 = null,
     mcp: ?McpLocalSnapshot = null,
@@ -465,11 +461,6 @@ pub const StatusSnapshot = struct {
             try out.writer.print("[status] model_source={s}\n", .{providerDisplayName(&self.provider)});
         }
         if (self.provider_endpoint) |endpoint| try out.writer.print("[status] provider_endpoint={s}\n", .{endpoint});
-        try out.writer.print("[status] update_channel={s}\n", .{self.update_channel});
-        try out.writer.print("[status] build_channel={s}\n", .{self.build_channel});
-        if (self.build_revision.len > 0) {
-            try out.writer.print("[status] build_revision={s}\n", .{self.build_revision});
-        }
         if (self.mcp_config_error) |error_name| {
             try out.writer.print("[status] mcp_config_error={s}\n", .{error_name});
         }
@@ -515,11 +506,6 @@ pub const StatusSnapshot = struct {
             try out.writer.print("model_source={s}\n", .{providerDisplayName(&self.provider)});
         }
         if (self.provider_endpoint) |endpoint| try out.writer.print("provider_endpoint={s}\n", .{endpoint});
-        try out.writer.print("update_channel={s}\n", .{self.update_channel});
-        try out.writer.print("build_channel={s}\n", .{self.build_channel});
-        if (self.build_revision.len > 0) {
-            try out.writer.print("build_revision={s}\n", .{self.build_revision});
-        }
         try out.writer.print("auth={s}\n", .{self.auth.activeSourceLabel()});
         if (self.provider.isSet()) {
             try out.writer.writeAll("connected_providers=");
@@ -564,12 +550,6 @@ pub const StatusSnapshot = struct {
             try writer.writeAll(",\"provider_endpoint\":");
             try std.json.Stringify.value(endpoint, .{}, writer);
         }
-        try writer.writeAll(",\"update_channel\":");
-        try std.json.Stringify.value(self.update_channel, .{}, writer);
-        try writer.writeAll(",\"build_channel\":");
-        try std.json.Stringify.value(self.build_channel, .{}, writer);
-        try writer.writeAll(",\"build_revision\":");
-        try std.json.Stringify.value(self.build_revision, .{}, writer);
         if (self.mcp_config_error) |error_name| {
             try writer.writeAll(",\"mcp_config_error\":");
             try std.json.Stringify.value(error_name, .{}, writer);
@@ -1277,10 +1257,6 @@ pub const DoctorSnapshot = struct {
 pub const UpgradeSnapshot = struct {
     current: []const u8,
     latest: []const u8,
-    channel: []const u8 = "stable",
-    current_channel: []const u8 = "stable",
-    current_revision: []const u8 = "",
-    latest_revision: []const u8 = "",
     status: Status,
     err_message: ?[]const u8 = null,
     pub const Status = enum {
@@ -1311,33 +1287,17 @@ pub const UpgradeSnapshot = struct {
         switch (self.status) {
             .upgraded => {
                 try out.writer.writeAll("upgraded to ");
-                if (std.mem.eql(u8, self.channel, "dev") and self.latest_revision.len > 0) {
-                    try out.writer.print("dev {s} (", .{shortRevision(self.latest_revision)});
-                    try writeVersionWithPrefix(&out.writer, self.latest);
-                    try out.writer.writeByte(')');
-                } else {
-                    try writeVersionWithPrefix(&out.writer, self.latest);
-                }
+                try writeVersionWithPrefix(&out.writer, self.latest);
                 try out.writer.writeByte('\n');
-                const channel = update_target.Channel.parse(self.channel) orelse .stable;
-                if (update_notes.destination(
-                    channel,
-                    self.latest,
-                    self.current_revision,
-                    self.latest_revision,
-                )) |notes| {
-                    try update_notes.writeLabel(notes.kind, &out.writer);
+                if (update_notes.destination(self.latest)) |notes| {
+                    try update_notes.writeLabel(&out.writer);
                     try out.writer.writeAll(": ");
                     try notes.writeUrl(&out.writer);
                     try out.writer.writeByte('\n');
                 }
             },
             .up_to_date => {
-                if (std.mem.eql(u8, self.channel, "dev") and self.latest_revision.len > 0) {
-                    try out.writer.print("rooie dev {s} is already up to date (", .{shortRevision(self.latest_revision)});
-                } else {
-                    try out.writer.writeAll("rooie is already up to date (");
-                }
+                try out.writer.writeAll("rooie is already up to date (");
                 try writeVersionWithPrefix(&out.writer, self.latest);
                 try out.writer.writeAll(")\n");
             },
@@ -1359,29 +1319,12 @@ pub const UpgradeSnapshot = struct {
         try std.json.Stringify.value(self.current, .{}, &out.writer);
         try out.writer.writeAll(",\"latest\":");
         try std.json.Stringify.value(self.latest, .{}, &out.writer);
-        if (!std.mem.eql(u8, self.channel, "stable") or
-            !std.mem.eql(u8, self.current_channel, "stable") or
-            self.latest_revision.len > 0)
-        {
-            try out.writer.writeAll(",\"channel\":");
-            try std.json.Stringify.value(self.channel, .{}, &out.writer);
-            try out.writer.writeAll(",\"current_channel\":");
-            try std.json.Stringify.value(self.current_channel, .{}, &out.writer);
-            try out.writer.writeAll(",\"current_revision\":");
-            try std.json.Stringify.value(self.current_revision, .{}, &out.writer);
-            try out.writer.writeAll(",\"latest_revision\":");
-            try std.json.Stringify.value(self.latest_revision, .{}, &out.writer);
-        }
         try out.writer.writeAll(",\"status\":");
         try std.json.Stringify.value(self.status.label(), .{}, &out.writer);
         try out.writer.writeByte('}');
         return try out.toOwnedSlice();
     }
 };
-
-fn shortRevision(revision: []const u8) []const u8 {
-    return revision[0..@min(revision.len, 12)];
-}
 
 fn writeVersionWithPrefix(writer: *std.Io.Writer, version: []const u8) !void {
     if (version.len == 0 or version[0] != 'v') {

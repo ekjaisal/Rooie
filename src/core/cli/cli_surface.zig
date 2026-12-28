@@ -53,7 +53,6 @@ const subagent_resume_admission = @import("../subagent/resume_admission.zig");
 const usage_report = @import("../session/usage_report.zig");
 const skill_contract = @import("../skills/skill_contract.zig");
 const types = @import("../shared/types.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const oauth_http = @import("../auth/oauth_http.zig");
 const context_contract = @import("../workspace/context_contract.zig");
 const mode_registry = @import("../modes/mode_registry.zig");
@@ -106,14 +105,6 @@ const ResumeInvocation = struct {
 const resume_id_alias_prefix = "--resume-";
 pub const upgrade_relaunch_arg = "--upgrade-relaunch";
 
-pub const UpgradeRelaunch = struct {
-    previous_revision: ?[]u8 = null,
-    pub fn deinit(self: *UpgradeRelaunch, alloc: Allocator) void {
-        if (self.previous_revision) |revision| alloc.free(revision);
-        self.* = undefined;
-    }
-};
-
 const resume_picker_alias = "-r";
 
 pub const ResumeTarget = union(enum) {
@@ -163,11 +154,10 @@ pub const LaunchModifiers = struct {
 
 pub const InteractiveLaunch = struct {
     requested_resume: ?ResumeTarget = null,
-    upgrade_relaunch: ?UpgradeRelaunch = null,
+    upgrade_relaunch: bool = false,
     modifiers: LaunchModifiers = .{},
     pub fn deinit(self: *InteractiveLaunch, alloc: Allocator) void {
         if (self.requested_resume) |*target| target.deinit(alloc);
-        if (self.upgrade_relaunch) |*relaunch| relaunch.deinit(alloc);
         self.modifiers.deinit(alloc);
         self.* = undefined;
     }
@@ -184,8 +174,6 @@ const version_usage = "usage: rooie --version\n";
 
 pub const Config = struct {
     version: []const u8 = "",
-    revision: []const u8 = "",
-    build_channel: update_target.Channel = .stable,
     auth_mode: credentials.AuthMode = .local,
     command_catalog: CommandCatalog,
     default_model: []const u8,
@@ -240,7 +228,6 @@ fn selectCatalogModel(
 
 const UpgradeOptions = struct {
     format: output_contracts.OutputFormat = .text,
-    channel: ?update_target.Channel = null,
 };
 
 const SessionListOptions = struct {
@@ -514,8 +501,7 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
         'i' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .issue)) return .{ .issue = args[1..] };
         },
-        'l' => {
-        },
+        'l' => {},
         'm' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .mcp)) return .{ .mcp = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .models)) return .{ .models = args[1..] };
@@ -596,16 +582,7 @@ pub fn parseInteractiveLaunch(
             const has_upgrade_relaunch = !invocation.top_level_alias and
                 resume_args.len >= 2 and
                 std.mem.eql(u8, resume_args[1], upgrade_relaunch_arg);
-            if (has_upgrade_relaunch and resume_args.len > 3) return error.InvalidResumeArgs;
-            var upgrade_relaunch: ?UpgradeRelaunch = null;
-            errdefer if (upgrade_relaunch) |*relaunch| relaunch.deinit(alloc);
-            if (has_upgrade_relaunch) {
-                const previous_revision = if (resume_args.len == 3) revision: {
-                    if (!update_target.isValidRevision(resume_args[2])) return error.InvalidResumeArgs;
-                    break :revision try alloc.dupe(u8, resume_args[2]);
-                } else null;
-                upgrade_relaunch = .{ .previous_revision = previous_revision };
-            }
+            if (has_upgrade_relaunch and resume_args.len > 2) return error.InvalidResumeArgs;
             const target_args = if (has_upgrade_relaunch) resume_args[0..1] else resume_args;
             const target = try parseResumeArgs(
                 alloc,
@@ -613,11 +590,9 @@ pub fn parseInteractiveLaunch(
                 target_args,
                 invocation.top_level_alias,
             );
-            const relaunch = upgrade_relaunch;
-            upgrade_relaunch = null;
             return .{ .interactive = .{
                 .requested_resume = target,
-                .upgrade_relaunch = relaunch,
+                .upgrade_relaunch = has_upgrade_relaunch,
                 .modifiers = global_args.takeModifiers(),
             } };
         },
@@ -885,11 +860,7 @@ fn runNonInteractiveWithDeps(
                 startup.workspace_root,
             );
             defer mcp_inspection.deinit(alloc);
-            var snapshot = statusSnapshotFromStartupWithBuild(startup, .{
-                .channel = cfg.build_channel,
-                .version = cfg.version,
-                .revision = cfg.revision,
-            }, mcp_inspection.profile_diagnostic);
+            var snapshot = statusSnapshotFromStartup(startup, mcp_inspection.profile_diagnostic);
             snapshot.mcp = localMcpView(&mcp_inspection);
             snapshot.provider_endpoint = startup.provider_endpoint;
             if (opts.format == .json) {
@@ -1270,23 +1241,9 @@ fn runNonInteractiveWithDeps(
             };
             defer startup.deinit(alloc);
             try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
-            const channel = opts.channel orelse startup.update_channel;
-            if (opts.channel) |selected| {
-                var outcome = config_runtime.setUserPreferences(alloc, .{ .update_channel = selected }) catch |err| {
-                    if (opts.format == .json) {
-                        try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to save update channel");
-                    } else {
-                        try writeStderr(deps, "rooie upgrade: failed to save update channel\n");
-                    }
-                    return .handled_failure;
-                };
-                defer outcome.deinit(alloc);
-            }
             var result = upgrade_runtime.run(alloc, .{
-                .channel = cfg.build_channel,
                 .version = cfg.version,
-                .revision = cfg.revision,
-            }, channel, switch (opts.format) {
+            }, switch (opts.format) {
                 .text => .text,
                 .json => .json,
             });
@@ -1617,17 +1574,8 @@ fn writeStatusJsonLine(alloc: Allocator, deps: RunDeps, snapshot: output_contrac
     try writeRenderedJsonLine(alloc, deps, buf[0..], .{ .status = snapshot });
 }
 
-fn statusSnapshotFromStartup(startup: app_lifecycle.StartupStatus) output_contracts.StatusSnapshot {
-    return statusSnapshotFromStartupWithBuild(startup, .{
-        .channel = .stable,
-        .version = "",
-        .revision = "",
-    }, .clear);
-}
-
-fn statusSnapshotFromStartupWithBuild(
+fn statusSnapshotFromStartup(
     startup: app_lifecycle.StartupStatus,
-    build: update_target.CurrentBuild,
     mcp_config_diagnostic: mcp_contract.ProfileConfigDiagnostic,
 ) output_contracts.StatusSnapshot {
     return .{
@@ -1642,9 +1590,6 @@ fn statusSnapshotFromStartupWithBuild(
         .session_permission_grants = 0,
         .agent_step_limit = startup.agent_step_limit,
         .ultrafast_requested = startup.ultrafast_mode,
-        .update_channel = startup.update_channel.label(),
-        .build_channel = build.channel.label(),
-        .build_revision = build.revision,
         .mcp_config_error = switch (mcp_config_diagnostic) {
             .clear, .warning => null,
             .failed => |err| @errorName(err),
@@ -2426,7 +2371,6 @@ fn writeSessionRecovery(
     return if (result.status == .recovered) .handled_success else .handled_failure;
 }
 
-
 fn writeLookupFailure(
     alloc: Allocator,
     deps: RunDeps,
@@ -2753,29 +2697,11 @@ fn parseModelsArgs(args: []const [:0]const u8) !LocalSurfaceOptions {
 fn parseUpgradeArgs(args: []const [:0]const u8) !UpgradeOptions {
     var options = UpgradeOptions{};
     var format_seen = false;
-    var channel_seen = false;
-    var index: usize = 0;
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
+    for (args) |arg| {
         if (std.mem.eql(u8, arg, "--json")) {
             if (format_seen) return error.InvalidUpgradeArgs;
             format_seen = true;
             options.format = .json;
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "--channel")) {
-            if (channel_seen or index + 1 >= args.len) return error.InvalidUpgradeArgs;
-            channel_seen = true;
-            index += 1;
-            options.channel = update_target.Channel.parse(args[index]) orelse
-                return error.InvalidUpgradeArgs;
-            continue;
-        }
-        if (std.mem.startsWith(u8, arg, "--channel=")) {
-            if (channel_seen) return error.InvalidUpgradeArgs;
-            channel_seen = true;
-            options.channel = update_target.Channel.parse(arg["--channel=".len..]) orelse
-                return error.InvalidUpgradeArgs;
             continue;
         }
         return error.InvalidUpgradeArgs;

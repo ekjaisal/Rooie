@@ -34,7 +34,6 @@ const model_preferences = @import("model_preferences.zig");
 const configured_provider = @import("configured_provider.zig");
 const settings_toml = @import("settings_toml.zig");
 const model_cache = @import("model_cache.zig");
-const update_target = @import("../upgrade/update_target.zig");
 pub const context_limits = @import("context_limits.zig");
 
 const Allocator = std.mem.Allocator;
@@ -78,7 +77,6 @@ pub const Settings = struct {
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
     auto_upgrade: ?bool = null,
-    update_channel: ?update_target.Channel = null,
     theme: ?[]const u8 = null,
     startup_scrollback: ?bool = null,
     prompt_history_enabled: ?bool = null,
@@ -748,7 +746,6 @@ fn isProfileOnlySettingKey(key: []const u8) bool {
         "context_limits",
         "first_call_tool_choice",
         "auto_upgrade",
-        "update_channel",
         "permission_mode",
         "credential_source",
         "yolo_acknowledged",
@@ -870,9 +867,6 @@ fn mergeDetailedSettingsLayer(
             .user_workspace => .user_workspace,
             else => .compiled_default,
         });
-        if (source == .user_workspace) {
-            incoming.update_channel = null;
-        }
         updateConfigSources(state.sources, incoming, source);
         if (incoming.has_permission_rules) {
             switch (permission_source) {
@@ -1263,7 +1257,6 @@ fn mergeWorkspaceOverridesFromValue(target: *Settings, alloc: Allocator, root_va
     if (override_val != .object) return;
     var override_settings = try parseSettingsValueForLayer(alloc, override_val, .profile_workspace, true, false);
     defer override_settings.deinit(alloc);
-    override_settings.update_channel = null;
     override_settings.context_limits.retag(.user_workspace);
     try mergeSettings(target, &override_settings, alloc);
 }
@@ -1590,12 +1583,6 @@ fn parseProfileOnlyFields(
         if (value != .bool) return error.InvalidAutoUpgradeType;
         settings.auto_upgrade = value.bool;
     }
-    if (root.object.get("update_channel")) |update_channel_value| {
-        const value = update_channel_value;
-        if (value != .string) return error.InvalidUpdateChannelType;
-        settings.update_channel = update_target.Channel.parse(value.string) orelse
-            return error.InvalidUpdateChannelValue;
-    }
     if (root.object.get("theme")) |theme_value| {
         const value = theme_value;
         if (value != .string) return error.InvalidThemeType;
@@ -1747,7 +1734,6 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
     if (incoming.collapse_tool_calls) |value| target.collapse_tool_calls = value;
     if (incoming.session_titles) |value| target.session_titles = value;
     if (incoming.auto_upgrade) |value| target.auto_upgrade = value;
-    if (incoming.update_channel) |value| target.update_channel = value;
     if (incoming.theme) |value| {
         if (target.theme) |old| alloc.free(old);
         target.theme = value;

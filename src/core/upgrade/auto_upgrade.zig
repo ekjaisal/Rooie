@@ -47,14 +47,8 @@ pub const State = enum(u8) {
 pub const RelaunchRequest = struct {
     executable_path_buf: [std.fs.max_path_bytes]u8 = undefined,
     executable_path_len: usize = 0,
-    previous_revision_buf: [update_target.max_revision_bytes]u8 = undefined,
-    previous_revision_len: u8 = 0,
     pub fn executablePath(self: *const RelaunchRequest) []const u8 {
         return self.executable_path_buf[0..self.executable_path_len];
-    }
-    pub fn previousRevision(self: *const RelaunchRequest) ?[]const u8 {
-        if (self.previous_revision_len == 0) return null;
-        return self.previous_revision_buf[0..self.previous_revision_len];
     }
 };
 
@@ -78,25 +72,14 @@ pub const AutoUpgrade = struct {
     version_mutex: std.Io.Mutex = .init,
     latest_version_buf: [64]u8 = undefined,
     latest_version_len: u8 = 0,
-    previous_revision_buf: [update_target.max_revision_bytes]u8 = undefined,
-    previous_revision_len: u8 = 0,
-    selected_channel: update_target.Channel = .stable,
     transfer_interrupt: helpers.TransferInterrupt = .{},
     install_mutex: std.Io.Mutex = .init,
     relaunch_request: ?RelaunchRequest = null,
-    pub fn configure_channel(self: *AutoUpgrade, selected: update_target.Channel) void {
-        self.selected_channel = selected;
-    }
-    pub fn channel(self: *const AutoUpgrade) update_target.Channel {
-        return self.selected_channel;
-    }
     pub fn start(
         self: *AutoUpgrade,
         alloc: Allocator,
         current: update_target.CurrentBuild,
     ) void {
-        if (helpers.resolveCdnBase().len == 0) return;
-        self.setPreviousRevision(current.revision);
         self.thread = std.Thread.spawn(.{}, runLoop, .{ self, alloc, current }) catch return;
     }
     fn requestStop(self: *AutoUpgrade) void {
@@ -142,13 +125,6 @@ pub const AutoUpgrade = struct {
         );
         self.version_mutex.lockUncancelable(io_mod.getIo());
         defer self.version_mutex.unlock(io_mod.getIo());
-        if (self.selected_channel == .dev and self.previous_revision_len > 0) {
-            @memcpy(
-                request.previous_revision_buf[0..self.previous_revision_len],
-                self.previous_revision_buf[0..self.previous_revision_len],
-            );
-            request.previous_revision_len = self.previous_revision_len;
-        }
         self.relaunch_request = request;
     }
     pub fn takeRelaunchRequest(self: *AutoUpgrade) ?RelaunchRequest {
@@ -186,14 +162,6 @@ pub const AutoUpgrade = struct {
         const previous = self.state.swap(next, .acq_rel);
         if (previous != next) self.markRenderDirty();
     }
-    fn setPreviousRevision(self: *AutoUpgrade, revision: []const u8) void {
-        const valid = update_target.isValidRevision(revision);
-        const len: u8 = if (valid) @intCast(revision.len) else 0;
-        self.version_mutex.lockUncancelable(io_mod.getIo());
-        defer self.version_mutex.unlock(io_mod.getIo());
-        if (len > 0) @memcpy(self.previous_revision_buf[0..len], revision);
-        self.previous_revision_len = len;
-    }
     fn setLatestVersion(self: *AutoUpgrade, version: []const u8) void {
         const stripped = update_target.normalizeVersion(version);
         const len: u8 = @intCast(@min(stripped.len, 32));
@@ -228,16 +196,15 @@ pub const AutoUpgrade = struct {
         alloc: Allocator,
         current: update_target.CurrentBuild,
     ) void {
-        const cdn_base = helpers.resolveCdnBase();
         if (helpers.cancelRequested(&self.should_stop)) return;
-        var target = helpers.fetchTarget(alloc, self.selected_channel, cdn_base, self.transferControl()) catch return;
+        var target = helpers.fetchTarget(alloc, self.transferControl()) catch return;
         defer target.deinit(alloc);
         if (!target.shouldInstall(current)) return;
         var label_buf: [64]u8 = undefined;
         const label = target.writeDisplayLabel(&label_buf) catch return;
         self.setLatestVersion(label);
         self.setState(.downloading);
-        self.downloadAndInstall(alloc, target, cdn_base) catch {
+        self.downloadAndInstall(alloc, target) catch {
             self.setState(.failed);
             return;
         };
@@ -256,7 +223,6 @@ pub const AutoUpgrade = struct {
         self: *AutoUpgrade,
         alloc: Allocator,
         target: update_target.Target,
-        cdn_base: []const u8,
     ) InstallError!void {
         var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
         defer client.deinit();
@@ -271,22 +237,14 @@ pub const AutoUpgrade = struct {
         defer alloc.free(tmp_dir);
         defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), tmp_dir) catch {};
         std.Io.Dir.createDirAbsolute(io_mod.getIo(), tmp_dir, .default_dir) catch return error.ExtractionFailed;
-        const archive_name = helpers.archiveName(alloc, helpers.platform) catch return error.AllocFailed;
-        defer alloc.free(archive_name);
-        const archive_path = std.fs.path.join(alloc, &.{ tmp_dir, archive_name }) catch return error.AllocFailed;
+        const archive_path = std.fs.path.join(alloc, &.{ tmp_dir, target.asset_name }) catch return error.AllocFailed;
         defer alloc.free(archive_path);
-        const archive_url = std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), archive_name }) catch return error.AllocFailed;
-        defer alloc.free(archive_url);
-        helpers.downloadFileStreaming(&client, archive_url, archive_path, self.transferControl()) catch |err| return switch (err) {
+        helpers.downloadFileStreaming(&client, target.asset_url, archive_path, self.transferControl()) catch |err| return switch (err) {
             error.Cancelled => error.Cancelled,
             else => error.DownloadFailed,
         };
         if (self.should_stop.load(.acquire)) return error.Cancelled;
-        const checksum_name = helpers.checksumName(alloc, helpers.platform) catch return error.AllocFailed;
-        defer alloc.free(checksum_name);
-        const checksum_url = std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), checksum_name }) catch return error.AllocFailed;
-        defer alloc.free(checksum_url);
-        helpers.verifyChecksum(&client, archive_path, checksum_url, self.transferControl()) catch |err| return switch (err) {
+        helpers.verifyChecksum(&client, archive_path, target.checksum_url, target.asset_name, self.transferControl()) catch |err| return switch (err) {
             error.Cancelled => error.Cancelled,
             else => error.ChecksumFailed,
         };
@@ -304,10 +262,11 @@ pub const AutoUpgrade = struct {
         extracted_bin: []const u8,
         self_exe: []const u8,
     ) InstallError!void {
+        _ = alloc;
         self.install_mutex.lockUncancelable(io_mod.getIo());
         defer self.install_mutex.unlock(io_mod.getIo());
         if (self.should_stop.load(.acquire)) return error.Cancelled;
-        io_mod.copyFileAtomic(alloc, extracted_bin, self_exe) catch return error.InstallFailed;
+        helpers.replaceBinary(extracted_bin, self_exe) catch return error.InstallFailed;
     }
     fn sleepInterruptible(self: *AutoUpgrade, total_ms: u64) void {
         var remaining = total_ms;

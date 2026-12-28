@@ -46,7 +46,6 @@ const skill_runtime = @import("../skills/skill_runtime.zig");
 const types = @import("../shared/types.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
 const auto_upgrade = @import("../upgrade/auto_upgrade.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const core_input_runtime = @import("../input/runtime.zig");
 const ui_render = @import("../../ui/render.zig");
 const ui_input = @import("../../ui/input/runtime.zig");
@@ -526,7 +525,6 @@ pub fn Runtime(comptime App: type) type {
             app.input_runtime.slash_menu_categories = startup.slash_menu_categories;
             app.shell.collapse_tool_calls = startup.collapse_tool_calls;
             app.auto_upgrade_enabled = startup.auto_upgrade;
-            app.upgrader.configure_channel(startup.update_channel);
             app.effort = startup.effort;
             if (comptime @hasField(App, "review_model")) app.review_model = startup.takeReviewModel();
             app.shell.setCommandOutputRenderPolicy(
@@ -920,7 +918,6 @@ fn makeStartupState(alloc: Allocator) !app_lifecycle.StartupState {
     state.ultrafast_mode = false;
     state.ultrafast_process_override = false;
     state.auto_upgrade = false;
-    state.update_channel = .dev;
     state.effort = types.ReasoningEffort.literal("high");
     state.statusline_workspace = true;
     if (active_capture.?.emit_config_diagnostics) {

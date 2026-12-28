@@ -243,10 +243,9 @@ pub const top_level_specs = [_]TopLevelSpec{
     .{
         .kind = .upgrade,
         .token = "upgrade",
-        .usage = "upgrade [--channel <stable|dev>] [--json]",
-        .summary = "Upgrade rooie on the selected release channel",
+        .usage = "upgrade [--json]",
+        .summary = "Upgrade rooie to the latest release",
         .options = &.{
-            .{ .flag = "--channel <stable|dev>", .description = "Select and remember the release channel" },
             json_option,
         },
     },

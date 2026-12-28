@@ -19,133 +19,55 @@
 //! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
-
 const Allocator = std.mem.Allocator;
 
-pub const max_manifest_bytes: usize = 4096;
 pub const max_version_bytes: usize = 32;
-pub const max_revision_bytes: usize = 64;
-const min_revision_bytes: usize = 7;
-
-pub const Channel = enum {
-    stable,
-    dev,
-    pub fn parse(raw: []const u8) ?Channel {
-        if (std.ascii.eqlIgnoreCase(raw, "stable")) return .stable;
-        if (std.ascii.eqlIgnoreCase(raw, "dev")) return .dev;
-        return null;
-    }
-    pub fn label(self: Channel) []const u8 {
-        return @tagName(self);
-    }
-};
 
 pub const CurrentBuild = struct {
-    channel: Channel,
     version: []const u8,
-    revision: []const u8,
 };
 
-pub const Target = union(Channel) {
-    stable: Stable,
-    dev: Dev,
-    pub const Stable = struct {
-        version: []u8,
-        artifact_ref: []u8,
-    };
-    pub const Dev = struct {
-        version: []u8,
-        revision: []u8,
-        artifact_ref: []u8,
-    };
-    pub fn initStable(alloc: Allocator, raw_version: []const u8) !Target {
+pub const Target = struct {
+    version: []u8,
+    asset_name: []u8,
+    asset_url: []u8,
+    checksum_url: []u8,
+    pub fn init(
+        alloc: Allocator,
+        raw_version: []const u8,
+        asset_name: []const u8,
+        asset_url: []const u8,
+        checksum_url: []const u8,
+    ) !Target {
         const trimmed = std.mem.trim(u8, raw_version, " \t\r\n");
-        const normalized_version = normalizeVersion(trimmed);
-        if (!isValidVersion(normalized_version)) return error.InvalidVersion;
-        const owned_version = try alloc.dupe(u8, normalized_version);
+        const normalized = normalizeVersion(trimmed);
+        if (!isValidVersion(normalized)) return error.InvalidVersion;
+        const owned_version = try alloc.dupe(u8, normalized);
         errdefer alloc.free(owned_version);
-        const artifact_ref = try alloc.dupe(u8, trimmed);
-        return .{ .stable = .{
+        const owned_asset_name = try alloc.dupe(u8, asset_name);
+        errdefer alloc.free(owned_asset_name);
+        const owned_asset_url = try alloc.dupe(u8, asset_url);
+        errdefer alloc.free(owned_asset_url);
+        const owned_checksum_url = try alloc.dupe(u8, checksum_url);
+        return .{
             .version = owned_version,
-            .artifact_ref = artifact_ref,
-        } };
-    }
-    pub fn parseDevManifest(alloc: Allocator, bytes: []const u8) !Target {
-        if (bytes.len > max_manifest_bytes) return error.ManifestTooLarge;
-        var parsed = std.json.parseFromSlice(std.json.Value, alloc, bytes, .{}) catch
-            return error.InvalidManifest;
-        defer parsed.deinit();
-        if (parsed.value != .object) return error.InvalidManifest;
-        const version_value = parsed.value.object.get("version") orelse
-            return error.InvalidManifest;
-        const revision_value = parsed.value.object.get("commit") orelse
-            return error.InvalidManifest;
-        if (version_value != .string or revision_value != .string) {
-            return error.InvalidManifest;
-        }
-        const normalized_version = normalizeVersion(version_value.string);
-        const manifest_revision = revision_value.string;
-        if (!isValidVersion(normalized_version) or !isValidRevision(manifest_revision)) {
-            return error.InvalidManifest;
-        }
-        const owned_version = try alloc.dupe(u8, normalized_version);
-        errdefer alloc.free(owned_version);
-        const owned_revision = try alloc.dupe(u8, manifest_revision);
-        errdefer alloc.free(owned_revision);
-        const artifact_ref = try std.fmt.allocPrint(alloc, "dev/{s}", .{manifest_revision});
-        return .{ .dev = .{
-            .version = owned_version,
-            .revision = owned_revision,
-            .artifact_ref = artifact_ref,
-        } };
+            .asset_name = owned_asset_name,
+            .asset_url = owned_asset_url,
+            .checksum_url = owned_checksum_url,
+        };
     }
     pub fn deinit(self: *Target, alloc: Allocator) void {
-        switch (self.*) {
-            .stable => |stable| {
-                alloc.free(stable.version);
-                alloc.free(stable.artifact_ref);
-            },
-            .dev => |dev| {
-                alloc.free(dev.version);
-                alloc.free(dev.revision);
-                alloc.free(dev.artifact_ref);
-            },
-        }
+        alloc.free(self.version);
+        alloc.free(self.asset_name);
+        alloc.free(self.asset_url);
+        alloc.free(self.checksum_url);
         self.* = undefined;
     }
-    pub fn channel(self: Target) Channel {
-        return std.meta.activeTag(self);
-    }
-    pub fn version(self: Target) []const u8 {
-        return switch (self) {
-            .stable => |stable| stable.version,
-            .dev => |dev| dev.version,
-        };
-    }
-    pub fn revision(self: Target) ?[]const u8 {
-        return switch (self) {
-            .stable => null,
-            .dev => |dev| dev.revision,
-        };
-    }
-    pub fn artifactRef(self: Target) []const u8 {
-        return switch (self) {
-            .stable => |stable| stable.artifact_ref,
-            .dev => |dev| dev.artifact_ref,
-        };
-    }
     pub fn shouldInstall(self: Target, current: CurrentBuild) bool {
-        if (self.channel() != current.channel) return true;
-        return switch (self) {
-            .stable => |stable| compareVersions(stable.version, current.version) == .gt,
-            .dev => |dev| !revisionsEqual(dev.revision, current.revision),
-        };
+        return compareVersions(self.version, current.version) == .gt;
     }
     pub fn writeDisplayLabel(self: Target, out: []u8) ![]const u8 {
-        return switch (self) {
-            .stable => |stable| std.fmt.bufPrint(out, "{s}", .{stable.version}),
-            .dev => |dev| std.fmt.bufPrint(out, "dev {s}", .{shortRevision(dev.revision)}),
-        };
+        return std.fmt.bufPrint(out, "{s}", .{self.version});
     }
 };
 
@@ -175,12 +97,6 @@ pub fn isValidVersion(raw: []const u8) bool {
     return count == 3;
 }
 
-pub fn isValidRevision(raw: []const u8) bool {
-    if (raw.len < min_revision_bytes or raw.len > max_revision_bytes) return false;
-    for (raw) |byte| if (!std.ascii.isHex(byte)) return false;
-    return true;
-}
-
 fn parseVersionParts(raw: []const u8) [3]u32 {
     var values = [_]u32{ 0, 0, 0 };
     var parts = std.mem.splitScalar(u8, normalizeVersion(raw), '.');
@@ -189,15 +105,4 @@ fn parseVersionParts(raw: []const u8) [3]u32 {
         value.* = std.fmt.parseUnsigned(u32, part, 10) catch 0;
     }
     return values;
-}
-
-pub fn revisionsEqual(full: []const u8, current: []const u8) bool {
-    if (std.mem.eql(u8, current, "unknown")) return false;
-    const common_len = @min(full.len, current.len);
-    if (common_len < min_revision_bytes) return false;
-    return std.ascii.eqlIgnoreCase(full[0..common_len], current[0..common_len]);
-}
-
-fn shortRevision(revision: []const u8) []const u8 {
-    return revision[0..@min(revision.len, 12)];
 }

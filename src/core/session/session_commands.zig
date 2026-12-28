@@ -245,15 +245,6 @@ fn appendShadowedUserSource(
 
 pub fn Commands(comptime App: type) type {
     return struct {
-        fn update_channel_label(app: *App) []const u8 {
-            if (comptime @hasField(App, "upgrader")) {
-                const Upgrader = @TypeOf(app.upgrader);
-                if (comptime @hasDecl(Upgrader, "channel")) {
-                    return app.upgrader.channel().label();
-                }
-            }
-            return "stable";
-        }
         pub fn showStatus(app: *App) !void {
             const provider = provider_runtime.provider(app);
             const auth = app.auth.statusSnapshot(provider, null);
@@ -264,9 +255,6 @@ pub fn Commands(comptime App: type) type {
                     if (app.provider_selection.definitions.get(provider.label())) |definition| definition.base_url else null
                 else
                     null,
-                .update_channel = update_channel_label(app),
-                .build_channel = if (@hasDecl(App, "build_update_channel")) App.build_update_channel.label() else "stable",
-                .build_revision = if (@hasDecl(App, "build_revision")) App.build_revision else "",
                 .auth = auth,
                 .auth_help = auth.missingHelp(.interactive),
                 .permission_mode = app.permission_engine.mode,

@@ -32,7 +32,6 @@ const model_provider = @import("model_provider.zig");
 const settings_toml = @import("settings_toml.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
 const sort_utils = @import("../shared/sort_utils.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const platform = @import("../shared/platform.zig");
 
 const Allocator = std.mem.Allocator;
@@ -126,7 +125,6 @@ pub const UserSettingsPatch = struct {
     ultrafast_mode: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
-    update_channel: ?update_target.Channel = null,
     startup_scrollback: ?bool = null,
     prompt_history_enabled: ?bool = null,
     statusline_item: ?StatuslineItemPatch = null,
@@ -146,7 +144,6 @@ pub const UserSettingsPatch = struct {
             self.ultrafast_mode == null and
             self.slash_menu_categories == null and
             self.collapse_tool_calls == null and
-            self.update_channel == null and
             self.startup_scrollback == null and
             self.prompt_history_enabled == null and
             self.statusline_item == null and
@@ -800,7 +797,6 @@ fn applyUserPatchToRoot(
     }
     if (patch.slash_menu_categories) |value| application.changed = try putBool(arena, &root.object, "slash_menu_categories", value) or application.changed;
     if (patch.collapse_tool_calls) |value| application.changed = try putBool(arena, &root.object, "collapse_tool_calls", value) or application.changed;
-    if (patch.update_channel) |value| application.changed = try putString(arena, &root.object, "update_channel", value.label()) or application.changed;
     if (patch.startup_scrollback) |value| application.changed = try putBool(arena, &root.object, "startup_scrollback", value) or application.changed;
     if (patch.session_titles) |value| application.changed = try putBool(arena, &root.object, "session_titles", value) or application.changed;
     if (patch.prompt_history_enabled) |enabled| {
@@ -1423,11 +1419,6 @@ fn validateKnownSettingsObject(
             if (value != .bool) return error.InvalidSettingsFormat;
         }
     }
-    if (object.get("update_channel")) |value| {
-        if (value != .string or update_target.Channel.parse(value.string) == null) {
-            return error.InvalidSettingsFormat;
-        }
-    }
     if (object.get("effort")) |value| {
         switch (value) {
             .null => {},
@@ -1614,4 +1605,3 @@ fn writeStoreFixture(dir: std.Io.Dir, sub_path: []const u8, text: []const u8) !v
     defer file.close(io_mod.getIo());
     try file.writeStreamingAll(io_mod.getIo(), text);
 }
-

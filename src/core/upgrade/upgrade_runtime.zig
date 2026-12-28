@@ -26,8 +26,6 @@ const update_target = @import("update_target.zig");
 
 const Allocator = std.mem.Allocator;
 
-pub const platform = helpers.platform;
-
 const progress_label = "upgrading...";
 const found_hold_ns = 150 * std.time.ns_per_ms;
 
@@ -55,23 +53,21 @@ const RunError = error{
 pub fn run(
     alloc: Allocator,
     current: update_target.CurrentBuild,
-    channel: update_target.Channel,
     format: output_contracts.OutputFormat,
 ) RunResult {
-    return runInner(alloc, current, channel, format) catch |err| failureResult(current, channel, err);
+    return runInner(alloc, current, format) catch |err| failureResult(current, err);
 }
 
 fn runInner(
     alloc: Allocator,
     current: update_target.CurrentBuild,
-    channel: update_target.Channel,
     format: output_contracts.OutputFormat,
 ) RunError!RunResult {
     var done = std.atomic.Value(bool).init(false);
     var progress = ProgressState{};
     var worker_result = WorkerResult{};
     const show_progress = format == .text;
-    const worker = std.Thread.spawn(.{}, upgradeWorker, .{ alloc, current, channel, &done, &worker_result, &progress, show_progress }) catch
+    const worker = std.Thread.spawn(.{}, upgradeWorker, .{ alloc, current, &done, &worker_result, &progress, show_progress }) catch
         return error.FetchFailed;
     if (show_progress) {
         progressWait(&done, &progress, &worker_result, current.version);
@@ -79,13 +75,12 @@ fn runInner(
         worker.join();
     }
     if (format == .text) worker.join();
-    return completeRunResult(alloc, current, channel, worker_result);
+    return completeRunResult(alloc, current, worker_result);
 }
 
 fn completeRunResult(
     alloc: Allocator,
     current: update_target.CurrentBuild,
-    channel: update_target.Channel,
     worker_result: WorkerResult,
 ) RunError!RunResult {
     if (worker_result.err) |e| {
@@ -96,17 +91,12 @@ fn completeRunResult(
         return workerErrorToRunError(e);
     }
     const target = worker_result.target_owned orelse return error.FetchFailed;
-    const latest = target.version();
-    const latest_revision = target.revision() orelse "";
+    const latest = target.version;
     if (!target.shouldInstall(current)) {
         return .{
             .snapshot = .{
                 .current = versionLabel(current.version),
                 .latest = latest,
-                .channel = channel.label(),
-                .current_channel = current.channel.label(),
-                .current_revision = current.revision,
-                .latest_revision = latest_revision,
                 .status = .up_to_date,
             },
             .target_owned = target,
@@ -116,10 +106,6 @@ fn completeRunResult(
         .snapshot = .{
             .current = versionLabel(current.version),
             .latest = latest,
-            .channel = channel.label(),
-            .current_channel = current.channel.label(),
-            .current_revision = current.revision,
-            .latest_revision = latest_revision,
             .status = .upgraded,
         },
         .target_owned = target,
@@ -128,15 +114,11 @@ fn completeRunResult(
 
 fn failureResult(
     current: update_target.CurrentBuild,
-    channel: update_target.Channel,
     err: RunError,
 ) RunResult {
     return .{ .snapshot = .{
         .current = versionLabel(current.version),
         .latest = "",
-        .channel = channel.label(),
-        .current_channel = current.channel.label(),
-        .current_revision = current.revision,
         .status = .failed,
         .err_message = failureMessage(err),
     } };
@@ -144,9 +126,9 @@ fn failureResult(
 
 fn failureMessage(err: RunError) []const u8 {
     return switch (err) {
-        error.FetchFailed => "upgrades are not configured for this build",
+        error.FetchFailed => "failed to fetch the latest release from GitHub",
         error.DownloadFailed => "failed to download release archive",
-        error.ChecksumFetchFailed => "failed to fetch checksum from CDN",
+        error.ChecksumFetchFailed => "failed to fetch checksum from GitHub",
         error.ChecksumMismatch => "downloaded archive failed integrity check",
         error.ExtractionFailed => "failed to extract release archive",
         error.SelfExeNotFound => "could not determine path of running binary",
@@ -173,14 +155,13 @@ fn workerErrorToRunError(err: UpgradeError) RunError {
 fn upgradeWorker(
     alloc: Allocator,
     current: update_target.CurrentBuild,
-    channel: update_target.Channel,
     done: *std.atomic.Value(bool),
     result: *WorkerResult,
     progress: *ProgressState,
     show_progress: bool,
 ) void {
     defer done.store(true, .release);
-    upgradeWorkerInner(alloc, current, channel, result, progress, show_progress) catch {
+    upgradeWorkerInner(alloc, current, result, progress, show_progress) catch {
         if (result.err == null) result.err = .out_of_memory;
     };
 }
@@ -188,13 +169,11 @@ fn upgradeWorker(
 fn upgradeWorkerInner(
     alloc: Allocator,
     current: update_target.CurrentBuild,
-    channel: update_target.Channel,
     result: *WorkerResult,
     progress: *ProgressState,
     show_progress: bool,
 ) !void {
-    const cdn_base = helpers.resolveCdnBase();
-    const fetched_target = helpers.fetchTarget(alloc, channel, cdn_base, .{}) catch {
+    const fetched_target = helpers.fetchTarget(alloc, .{}) catch {
         result.err = .fetch_failed;
         return;
     };
@@ -216,18 +195,11 @@ fn upgradeWorkerInner(
         result.err = .extraction_failed;
         return;
     };
-    const archive_name = helpers.archiveName(alloc, helpers.platform) catch {
-        result.err = .out_of_memory;
-        return;
-    };
-    defer alloc.free(archive_name);
-    const archive_path = try std.fs.path.join(alloc, &.{ tmp_dir, archive_name });
+    const archive_path = try std.fs.path.join(alloc, &.{ tmp_dir, target.asset_name });
     defer alloc.free(archive_path);
-    const archive_url = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), archive_name });
-    defer alloc.free(archive_url);
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
-    helpers.downloadFileStreamingWithProgress(&client, archive_url, archive_path, .{
+    helpers.downloadFileStreamingWithProgress(&client, target.asset_url, archive_path, .{
         .ctx = progress,
         .start = progressDownloadStart,
         .update = progressDownloadUpdate,
@@ -236,14 +208,7 @@ fn upgradeWorkerInner(
         return;
     };
     progress.markFinishing();
-    const checksum_name = helpers.checksumName(alloc, helpers.platform) catch {
-        result.err = .out_of_memory;
-        return;
-    };
-    defer alloc.free(checksum_name);
-    const checksum_url = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ cdn_base, target.artifactRef(), checksum_name });
-    defer alloc.free(checksum_url);
-    helpers.verifyChecksum(&client, archive_path, checksum_url, .{}) catch |err| {
+    helpers.verifyChecksum(&client, archive_path, target.checksum_url, target.asset_name, .{}) catch |err| {
         result.err = switch (err) {
             error.ChecksumFetchFailed => .checksum_fetch_failed,
             error.ChecksumMismatch => .checksum_mismatch,

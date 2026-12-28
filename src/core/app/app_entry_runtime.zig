@@ -42,7 +42,6 @@ const mcp_command_provider = @import("../mcp/command_provider.zig");
 const mcp_health = @import("../mcp/health.zig");
 const mcp_runtime = @import("../mcp/mcp_runtime.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
-const update_target = @import("../upgrade/update_target.zig");
 const oauth_http = @import("../auth/oauth_http.zig");
 const test_builtin_commands = if (builtin.is_test)
     @import("../../builtins/commands.zig")
@@ -78,8 +77,6 @@ const GracefulExitSigintGuard = if (builtin.os.tag == .windows) struct {
 
 pub const Config = struct {
     version: []const u8 = "",
-    revision: []const u8 = "",
-    build_channel: update_target.Channel = .stable,
     auth_mode: credentials.AuthMode = .local,
     command_catalog: command_specs.TopLevelRegistry,
     default_model: []const u8,
@@ -351,16 +348,12 @@ fn runInteractiveWithDeps(comptime App: type, app: *App, alloc: Allocator, launc
         if (handoff_value) |value| {
             var handoff = value;
             defer handoff.deinit(alloc);
-            var argv: [6][]const u8 = undefined;
+            var argv: [4][]const u8 = undefined;
             var argc: usize = 0;
             argv[argc] = request.executablePath();
             argc += 1;
             for ([_][]const u8{ "resume", handoff.session_id, cli_surface.upgrade_relaunch_arg }) |arg| {
                 argv[argc] = arg;
-                argc += 1;
-            }
-            if (request.previousRevision()) |revision| {
-                argv[argc] = revision;
                 argc += 1;
             }
             const argv_slice = argv[0..argc];
@@ -441,8 +434,6 @@ fn writeUpgradeRelaunchFailure(
 fn cliSurfaceConfig(cfg: Config) cli_surface.Config {
     return .{
         .version = cfg.version,
-        .revision = cfg.revision,
-        .build_channel = cfg.build_channel,
         .auth_mode = cfg.auth_mode,
         .command_catalog = cfg.command_catalog,
         .default_model = cfg.default_model,
@@ -514,7 +505,6 @@ fn formatResumeHandoff(buffer: []u8, session_id: []const u8) ![]const u8 {
 fn formatUnexpectedError(buffer: []u8, err: anyerror) ![]const u8 {
     return std.fmt.bufPrint(buffer, "rooie: {s}\n", .{config_runtime.modelNotSelectedMessage(err) orelse @errorName(err)});
 }
-
 
 fn reportUnexpectedInteractiveError(deps: RunDeps, err: anyerror) void {
     var buffer: [256]u8 = undefined;
@@ -656,7 +646,6 @@ const TestCapture = struct {
     shutdown_failure: ?anyerror = null,
     raise_sigint_during_deinit: bool = false,
     upgrade_relaunch_path: ?[]const u8 = null,
-    upgrade_previous_revision: ?[]const u8 = null,
     replace_error: std.process.ReplaceError = error.InvalidExe,
     replace_calls: usize = 0,
     replace_arg_count: usize = 0,
@@ -799,10 +788,6 @@ const TestApp = struct {
             .executable_path_len = path.len,
         };
         @memcpy(request.executable_path_buf[0..path.len], path);
-        if (active_capture.?.upgrade_previous_revision) |revision| {
-            @memcpy(request.previous_revision_buf[0..revision.len], revision);
-            request.previous_revision_len = @intCast(revision.len);
-        }
         return request;
     }
     fn releaseTerminal(self: *TestApp) void {

@@ -26,11 +26,18 @@ const update_target = @import("update_target.zig");
 const Allocator = std.mem.Allocator;
 
 const recv_timeout_sec: i64 = 30;
-const latest_version_max_bytes: usize = 128;
-const checksum_max_bytes: usize = 4096;
+const max_release_json_bytes: usize = 256 * 1024;
+const checksum_max_bytes: usize = 64 * 1024;
+const latest_release_url = "https://api.github.com/repos/ekjaisal/Rooie/releases/latest";
+const checksum_asset_name = "SHA256SUMS";
+const movefile_replace_existing: u32 = 0x1;
+const movefile_copy_allowed: u32 = 0x2;
 
-const Channel = update_target.Channel;
-const Target = update_target.Target;
+extern "kernel32" fn MoveFileExW(
+    lpExistingFileName: [*:0]const u16,
+    lpNewFileName: [*:0]const u16,
+    dwFlags: u32,
+) callconv(.winapi) std.os.windows.BOOL;
 
 fn setRecvTimeout(conn: *std.http.Client.Connection) void {
     if (comptime builtin.os.tag == .windows) return;
@@ -39,24 +46,14 @@ fn setRecvTimeout(conn: *std.http.Client.Connection) void {
     std.posix.setsockopt(sock, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch {};
 }
 
-pub const cdn_base = "";
-
-pub fn resolveCdnBase() []const u8 {
-    return cdn_base;
-}
-
 pub const platform = platformFromTarget() orelse
     @compileError("unsupported platform for auto-upgrade (requires macOS, Linux or Windows, x86_64 or aarch64)");
 
 pub const archive_extension = if (builtin.os.tag == .windows) ".zip" else ".tar.gz";
 pub const extracted_binary_name = if (builtin.os.tag == .windows) "rooie.exe" else "rooie";
 
-pub fn archiveName(alloc: Allocator, platform_label: []const u8) ![]u8 {
-    return std.fmt.allocPrint(alloc, "rooie-{s}{s}", .{ platform_label, archive_extension });
-}
-
-pub fn checksumName(alloc: Allocator, platform_label: []const u8) ![]u8 {
-    return std.fmt.allocPrint(alloc, "rooie-{s}{s}.sha256", .{ platform_label, archive_extension });
+pub fn archiveName(alloc: Allocator, tag: []const u8, platform_label: []const u8) ![]u8 {
+    return std.fmt.allocPrint(alloc, "rooie-v{s}-{s}{s}", .{ update_target.normalizeVersion(tag), platform_label, archive_extension });
 }
 
 fn platformFromTarget() ?[]const u8 {
@@ -67,61 +64,52 @@ fn platformFromTarget() ?[]const u8 {
         else => null,
     };
     const arch: ?[]const u8 = switch (builtin.cpu.arch) {
-        .x86_64 => "x86_64",
-        .aarch64 => "aarch64",
+        .x86_64 => "x64",
+        .aarch64 => "arm64",
         else => null,
     };
     if (os) |o| {
-        if (arch) |a| {
-            return o ++ "-" ++ a;
-        }
+        if (arch) |a| return o ++ "-" ++ a;
     }
     return null;
 }
 
-pub fn fetchTarget(alloc: Allocator, channel: Channel, base_url: []const u8, control: TransferControl) !Target {
-    if (base_url.len == 0) return error.FetchFailed;
-    return switch (channel) {
-        .stable => blk: {
-            const latest = try fetchLatestVersion(alloc, base_url, control);
-            defer alloc.free(latest);
-            break :blk Target.initStable(alloc, latest) catch return error.FetchFailed;
-        },
-        .dev => blk: {
-            var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
-            defer client.deinit();
-            const url = try std.fmt.allocPrint(alloc, "{s}/dev.json", .{base_url});
-            defer alloc.free(url);
-            const manifest = try fetchTextBounded(
-                &client,
-                alloc,
-                url,
-                update_target.max_manifest_bytes,
-                control,
-            );
-            defer alloc.free(manifest);
-            break :blk Target.parseDevManifest(alloc, manifest) catch return error.FetchFailed;
-        },
-    };
-}
-
-fn fetchLatestVersion(alloc: Allocator, base_url: []const u8, control: TransferControl) ![]u8 {
+pub fn fetchTarget(alloc: Allocator, control: TransferControl) !update_target.Target {
     var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
     defer client.deinit();
-    const url = try std.fmt.allocPrint(alloc, "{s}/latest.txt", .{base_url});
-    defer alloc.free(url);
-    const raw = try fetchTextBounded(
-        &client,
+    const raw = try fetchTextBounded(&client, alloc, latest_release_url, max_release_json_bytes, control);
+    defer alloc.free(raw);
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch return error.FetchFailed;
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.FetchFailed;
+    const tag_value = parsed.value.object.get("tag_name") orelse return error.FetchFailed;
+    const assets_value = parsed.value.object.get("assets") orelse return error.FetchFailed;
+    if (tag_value != .string or assets_value != .array) return error.FetchFailed;
+    const tag = std.mem.trim(u8, tag_value.string, " \t\r\n");
+    if (tag.len < 2 or tag[0] != 'v') return error.FetchFailed;
+    const asset_name = try archiveName(alloc, tag, platform);
+    defer alloc.free(asset_name);
+    var asset_url: ?[]const u8 = null;
+    var checksum_url: ?[]const u8 = null;
+    for (assets_value.array.items) |asset| {
+        if (asset != .object) continue;
+        const name_value = asset.object.get("name") orelse continue;
+        const url_value = asset.object.get("browser_download_url") orelse continue;
+        if (name_value != .string or url_value != .string) continue;
+        if (std.mem.eql(u8, name_value.string, asset_name)) asset_url = url_value.string;
+        if (std.mem.eql(u8, name_value.string, checksum_asset_name)) checksum_url = url_value.string;
+    }
+    if (asset_url == null or checksum_url == null) return error.FetchFailed;
+    return update_target.Target.init(
         alloc,
-        url,
-        latest_version_max_bytes,
-        control,
-    );
-    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-    if (trimmed.len == raw.len) return raw;
-    const duped = try alloc.dupe(u8, trimmed);
-    alloc.free(raw);
-    return duped;
+        tag[1..],
+        asset_name,
+        asset_url.?,
+        checksum_url.?,
+    ) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidVersion => error.FetchFailed,
+    };
 }
 
 pub fn cancelRequested(cancel: ?*const std.atomic.Value(bool)) bool {
@@ -184,7 +172,12 @@ fn fetchTextBounded(
 ) ![]u8 {
     if (controlCancelled(control)) return error.Cancelled;
     const uri = std.Uri.parse(url) catch return error.FetchFailed;
-    var req = client.request(.GET, uri, .{}) catch return error.FetchFailed;
+    var req = client.request(.GET, uri, .{
+        .headers = .{
+            .user_agent = .{ .override = "rooie" },
+            .accept_encoding = .omit,
+        },
+    }) catch return error.FetchFailed;
     defer req.deinit();
     if (req.connection) |conn| setRecvTimeout(conn);
     publishConnection(control, &req);
@@ -228,7 +221,12 @@ pub fn downloadFileStreamingWithProgress(client: *std.http.Client, url: []const 
     var write_buf: [64 * 1024]u8 = undefined;
     var file_writer: std.Io.File.Writer = .initStreaming(file, io_mod.getIo(), &write_buf);
     const uri = std.Uri.parse(url) catch return error.DownloadFailed;
-    var req = client.request(.GET, uri, .{}) catch return error.DownloadFailed;
+    var req = client.request(.GET, uri, .{
+        .headers = .{
+            .user_agent = .{ .override = "rooie" },
+            .accept_encoding = .omit,
+        },
+    }) catch return error.DownloadFailed;
     defer req.deinit();
     if (req.connection) |conn| setRecvTimeout(conn);
     publishConnection(control, &req);
@@ -254,7 +252,13 @@ pub fn downloadFileStreamingWithProgress(client: *std.http.Client, url: []const 
     file_writer.interface.flush() catch return error.DownloadFailed;
 }
 
-pub fn verifyChecksum(client: *std.http.Client, file_path: []const u8, checksum_url: []const u8, control: TransferControl) !void {
+pub fn verifyChecksum(
+    client: *std.http.Client,
+    file_path: []const u8,
+    checksum_url: []const u8,
+    asset_name: []const u8,
+    control: TransferControl,
+) !void {
     const raw = fetchTextBounded(
         client,
         client.allocator,
@@ -266,8 +270,7 @@ pub fn verifyChecksum(client: *std.http.Client, file_path: []const u8, checksum_
         else => error.ChecksumFetchFailed,
     };
     defer client.allocator.free(raw);
-    const expected_hex = extractChecksumHex(raw) orelse return error.ChecksumMismatch;
-    if (expected_hex.len != 64) return error.ChecksumMismatch;
+    const expected_hex = extractChecksumHex(raw, asset_name) orelse return error.ChecksumMismatch;
     var file = std.Io.Dir.openFileAbsolute(io_mod.getIo(), file_path, .{}) catch return error.ChecksumMismatch;
     defer file.close(io_mod.getIo());
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
@@ -281,7 +284,7 @@ pub fn verifyChecksum(client: *std.http.Client, file_path: []const u8, checksum_
     }
     const digest = hasher.finalResult();
     const actual_hex = bytesToHex(&digest);
-    if (!std.mem.eql(u8, &actual_hex, expected_hex)) return error.ChecksumMismatch;
+    if (!std.ascii.eqlIgnoreCase(actual_hex[0..], expected_hex)) return error.ChecksumMismatch;
 }
 
 fn bytesToHex(bytes: *const [32]u8) [64]u8 {
@@ -294,12 +297,26 @@ fn bytesToHex(bytes: *const [32]u8) [64]u8 {
     return out;
 }
 
-fn extractChecksumHex(raw: []const u8) ?[]const u8 {
-    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-    if (std.mem.findScalar(u8, trimmed, ' ')) |space_idx| {
-        return trimmed[0..space_idx];
+fn extractChecksumHex(raw: []const u8, asset_name: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, raw, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        var tokens = std.mem.tokenizeAny(u8, line, " \t");
+        const first = tokens.next() orelse continue;
+        const second = tokens.next() orelse continue;
+        const second_name = if (second.len > 0 and second[0] == '*') second[1..] else second;
+        if (std.mem.eql(u8, second_name, asset_name) and isChecksumHex(first)) return first;
+        const first_name = if (first.len > 0 and first[0] == '*') first[1..] else first;
+        if (std.mem.eql(u8, first_name, asset_name) and isChecksumHex(second)) return second;
     }
-    return if (trimmed.len >= 64) trimmed[0..64] else null;
+    return null;
+}
+
+fn isChecksumHex(value: []const u8) bool {
+    if (value.len != 64) return false;
+    for (value) |byte| if (!std.ascii.isHex(byte)) return false;
+    return true;
 }
 
 pub fn extractTarGz(alloc: Allocator, archive_path: []const u8, dest_dir: []const u8) !void {
@@ -347,18 +364,24 @@ fn replaceBinaryWindows(new_path: []const u8, target_path: []const u8) !void {
     var backup_buf: [std.fs.max_path_bytes]u8 = undefined;
     var backup_path = std.fmt.bufPrint(&backup_buf, "{s}.old", .{target_path}) catch return error.ReplaceFailed;
     std.Io.Dir.deleteFileAbsolute(zio, backup_path) catch {};
-    if (std.Io.Dir.renameAbsolute(target_path, backup_path, zio)) |_| {} else |_| {
+    if (!moveFileWindows(target_path, backup_path)) {
         backup_path = std.fmt.bufPrint(&backup_buf, "{s}.old-{d}", .{ target_path, io_mod.milliTimestamp() }) catch return error.ReplaceFailed;
-        std.Io.Dir.renameAbsolute(target_path, backup_path, zio) catch {
-            std.Io.Dir.renameAbsolute(new_path, target_path, zio) catch return error.ReplaceFailed;
-            return;
-        };
+        if (!moveFileWindows(target_path, backup_path)) return error.ReplaceFailed;
     }
-    std.Io.Dir.renameAbsolute(new_path, target_path, zio) catch {
-        std.Io.Dir.renameAbsolute(backup_path, target_path, zio) catch {};
+    if (!moveFileWindows(new_path, target_path)) {
+        _ = moveFileWindows(backup_path, target_path);
         return error.ReplaceFailed;
-    };
+    }
     std.Io.Dir.deleteFileAbsolute(zio, backup_path) catch {};
+}
+
+fn moveFileWindows(old_path: []const u8, new_path: []const u8) bool {
+    const alloc = std.heap.page_allocator;
+    const old_wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, old_path) catch return false;
+    defer alloc.free(old_wide);
+    const new_wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, new_path) catch return false;
+    defer alloc.free(new_wide);
+    return MoveFileExW(old_wide.ptr, new_wide.ptr, movefile_replace_existing | movefile_copy_allowed).toBool();
 }
 
 pub const ExecutablePathError = error{
@@ -396,16 +419,4 @@ fn copyBinary(src_path: []const u8, dest_path: []const u8) !void {
         dest.writeStreamingAll(zio, transfer_buf[0..n]) catch return error.ReplaceFailed;
     }
     dest.setPermissions(zio, stat.permissions) catch {};
-}
-
-fn writeTempFile(dir: std.Io.Dir, name: []const u8, content: []const u8) !void {
-    var file = try dir.createFile(io_mod.getIo(), name, .{ .truncate = true });
-    defer file.close(io_mod.getIo());
-    try file.writeStreamingAll(io_mod.getIo(), content);
-}
-
-fn readAbsoluteFile(alloc: Allocator, path: []const u8) ![]u8 {
-    var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), path, .{});
-    defer file.close(io_mod.getIo());
-    return io_mod.readFileToEnd(alloc, &file, 1024 * 1024);
 }
