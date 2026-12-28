@@ -1,0 +1,88 @@
+name: macos-smoke-test
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test
+        required: true
+        default: v0.1.188-rc.1
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            target: macos-arm64
+          - runner: macos-26-intel
+            target: macos-x64
+          - runner: macos-15
+            target: macos-arm64
+          - runner: macos-15-intel
+            target: macos-x64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Show runner and macOS version
+        run: |
+          set -eux
+          uname -a
+          sw_vers
+          uname -m
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "rooie-*-${TARGET}.tar.gz" --dir "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS" --dir "$RUNNER_TEMP/release"
+      - name: Verify checksum
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eux
+          cd "$RUNNER_TEMP/release"
+          EXPECTED=$(awk -v target="${TARGET}.tar.gz" '{name=$2; sub(/^\*/, "", name); if (name == target) {print $1}}' SHA256SUMS)
+          ACTUAL=$(shasum -a 256 rooie-*-"${TARGET}".tar.gz | awk '{print $1}')
+          echo "expected=$EXPECTED"
+          echo "actual=$ACTUAL"
+          test -n "$EXPECTED"
+          test "$EXPECTED" = "$ACTUAL"
+      - name: Extract and inspect
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/rooie" "$RUNNER_TEMP/home"
+          tar -xzf "$RUNNER_TEMP/release"/rooie-*-"${TARGET}".tar.gz -C "$RUNNER_TEMP/rooie"
+          ls -la "$RUNNER_TEMP/rooie"
+          test -f "$RUNNER_TEMP/rooie/LICENSE"
+          test -f "$RUNNER_TEMP/rooie/NOTICE"
+          file "$RUNNER_TEMP/rooie/rooie"
+          xattr -l "$RUNNER_TEMP/rooie/rooie" || true
+          codesign -dv --verbose=4 "$RUNNER_TEMP/rooie/rooie" || true
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/rooie/rooie" || true
+          spctl --assess --type execute --verbose=4 "$RUNNER_TEMP/rooie/rooie" || true
+      - name: Run Rooie smoke tests
+        run: |
+          set -eux
+          BIN="$RUNNER_TEMP/rooie/rooie"
+          chmod +x "$BIN"
+          "$BIN" --version
+          "$BIN" about
+          HOME="$RUNNER_TEMP/home" "$BIN" about --json
+          HOME="$RUNNER_TEMP/home" "$BIN" doctor --json
+          HOME="$RUNNER_TEMP/home" "$BIN" status --json
+      - name: Test quarantine behaviour
+        run: |
+          set -eux
+          cp "$RUNNER_TEMP/rooie/rooie" "$RUNNER_TEMP/rooie-quarantined"
+          chmod +x "$RUNNER_TEMP/rooie-quarantined"
+          xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$RUNNER_TEMP/rooie-quarantined" || true
+          xattr -l "$RUNNER_TEMP/rooie-quarantined" || true
+          "$RUNNER_TEMP/rooie-quarantined" --version || true
