@@ -644,8 +644,6 @@ fn translate(arena: Allocator, root: std.json.ObjectMap) ParseError!std.json.Val
             try out.put(arena, "providers", .{ .object = providers });
         } else if (std.mem.eql(u8, key, "provider")) {
             try out.put(arena, key, .{ .string = try requireString(value) });
-        } else if (std.mem.eql(u8, key, "update_channel")) {
-            continue;
         } else if (std.mem.eql(u8, key, "permission_mode") or
             std.mem.eql(u8, key, "credential_source") or
             std.mem.eql(u8, key, "effort") or
