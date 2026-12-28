@@ -10,7 +10,7 @@
   <a href="https://github.com/ekjaisal/Rooie/stargazers"><img height="20" alt="GitHub Stars" src="https://img.shields.io/github/stars/ekjaisal/Rooie?color=66023C&style=flat-square&labelColor=141414&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI0Y1RjNFRiI+PHBhdGggZD0iTTEyIDJsMy4wOSA2LjI2TDIyIDkuMjdsLTUgNC44N2wxLjE4IDYuODhMMTIgMTcuNzdsLTYuMTggMy4yNUw3IDE0LjE0IDIgOS4yN2w2LjkxLTEuMDFMMTIgMnoiLz48L3N2Zz4=&logoColor=F5F3EF&label=Stars"></a>
 </p>
 
-Rooie is a lean, model- and provider-agnostic agent harness that works with any OpenAI-compatible Chat Completions endpoint, with no vendor-specific sign-in or gateway lock-in. It runs as a single native binary, with no runtime or package manager required.
+Rooie is a lean, model- and provider-agnostic agent harness that works with any OpenAI-compatible Chat Completions endpoint, with no vendor-specific sign-in, gateway lock-in, or telemetry. It runs as a single native binary, with no runtime or package manager required.
 
 Its built-in tools can find, read, and edit files, run terminal commands, use skills, connect to Model Context Protocol (MCP) servers, and delegate work to subagents. Output prints inline to the terminal’s scrollback, so scrolling, searching, and copying keep working.
 
