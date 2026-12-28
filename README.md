@@ -3,8 +3,12 @@
   <h1>Rooie</h1>
   <p><i>An Adorable Agent Harness</i></p>
 </div>
-
-
+<p align="center">
+  <a href="https://github.com/ekjaisal/Rooie/releases"><img height="20" alt="GitHub Release" src="https://img.shields.io/github/v/release/ekjaisal/Rooie?color=66023C&label=Release&labelColor=141414&style=flat-square&logo=github&logoColor=F5F3EF&logoWidth=11"></a>
+  <a href="https://github.com/ekjaisal/Rooie/blob/main/LICENSE"><img height="20" alt="License: AGPL-3.0-or-later" src="https://img.shields.io/badge/License-AGPL--3.0--or--later-66023C?style=flat-square&labelColor=141414&logoColor=F5F3EF&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI0Y1RjNFRiI+PHBhdGggZD0iTTE0IDJINmMtMS4xIDAtMiAuOS0yIDJ2MTZjMCAxLjEuOSAyIDIgMmgxMmMxLjEgMCAyLS45IDItMlY4bC02LTZ6bTQgMThINlY0aDd2NWg1djExeiIvPjwvc3ZnPg=="></a>
+  <a href="https://github.com/ekjaisal/Rooie/releases"><img height="20" alt="GitHub Downloads" src="https://img.shields.io/github/downloads/ekjaisal/Rooie/total?color=66023C&label=Downloads&labelColor=141414&style=flat-square&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI0Y1RjNFRiI+PHBhdGggZD0iTTEyIDIwbC03LTcgMS40MS0xLjQxTDExIDE2LjE3VjRoMnYxMi4xN2w0LjU5LTQuNThMMTkgMTNsLTcgN3oiLz48L3N2Zz4=&logoColor=F5F3EF"></a>
+  <a href="https://github.com/ekjaisal/Rooie/stargazers"><img height="20" alt="GitHub Stars" src="https://img.shields.io/github/stars/ekjaisal/Rooie?color=66023C&style=flat-square&labelColor=141414&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI0Y1RjNFRiI+PHBhdGggZD0iTTEyIDJsMy4wOSA2LjI2TDIyIDkuMjdsLTUgNC44N2wxLjE4IDYuODhMMTIgMTcuNzdsLTYuMTggMy4yNUw3IDE0LjE0IDIgOS4yN2w2LjkxLTEuMDFMMTIgMnoiLz48L3N2Zz4=&logoColor=F5F3EF&label=Stars"></a>
+</p>
 
 Rooie is a lean, model- and provider-agnostic agent harness that works with any OpenAI-compatible Chat Completions endpoint, with no vendor-specific sign-in or gateway lock-in. It runs as a single native binary, with no runtime or package manager required.
 
@@ -13,6 +17,36 @@ Its built-in tools can find, read, and edit files, run terminal commands, use sk
 `rooie acp` speaks the Agent Client Protocol (ACP) over `stdio`, for editors and other environments that support it. Conversations are saved under `~/.rooie/sessions/` (`%USERPROFILE%\.rooie\sessions\` on Windows).
 
 Rooie is small but can munch through a lot, just like an adorable hamster.
+
+## Installation
+
+Rooie currently provides release builds for Windows x64 and Linux (x64 and arm64).
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://rooie.jaisal.in/install.ps1 | iex
+```
+
+Installs `rooie.exe` to `%USERPROFILE%\.local\bin\` and adds it to user `PATH`.
+
+**Linux:**
+
+```sh
+curl -fsSL https://rooie.jaisal.in/install.sh | sh
+```
+
+Installs `rooie` to `~/.local/bin/`. If that directory is not already on `PATH`, the installer prints the line to add it to the shell profile.
+
+Both scripts fetch the latest GitHub release and verify its SHA-256 checksum. Alternatively, download an archive from the [Releases](https://github.com/ekjaisal/Rooie/releases/latest) page and extract it.
+
+## Verification
+
+A PGP-signed `SHA256SUMS` file is included with the release artefacts for integrity verification.
+
+| Fingerprint | Key Server |
+| --- | --- |
+| `C4A8 E4F9 1650 7DD9 49D4 5DF8 B4ED 8851 B020 2101` | [keys.openpgp.org](https://keys.openpgp.org) |
 
 ## Configure a Model Provider
 
