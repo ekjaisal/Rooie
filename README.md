@@ -20,7 +20,7 @@ Rooie is small but can munch through a lot, just like an adorable hamster.
 
 ## Installation
 
-Rooie currently provides release builds for Windows x64 and Linux (x64 and arm64).
+Rooie currently provides release builds for Windows x64, Linux (x64 and arm64), and macOS (x64 and arm64).
 
 **Windows (PowerShell):**
 
@@ -30,15 +30,15 @@ irm https://rooie.jaisal.in/install.ps1 | iex
 
 Installs `rooie.exe` to `%USERPROFILE%\.local\bin\` and adds it to user `PATH`.
 
-**Linux:**
+**Linux and macOS:**
 
 ```sh
 curl -fsSL https://rooie.jaisal.in/install.sh | sh
 ```
 
-Installs `rooie` to `~/.local/bin/`. If that directory is not already on `PATH`, the installer prints the line to add it to the shell profile.
+Installs `rooie` to `~/.local/bin/` on Linux and macOS. If that directory is not already on `PATH`, the installer prints the line to add it to the shell profile.
 
-Both scripts fetch the latest GitHub release and verify its SHA-256 checksum. Alternatively, download an archive from the [Releases](https://github.com/ekjaisal/Rooie/releases/latest) page and extract it.
+Both scripts fetch the latest GitHub release, verify its SHA-256 checksum, and install `LICENSE` and `NOTICE` in the platform documentation directory. Alternatively, download an archive from the [Releases](https://github.com/ekjaisal/Rooie/releases/latest) page and extract it.
 
 ## Verification
 
@@ -93,6 +93,7 @@ rooie ask --json "summarise the failing tests" | jq -r .final_output
 Useful commands:
 
 - `rooie status --json` prints configuration and runtime information.
+- `rooie about --json` prints version, copyright, licence, and documentation paths.
 - `rooie doctor` runs local health checks.
 - `rooie models` lists the active provider's models with friendly display names.
 - `rooie provider <name>` selects a configured provider.
