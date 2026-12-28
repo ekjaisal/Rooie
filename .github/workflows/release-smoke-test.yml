@@ -27,6 +27,7 @@ jobs:
     permissions:
       contents: read
     env:
+      GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
       TARGET: ${{ matrix.target }}
     steps:
