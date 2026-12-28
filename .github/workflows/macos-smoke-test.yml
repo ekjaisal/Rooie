@@ -47,8 +47,8 @@ jobs:
         run: |
           set -eux
           cd "$RUNNER_TEMP/release"
-          EXPECTED=$(awk -v target="${TARGET}.tar.gz" '{name=$2; sub(/^\*/, "", name); if (name == target) {print $1}}' SHA256SUMS)
-          ACTUAL=$(shasum -a 256 rooie-*-"${TARGET}".tar.gz | awk '{print $1}')
+          EXPECTED=$(awk -v suffix="-${TARGET}.tar.gz" '{name=$2; sub(/^\*/, "", name); if (length(name) >= length(suffix) && substr(name, length(name) - length(suffix) + 1) == suffix) {print $1; exit}}' SHA256SUMS)
+          ACTUAL=$(shasum -a 256 rooie-*"${TARGET}.tar.gz" | awk '{print $1}')
           echo "expected=$EXPECTED"
           echo "actual=$ACTUAL"
           test -n "$EXPECTED"
@@ -59,7 +59,7 @@ jobs:
         run: |
           set -eux
           mkdir -p "$RUNNER_TEMP/rooie" "$RUNNER_TEMP/home"
-          tar -xzf "$RUNNER_TEMP/release"/rooie-*-"${TARGET}".tar.gz -C "$RUNNER_TEMP/rooie"
+          tar -xzf "$RUNNER_TEMP/release"/rooie-*"${TARGET}.tar.gz" -C "$RUNNER_TEMP/rooie"
           ls -la "$RUNNER_TEMP/rooie"
           test -f "$RUNNER_TEMP/rooie/LICENSE"
           test -f "$RUNNER_TEMP/rooie/NOTICE"
