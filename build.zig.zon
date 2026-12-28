@@ -21,7 +21,7 @@
 
 .{
     .name = .rooie,
-    .version = "0.0.0",
+    .version = "0.1.0",
     .fingerprint = 0xec196ac37d2f6ed5,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{},
