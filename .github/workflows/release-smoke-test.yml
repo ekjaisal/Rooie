@@ -1,0 +1,162 @@
+name: release-smoke-test
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test
+        required: true
+        default: v0.1.188-rc.1
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-26-intel
+            target: macos-x64
+          - runner: macos-26
+            target: macos-arm64
+          - runner: windows-latest
+            target: windows-x64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Show runner and OS
+        shell: bash
+        run: |
+          set -eux
+          uname -a
+          if [ "$RUNNER_OS" = "macOS" ]; then sw_vers; fi
+      - name: Download, verify, and extract
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/release" "$RUNNER_TEMP/rooie" "$RUNNER_TEMP/home"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "rooie-*-${TARGET}.tar.gz" --dir "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS" --dir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          EXPECTED=$(awk -v suffix="-${TARGET}.tar.gz" '{name=$2; sub(/^\*/, "", name); if (length(name) >= length(suffix) && substr(name, length(name) - length(suffix) + 1) == suffix) {print $1; exit}}' SHA256SUMS)
+          ACTUAL=$(shasum -a 256 rooie-*-"${TARGET}.tar.gz" | awk '{print $1}')
+          echo "expected=$EXPECTED"
+          echo "actual=$ACTUAL"
+          test -n "$EXPECTED"
+          test "$EXPECTED" = "$ACTUAL"
+          tar -xzf "$RUNNER_TEMP/release"/rooie-*-"${TARGET}.tar.gz" -C "$RUNNER_TEMP/rooie"
+          ls -la "$RUNNER_TEMP/rooie"
+          test -f "$RUNNER_TEMP/rooie/LICENSE"
+          test -f "$RUNNER_TEMP/rooie/NOTICE"
+          test -f "$RUNNER_TEMP/rooie/rooie"
+          chmod +x "$RUNNER_TEMP/rooie/rooie"
+      - name: Download, verify, and extract on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\release", "$env:RUNNER_TEMP\rooie", "$env:RUNNER_TEMP\home" | Out-Null
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "rooie-*-$($env:TARGET).zip" --dir "$env:RUNNER_TEMP\release"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "SHA256SUMS" --dir "$env:RUNNER_TEMP\release"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = Get-ChildItem "$env:RUNNER_TEMP\release" -Filter "rooie-*-$($env:TARGET).zip" | Select-Object -First 1
+          $sumLine = Select-String -Path "$env:RUNNER_TEMP\release\SHA256SUMS" -Pattern "-$($env:TARGET)\.zip" | Select-Object -First 1
+          if (-not $archive) { throw "archive not found" }
+          if (-not $sumLine) { throw "checksum entry not found" }
+          $expected = ((($sumLine.Line).Trim() -split '\s+')[0]).ToLowerInvariant()
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
+          Write-Host "expected=$expected"
+          Write-Host "actual=$actual"
+          if ($expected -ne $actual) { throw "checksum mismatch" }
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath "$env:RUNNER_TEMP\rooie" -Force
+          Get-ChildItem "$env:RUNNER_TEMP\rooie" | Format-Table Name, Length
+          if (-not (Test-Path "$env:RUNNER_TEMP\rooie\LICENSE" -PathType Leaf)) { throw "LICENSE missing" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\rooie\NOTICE" -PathType Leaf)) { throw "NOTICE missing" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\rooie\rooie.exe" -PathType Leaf)) { throw "rooie.exe missing" }
+      - name: Inspect binary
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eux
+          file "$RUNNER_TEMP/rooie/rooie"
+          ldd "$RUNNER_TEMP/rooie/rooie" || true
+      - name: Inspect binary
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eux
+          file "$RUNNER_TEMP/rooie/rooie"
+          xattr -l "$RUNNER_TEMP/rooie/rooie" || true
+          codesign -dv --verbose=4 "$RUNNER_TEMP/rooie/rooie" || true
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/rooie/rooie" || true
+          spctl --assess --type execute --verbose=4 "$RUNNER_TEMP/rooie/rooie" || true
+      - name: Inspect binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Item "$env:RUNNER_TEMP\rooie\rooie.exe" | Select-Object FullName, Length
+          Get-AuthenticodeSignature "$env:RUNNER_TEMP\rooie\rooie.exe" | Format-List Status, StatusMessage, SignerCertificate
+      - name: Run Rooie smoke tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -eux
+          BIN="$RUNNER_TEMP/rooie/rooie"
+          "$BIN" --version
+          "$BIN" about
+          HOME="$RUNNER_TEMP/home" "$BIN" about --json
+          set +e
+          HOME="$RUNNER_TEMP/home" "$BIN" doctor --json
+          DOCTOR_STATUS=$?
+          HOME="$RUNNER_TEMP/home" "$BIN" status --json
+          STATUS_STATUS=$?
+          set -e
+          echo "doctor_exit=$DOCTOR_STATUS status_exit=$STATUS_STATUS"
+          test "$DOCTOR_STATUS" -le 1
+          test "$STATUS_STATUS" -le 1
+      - name: Run Rooie smoke tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $bin = "$env:RUNNER_TEMP\rooie\rooie.exe"
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin about
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:HOME = "$env:RUNNER_TEMP\home"
+          & $bin about --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin doctor --json
+          $doctorStatus = $LASTEXITCODE
+          & $bin status --json
+          $statusStatus = $LASTEXITCODE
+          Write-Host "doctor_exit=$doctorStatus status_exit=$statusStatus"
+          if ($doctorStatus -gt 1) { throw "doctor exited with $doctorStatus" }
+          if ($statusStatus -gt 1) { throw "status exited with $statusStatus" }
+          exit 0
+      - name: Test macOS quarantine behaviour
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eux
+          cp "$RUNNER_TEMP/rooie/rooie" "$RUNNER_TEMP/rooie-quarantined"
+          chmod +x "$RUNNER_TEMP/rooie-quarantined"
+          xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$RUNNER_TEMP/rooie-quarantined" || true
+          xattr -l "$RUNNER_TEMP/rooie-quarantined" || true
+          set +e
+          "$RUNNER_TEMP/rooie-quarantined" --version
+          QUARANTINE_STATUS=$?
+          set -e
+          echo "quarantined_exit=$QUARANTINE_STATUS"
