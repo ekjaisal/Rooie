@@ -135,6 +135,8 @@ Useful commands:
 
 Rooie is an independent fork of [fx](https://github.com/vercel-labs/fx) by [Vercel Labs](https://vercel.com/labs). It is not affiliated with the upstream project and modifies it significantly. Rooie is written in [Zig](https://ziglang.org). The interface sound recipes are from [cuelume](https://github.com/Danilaa1/cuelume), and the generated Unicode lookup tables use data from the [Unicode Consortium](https://unicode.org). See the [NOTICE](NOTICE) file for upstream and third-party licences and attributions.
 
+The project has benefited significantly from [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)’s assistance with collaborative ideation, code generation, testing, and refactoring, run through [OpenCode](https://opencode.ai) and [Rooie](https://rooie.jaisal.in) itself.
+
 ## License
 
 Copyright © 2026 [Jaisal E. K.](https://jaisal.in)
