@@ -858,7 +858,8 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
             error.OutOfMemory => return error.OutOfMemory,
             else => return err,
         };
-        return resolved;
+        defer alloc.free(resolved);
+        return alloc.dupe(u8, resolved);
     } else if (comptime builtin.os.tag == .macos or builtin.os.tag == .ios) {
         const dir_path = handlePathAlloc(alloc, dir.handle) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

@@ -743,6 +743,49 @@ pub const Store = struct {
         );
         return .discarded;
     }
+    fn discardRecoveryStagedSessionDir(
+        staging_root: *session_log.Root,
+        session_id: []const u8,
+    ) PristineDiscardDisposition {
+        if (staging_root.mode != .writable) {
+            debug_trace.logf(
+                "session",
+                "event=recovery_staging_discard disposition=retained reason=guard_failed",
+                .{},
+            );
+            return .retained;
+        }
+        const sessions = &(staging_root.sessions orelse {
+            debug_trace.logf(
+                "session",
+                "event=recovery_staging_discard disposition=indeterminate stage=sessions_root",
+                .{},
+            );
+            return .indeterminate;
+        });
+        sessions.dir.deleteTree(io_mod.getIo(), session_id) catch |err| {
+            debug_trace.logf(
+                "session",
+                "event=recovery_staging_discard disposition=indeterminate stage=delete err={s}",
+                .{@errorName(err)},
+            );
+            return .indeterminate;
+        };
+        io_mod.syncVerifiedDir(sessions.dir) catch |err| {
+            debug_trace.logf(
+                "session",
+                "event=recovery_staging_discard disposition=indeterminate stage=sync err={s}",
+                .{@errorName(err)},
+            );
+            return .indeterminate;
+        };
+        debug_trace.logf(
+            "session",
+            "event=recovery_staging_discard disposition=discarded",
+            .{},
+        );
+        return .discarded;
+    }
     pub fn discardPristineStartedSession(
         self: Store,
         alloc: Allocator,
@@ -2264,23 +2307,18 @@ pub const Store = struct {
             options,
         );
         var target_owned = true;
-        var target_promoted = false;
         errdefer if (target_owned) {
-            if (target_promoted) {
-                target.deinit(alloc);
-            } else {
-                const disposition = discardRecoveryStagedSession(
-                    &staging_root,
-                    alloc,
-                    &target,
+            const disposition = discardRecoveryStagedSession(
+                &staging_root,
+                alloc,
+                &target,
+            );
+            if (disposition != .discarded) {
+                debug_trace.logf(
+                    "session",
+                    "event=session_recovery_unpublished_target_cleanup disposition={s}",
+                    .{@tagName(disposition)},
                 );
-                if (disposition != .discarded) {
-                    debug_trace.logf(
-                        "session",
-                        "event=session_recovery_unpublished_target_cleanup disposition={s}",
-                        .{@tagName(disposition)},
-                    );
-                }
             }
             target_owned = false;
         };
@@ -2341,6 +2379,8 @@ pub const Store = struct {
             try session_log.copy_conversation_recovery_prefix(alloc, &source.dir, &target.log.dir, boundary);
             if (metadata.?.value.title) |title| _ = try target.renameConversation(alloc, title);
         }
+        target.deinit(alloc);
+        target_owned = false;
         const promotion = self.promoteRecoveryStagedSession(
             &staging_root,
             recovered_id,
@@ -2350,12 +2390,20 @@ pub const Store = struct {
                 "event=session_recovery_target_promotion_failed target={s} err={s}",
                 .{ recovered_id, @errorName(err) },
             );
+            const disposition = discardRecoveryStagedSessionDir(
+                &staging_root,
+                recovered_id,
+            );
+            if (disposition != .discarded) {
+                debug_trace.logf(
+                    "session",
+                    "event=session_recovery_unpublished_target_cleanup disposition={s}",
+                    .{@tagName(disposition)},
+                );
+            }
             return error.SessionRecoveryIndeterminate;
         };
-        target_promoted = true;
         if (promotion == .indeterminate) {
-            target.deinit(alloc);
-            target_owned = false;
             return .{
                 .source_session_id = source_id,
                 .recovered_session_id = recovered_id,
@@ -2364,8 +2412,6 @@ pub const Store = struct {
                 .status = .indeterminate,
             };
         }
-        target.deinit(alloc);
-        target_owned = false;
         var verified = self.loadReadOnly(alloc, recovered_id) catch |err| {
             debug_trace.logf(
                 "session",
@@ -3222,4 +3268,70 @@ fn parseRememberedSessionId(bytes: []const u8) ![]const u8 {
     const id = bytes[0 .. bytes.len - 1];
     validateSessionId(id) catch return error.InvalidRememberedSession;
     return id;
+}
+test "recoverSessionCopy recovers a truncated final event frame" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var store = try Store.initFromHome(alloc, home, home);
+    defer store.deinit(alloc);
+    const source_id = "00000000000000000000000001";
+    var history = [_]session.HistoryTurn{.{ .assistant = .{
+        .user = .{ .text = @constCast("hello") },
+        .assistant = @constCast("world"),
+    } }};
+    const state = session_codec.DurableSessionState{
+        .id = @constCast(source_id),
+        .origin_workspace_root = @constCast(home),
+        .workspace_root = @constCast(home),
+        .created_at_ms = 1,
+        .updated_at_ms = 1,
+        .conversation_language = session.ConversationLanguage.literal("en"),
+        .preferences = .{ .model = @constCast("test"), .effort = .auto, .fast_mode = false },
+        .history = history[0..],
+        .total_input_tokens = 0,
+        .total_output_tokens = 0,
+    };
+    var loaded = try store.startWritableSession(alloc, state);
+    loaded.deinit(alloc);
+    const source_dir = try sessionDirPath(alloc, store.sessions_dir, source_id);
+    defer alloc.free(source_dir);
+    const events_path = try std.fs.path.join(alloc, &.{ source_dir, "events.jsonl" });
+    defer alloc.free(events_path);
+    const zio = io_mod.getIo();
+    const original_bytes = blk: {
+        var file = try std.Io.Dir.openFileAbsolute(zio, events_path, .{});
+        defer file.close(zio);
+        break :blk try io_mod.readFileToEnd(alloc, &file, 1024 * 1024);
+    };
+    defer alloc.free(original_bytes);
+    const partial_frame = "{\"seq\":99,\"timestamp_ms\":1,\"event\":{\"user\":{\"text\":\"partial";
+    {
+        var file = try std.Io.Dir.openFileAbsolute(zio, events_path, .{ .mode = .read_write });
+        defer file.close(zio);
+        const length = try file.length(zio);
+        try file.writePositionalAll(zio, partial_frame, length);
+        try file.sync(zio);
+    }
+    var result = try store.recoverSessionCopy(alloc, source_id, .{});
+    defer result.deinit(alloc);
+    try testing.expectEqual(store_types.SessionRecoveryStatus.recovered, result.status);
+    try testing.expect(!std.mem.eql(u8, result.recovered_session_id, source_id));
+    try testing.expectEqual(@as(usize, 1), result.history_len);
+    const after_bytes = blk: {
+        var file = try std.Io.Dir.openFileAbsolute(zio, events_path, .{});
+        defer file.close(zio);
+        break :blk try io_mod.readFileToEnd(alloc, &file, 1024 * 1024);
+    };
+    defer alloc.free(after_bytes);
+    try testing.expectEqual(original_bytes.len + partial_frame.len, after_bytes.len);
+    try testing.expectEqualSlices(u8, original_bytes, after_bytes[0..original_bytes.len]);
+    try testing.expectEqualStrings(partial_frame, after_bytes[original_bytes.len..]);
+    var recovered = try store.loadReadOnly(alloc, result.recovered_session_id);
+    defer recovered.deinit(alloc);
+    try testing.expectEqualStrings(result.recovered_session_id, recovered.id);
+    try testing.expectEqual(@as(usize, 1), recovered.history.len);
 }

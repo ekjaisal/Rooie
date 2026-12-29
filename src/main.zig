@@ -3179,3 +3179,7 @@ fn handleSigWinchNative(_: std.posix.SIG) callconv(.c) void {
 }
 
 const handle_sigwinch: app_lifecycle.ResizeHandler = handleSigWinchNative;
+
+test {
+    _ = @import("core/session/session_store.zig");
+}
