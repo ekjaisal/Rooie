@@ -3269,7 +3269,7 @@ fn parseRememberedSessionId(bytes: []const u8) ![]const u8 {
     validateSessionId(id) catch return error.InvalidRememberedSession;
     return id;
 }
-test "recoverSessionCopy recovers a truncated final event frame" {
+test "recoverSessionCopy recovers a truncated final event frame and doctor reports it" {
     const testing = std.testing;
     const alloc = testing.allocator;
     var tmp = testing.tmpDir(.{});
@@ -3297,6 +3297,11 @@ test "recoverSessionCopy recovers a truncated final event frame" {
     };
     var loaded = try store.startWritableSession(alloc, state);
     loaded.deinit(alloc);
+    {
+        var healthy_diagnostics = try store.inspectForDoctor(alloc);
+        defer freeDoctorDiagnostics(alloc, &healthy_diagnostics);
+        try testing.expectEqual(@as(usize, 0), healthy_diagnostics.items.len);
+    }
     const source_dir = try sessionDirPath(alloc, store.sessions_dir, source_id);
     defer alloc.free(source_dir);
     const events_path = try std.fs.path.join(alloc, &.{ source_dir, "events.jsonl" });
@@ -3316,6 +3321,13 @@ test "recoverSessionCopy recovers a truncated final event frame" {
         try file.writePositionalAll(zio, partial_frame, length);
         try file.sync(zio);
     }
+    {
+        var corrupt_diagnostics = try store.inspectForDoctor(alloc);
+        defer freeDoctorDiagnostics(alloc, &corrupt_diagnostics);
+        try testing.expectEqual(@as(usize, 1), corrupt_diagnostics.items.len);
+        try testing.expectEqual(store_types.DoctorIssueKind.truncated_final_event_frame, corrupt_diagnostics.items[0].kind);
+        try testing.expectEqualStrings(source_id, corrupt_diagnostics.items[0].session_id);
+    }
     var result = try store.recoverSessionCopy(alloc, source_id, .{});
     defer result.deinit(alloc);
     try testing.expectEqual(store_types.SessionRecoveryStatus.recovered, result.status);
@@ -3334,4 +3346,11 @@ test "recoverSessionCopy recovers a truncated final event frame" {
     defer recovered.deinit(alloc);
     try testing.expectEqualStrings(result.recovered_session_id, recovered.id);
     try testing.expectEqual(@as(usize, 1), recovered.history.len);
+    {
+        var recovered_diagnostics = try store.inspectForDoctor(alloc);
+        defer freeDoctorDiagnostics(alloc, &recovered_diagnostics);
+        try testing.expectEqual(@as(usize, 1), recovered_diagnostics.items.len);
+        try testing.expectEqual(store_types.DoctorIssueKind.truncated_final_event_frame, recovered_diagnostics.items[0].kind);
+        try testing.expectEqualStrings(source_id, recovered_diagnostics.items[0].session_id);
+    }
 }

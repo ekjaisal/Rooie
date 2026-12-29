@@ -176,6 +176,7 @@ pub const DoctorIssueKind = enum {
     commit_watermark_invalid,
     commit_watermark_mismatched,
     canonical_state_invalid,
+    truncated_final_event_frame,
     canonical_log_large,
     canonical_log_compaction_overdue,
     canonical_log_compaction_failed,

@@ -335,6 +335,33 @@ fn appendSessionsCountCheck(
     try appendCheckOwned(checks, alloc, "sessions", .ok, detail);
 }
 
+fn sessionDiagnosticStatus(kind: session_store.DoctorIssueKind) CheckStatus {
+    return switch (kind) {
+        .authority_less_creation_orphan,
+        .authority_transition_pending,
+        .commit_intent_pending,
+        .projection_missing,
+        .projection_stale,
+        .canonical_log_large,
+        .canonical_log_compaction_overdue,
+        .canonical_log_compaction_failed,
+        .cleanup_candidate,
+        .truncated_final_event_frame,
+        => .warn,
+        .invalid_authority_transition,
+        .missing_authority,
+        .invalid_authority,
+        .invalid_commit_intent,
+        .projection_invalid,
+        .commit_watermark_missing,
+        .commit_watermark_invalid,
+        .commit_watermark_mismatched,
+        .canonical_state_invalid,
+        .unsafe_path,
+        => .fail,
+    };
+}
+
 fn appendSessionDiagnosticChecks(
     checks: *std.ArrayList(Check),
     alloc: Allocator,
@@ -374,29 +401,7 @@ fn appendSessionDiagnosticChecks(
             );
             continue;
         }
-        const status: CheckStatus = switch (diagnostic.kind) {
-            .authority_less_creation_orphan,
-            .authority_transition_pending,
-            .commit_intent_pending,
-            .projection_missing,
-            .projection_stale,
-            .canonical_log_large,
-            .canonical_log_compaction_overdue,
-            .canonical_log_compaction_failed,
-            .cleanup_candidate,
-            => .warn,
-            .invalid_authority_transition,
-            .missing_authority,
-            .invalid_authority,
-            .invalid_commit_intent,
-            .projection_invalid,
-            .commit_watermark_missing,
-            .commit_watermark_invalid,
-            .commit_watermark_mismatched,
-            .canonical_state_invalid,
-            .unsafe_path,
-            => .fail,
-        };
+        const status = sessionDiagnosticStatus(diagnostic.kind);
         var recovery_buffer: [512]u8 = undefined;
         const recovery = try recoveryActionForSessionDiagnostic(
             diagnostic.kind,
@@ -462,6 +467,7 @@ fn recoveryActionForSessionDiagnostic(
         .commit_watermark_missing,
         .commit_watermark_invalid,
         .commit_watermark_mismatched,
+        .truncated_final_event_frame,
         => std.fmt.bufPrint(
             buffer,
             "run rooie session recover {s}; it creates a separate resumable copy and leaves the source unchanged",
@@ -667,4 +673,16 @@ fn writeDoctorFixtureFile(dir: std.Io.Dir, sub_path: []const u8, text: []const u
     var file = try dir.createFile(std.testing.io, sub_path, .{});
     defer file.close(std.testing.io);
     try file.writeStreamingAll(std.testing.io, text);
+}
+
+test "doctor reports truncated final event frame with session recover guidance" {
+    const testing = std.testing;
+    try testing.expectEqual(CheckStatus.warn, sessionDiagnosticStatus(.truncated_final_event_frame));
+    var buffer: [512]u8 = undefined;
+    const action = try recoveryActionForSessionDiagnostic(
+        .truncated_final_event_frame,
+        "00000000000000000000000001",
+        &buffer,
+    );
+    try testing.expect(std.mem.indexOf(u8, action, "run rooie session recover 00000000000000000000000001") != null);
 }

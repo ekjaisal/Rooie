@@ -124,6 +124,15 @@ pub fn inspectDoctorSession(
             return;
         };
         state.deinit(alloc);
+        if (try session_log.has_recoverable_truncated_final_event_frame(alloc, session_dir)) {
+            try appendDoctorDiagnostic(
+                diagnostics,
+                alloc,
+                session_id,
+                .truncated_final_event_frame,
+                null,
+            );
+        }
         try inspectDoctorManagedChildren(
             ctx,
             alloc,

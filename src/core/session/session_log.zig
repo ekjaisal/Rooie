@@ -1247,10 +1247,37 @@ pub fn classify_conversation_recovery(alloc: Allocator, dir: *io_mod.VerifiedDir
     return .{ .boundary = scan.boundary, .usage_incomplete = usage_incomplete };
 }
 
+pub fn has_recoverable_truncated_final_event_frame(
+    alloc: Allocator,
+    dir: *io_mod.VerifiedDir,
+) !bool {
+    const has_unterminated_tail = blk: {
+        var file = try openManagedFile(dir, events_file, .read_only);
+        defer file.close(io_mod.getIo());
+        const length = try file.length(io_mod.getIo());
+        if (length == 0) break :blk false;
+        var tail: [1]u8 = undefined;
+        const read = try file.readPositionalAll(io_mod.getIo(), &tail, length - 1);
+        break :blk read == 1 and tail[0] != '\n';
+    };
+    if (!has_unterminated_tail) return false;
+    const scan = scan_conversation_recovery(alloc, dir) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return false,
+    };
+    return scan.truncated_final_frame and !scan.complete;
+}
+
+const ConversationRecoveryScan = struct {
+    boundary: ConversationRecoveryBoundary,
+    complete: bool,
+    truncated_final_frame: bool = false,
+};
+
 fn scan_conversation_recovery(
     alloc: Allocator,
     dir: *io_mod.VerifiedDir,
-) !struct { boundary: ConversationRecoveryBoundary, complete: bool } {
+) !ConversationRecoveryScan {
     var history_buffer: [8192]u8 = undefined;
     var reader = try ConversationHistoryReader.init(alloc, dir, &history_buffer);
     defer reader.deinit();
@@ -1266,13 +1293,18 @@ fn scan_conversation_recovery(
     var offset: u64 = 0;
     var coverage_seq: u64 = 0;
     var coverage_progress: ConversationProgress = .{};
+    var truncated_final_frame = false;
     var buffer: [8192]u8 = undefined;
     var lines = file.reader(io_mod.getIo(), &buffer);
     var coverage_buffer: [8192]u8 = undefined;
     var coverage_lines = file.reader(io_mod.getIo(), &coverage_buffer);
     scan: while (offset < length) {
         const line = session_replay.readBufferedLine(alloc, &lines, length, null) catch |err| switch (err) {
-            error.TruncatedEventFrame, error.EventFrameTooLarge => break,
+            error.TruncatedEventFrame => {
+                truncated_final_frame = true;
+                break;
+            },
+            error.EventFrameTooLarge => break,
             else => return err,
         } orelse break;
         defer alloc.free(line.bytes);
@@ -1323,7 +1355,11 @@ fn scan_conversation_recovery(
     const complete = offset == length and boundary.bytes == length;
     if (!complete and boundary.bytes == 0) return error.SessionRecoveryBoundaryInvalid;
     debug_trace.logf("session", "event=conversation_recovery_boundary source_bytes={d} retained_bytes={d} through_seq={d}", .{ length, boundary.bytes, boundary.seq });
-    return .{ .boundary = boundary, .complete = complete };
+    return .{
+        .boundary = boundary,
+        .complete = complete,
+        .truncated_final_frame = truncated_final_frame,
+    };
 }
 
 pub fn load_conversation_recovery_state(
