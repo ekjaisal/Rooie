@@ -3184,4 +3184,12 @@ test {
     _ = @import("core/session/session_store.zig");
     _ = @import("core/cli/doctor_runtime.zig");
     _ = @import("core/execution/command_runner.zig");
+    _ = @import("core/agent/stream_provider.zig");
+    _ = @import("core/compactor/window.zig");
+    _ = @import("core/compactor/summarize.zig");
+    _ = @import("core/agent/runtime/agent.zig");
+    _ = @import("core/agent/runtime/orchestrator.zig");
+    _ = @import("core/agent/runtime/text_completion.zig");
+    _ = @import("core/shared/gateway_error_format.zig");
+    _ = @import("core/session/session_codec.zig");
 }

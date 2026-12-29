@@ -56,7 +56,7 @@ pub const Call = struct {
 
 pub const CallError = error{ Cancelled, OutOfMemory };
 
-pub const FailureReason = enum { transport, provider, tool_call, incomplete, truncated };
+pub const FailureReason = enum { transport, provider, overflow, tool_call, incomplete, truncated };
 
 pub const Reply = union(enum) {
     text: []u8,
@@ -106,7 +106,10 @@ pub const Summarizer = struct {
             if (primary_error) |err| @errorName(err) else "empty_summary",
         });
         self.fallback_used = fallback;
-        return self.ask(alloc, prompt, fallback);
+        return self.ask(alloc, prompt, fallback) catch |err| switch (err) {
+            error.Cancelled, error.OutOfMemory => err,
+            else => if (primary_error != null and primary_error.? == error.SummaryTooLong) error.SummaryTooLong else err,
+        };
     }
     fn ask(self: *Summarizer, alloc: Allocator, prompt: summarize.Prompt, model_name: []const u8) summarize.ModelError![]u8 {
         const caller = self.caller;
@@ -127,6 +130,10 @@ pub const Summarizer = struct {
         defer alloc.free(failure.detail);
         switch (failure.reason) {
             .transport, .provider => trace.failure(self.trace_ctx, .summary_transport_failed, "model={s} {s}", .{ model_name, failure.detail }),
+            .overflow => {
+                trace.failure(self.trace_ctx, .summary_too_long, "model={s} {s}", .{ model_name, failure.detail });
+                return error.SummaryTooLong;
+            },
             .tool_call => trace.failure(self.trace_ctx, .summary_tool_call_rejected, "model={s}", .{model_name}),
             .incomplete => {
                 trace.failure(self.trace_ctx, .summary_incomplete, "model={s} {s}", .{ model_name, failure.detail });

@@ -640,6 +640,8 @@ fn encodeConversationMetadataWithTitle(
         .ultrafast_mode = if (state.preferences.ultrafast_mode) true else null,
         .title = title,
         .subagent_child = state.subagent_child,
+        .learned_context_window = state.learned_context_window,
+        .last_taken_request = state.last_taken_request,
     });
 }
 
@@ -1177,6 +1179,35 @@ fn load_conversation_state_at_boundary(
         metadata.value.conversation_language,
     ) catch return error.InvalidSessionMetadata;
     const provider = metadata.value.provider;
+    const learned_context_window = if (metadata.value.learned_context_window) |value| blk: {
+        const learned_provider = try alloc.dupe(u8, value.provider);
+        errdefer alloc.free(learned_provider);
+        const learned_model = try alloc.dupe(u8, value.model);
+        break :blk session_codec.LearnedContextWindow{
+            .provider = learned_provider,
+            .model = learned_model,
+            .tokens = value.tokens,
+        };
+    } else null;
+    errdefer if (learned_context_window) |value| {
+        if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+        alloc.free(@constCast(value.model));
+    };
+    const last_taken_request = if (metadata.value.last_taken_request) |value| blk: {
+        const taken_provider = try alloc.dupe(u8, value.provider);
+        errdefer alloc.free(taken_provider);
+        const taken_model = try alloc.dupe(u8, value.model);
+        break :blk session_codec.TakenRequestState{
+            .provider = taken_provider,
+            .model = taken_model,
+            .serialized_bytes = value.serialized_bytes,
+            .estimated_tokens = value.estimated_tokens,
+        };
+    } else null;
+    errdefer if (last_taken_request) |value| {
+        if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+        alloc.free(@constCast(value.model));
+    };
     const effort = types.ReasoningEffort.parse(metadata.value.effort) orelse
         return error.InvalidSessionMetadata;
     return .{
@@ -1201,6 +1232,8 @@ fn load_conversation_state_at_boundary(
         .last_subagent_work_id = last_work_id,
         .usage = usage,
         .recovery_checkpoint = recovery_checkpoint,
+        .learned_context_window = learned_context_window,
+        .last_taken_request = last_taken_request,
         .subagent_child = metadata.value.subagent_child,
     };
 }
@@ -2704,6 +2737,31 @@ pub const WritableSessionDir = struct {
     }
 };
 
+fn learnedContextWindowEqual(
+    first: ?session_codec.LearnedContextWindow,
+    second: ?session_codec.LearnedContextWindow,
+) bool {
+    if (first == null or second == null) return first == null and second == null;
+    const a = first.?;
+    const b = second.?;
+    return std.mem.eql(u8, a.provider, b.provider) and
+        a.tokens == b.tokens and
+        std.mem.eql(u8, a.model, b.model);
+}
+
+fn takenRequestStateEqual(
+    first: ?session_codec.TakenRequestState,
+    second: ?session_codec.TakenRequestState,
+) bool {
+    if (first == null or second == null) return first == null and second == null;
+    const a = first.?;
+    const b = second.?;
+    return std.mem.eql(u8, a.provider, b.provider) and
+        a.serialized_bytes == b.serialized_bytes and
+        a.estimated_tokens == b.estimated_tokens and
+        std.mem.eql(u8, a.model, b.model);
+}
+
 pub const LoadedWritableSession = struct {
     pub const ExternalPromptOrigin = enum {
         root,
@@ -2803,6 +2861,8 @@ pub const LoadedWritableSession = struct {
             .ultrafast_mode = metadata.value.ultrafast_mode,
             .title = title,
             .subagent_child = metadata.value.subagent_child,
+            .learned_context_window = metadata.value.learned_context_window,
+            .last_taken_request = metadata.value.last_taken_request,
         });
         defer alloc.free(encoded);
         io_mod.durableReplaceVerified(
@@ -2812,6 +2872,62 @@ pub const LoadedWritableSession = struct {
             encoded,
         ) catch |err| return self.recordWriteFailure(err);
         return true;
+    }
+    pub fn syncContextLearning(
+        self: *LoadedWritableSession,
+        alloc: Allocator,
+        learned: ?session_codec.LearnedContextWindow,
+        taken: ?session_codec.TakenRequestState,
+    ) !void {
+        try self.requireWritable();
+        if (learnedContextWindowEqual(self.state.learned_context_window, learned) and
+            takenRequestStateEqual(self.state.last_taken_request, taken))
+        {
+            return;
+        }
+        const learned_copy = if (learned) |value| blk: {
+            const provider = try alloc.dupe(u8, value.provider);
+            errdefer alloc.free(provider);
+            const learned_model = try alloc.dupe(u8, value.model);
+            break :blk session_codec.LearnedContextWindow{
+                .provider = provider,
+                .model = learned_model,
+                .tokens = value.tokens,
+            };
+        } else null;
+        errdefer if (learned_copy) |value| {
+            if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+            alloc.free(@constCast(value.model));
+        };
+        const taken_copy = if (taken) |value| blk: {
+            const provider = try alloc.dupe(u8, value.provider);
+            errdefer alloc.free(provider);
+            const taken_model = try alloc.dupe(u8, value.model);
+            break :blk session_codec.TakenRequestState{
+                .provider = provider,
+                .model = taken_model,
+                .serialized_bytes = value.serialized_bytes,
+                .estimated_tokens = value.estimated_tokens,
+            };
+        } else null;
+        errdefer if (taken_copy) |value| {
+            if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+            alloc.free(@constCast(value.model));
+        };
+        var proposed = self.state;
+        proposed.learned_context_window = learned_copy;
+        proposed.last_taken_request = taken_copy;
+        try writeConversationMetadata(alloc, &self.log.dir, proposed);
+        if (self.state.learned_context_window) |value| {
+            if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+            alloc.free(@constCast(value.model));
+        }
+        if (self.state.last_taken_request) |value| {
+            if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+            alloc.free(@constCast(value.model));
+        }
+        self.state.learned_context_window = learned_copy;
+        self.state.last_taken_request = taken_copy;
     }
     pub fn conversationTitle(
         self: *LoadedWritableSession,
@@ -3626,6 +3742,8 @@ fn createNativeSession(
         .ultrafast_mode = if (initial_state.preferences.ultrafast_mode) true else null,
         .title = if (display.present) display.title else null,
         .subagent_child = initial_state.subagent_child,
+        .learned_context_window = initial_state.learned_context_window,
+        .last_taken_request = initial_state.last_taken_request,
     });
     errdefer conversation_writer.deinit();
     for (initial_state.history) |turn| {

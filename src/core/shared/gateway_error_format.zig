@@ -153,6 +153,49 @@ fn formatParsedHttpMessage(
     return out.toOwnedSlice();
 }
 
+const out_of_credits_codes = [_][]const u8{ "insufficient_quota", "credit_card_required", "insufficient_funds" };
+
+pub fn namesOutOfCredits(alloc: Allocator, detail: []const u8) bool {
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, detail, .{}) catch return false;
+    defer parsed.deinit();
+    const root = objectValue(parsed.value) orelse return false;
+    const error_object = objectValue(root.get("error") orelse return false) orelse return false;
+    const code = stringField(error_object, "code") orelse stringField(error_object, "type") orelse return false;
+    for (out_of_credits_codes) |known| {
+        if (std.mem.eql(u8, code, known)) return true;
+    }
+    return false;
+}
+
+/// What an error body's message says when it gives no reason: nothing, or
+/// only the words of HTTP 400 itself.
+const no_cause_messages = [_][]const u8{ "", "Bad Request" };
+/// The AI SDK names its error before the provider's message.
+const sdk_error_prefix = "AI_APICallError:";
+
+/// Whether an HTTP error body gives no reason for the refusal: a JSON body
+/// whose `error.message` is missing or says only what the status does, or a
+/// plain text body that says no more. Some providers refuse a request past
+/// their context window this way.
+pub fn namesNoCause(alloc: Allocator, detail: []const u8) bool {
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, detail, .{}) catch return saysOnlyTheStatus(detail);
+    defer parsed.deinit();
+    const root = objectValue(parsed.value) orelse return false;
+    const error_object = objectValue(root.get("error") orelse return false) orelse return false;
+    return saysOnlyTheStatus(stringField(error_object, "message") orelse "");
+}
+
+/// Whether `message` says nothing more than HTTP 400 itself, once the AI
+/// SDK's name for its error is off.
+fn saysOnlyTheStatus(message: []const u8) bool {
+    var text = std.mem.trim(u8, message, " \t\r\n");
+    if (std.mem.startsWith(u8, text, sdk_error_prefix)) text = std.mem.trim(u8, text[sdk_error_prefix.len..], " \t\r\n");
+    for (no_cause_messages) |bare| {
+        if (std.ascii.eqlIgnoreCase(text, bare)) return true;
+    }
+    return false;
+}
+
 pub fn formatMarkedLine(alloc: Allocator, marker_prefix: []const u8, message: []const u8, cols: u16) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
@@ -352,4 +395,54 @@ fn trimBreakWhitespace(text: []const u8) []const u8 {
     var index: usize = 0;
     while (index < text.len and (text[index] == ' ' or text[index] == '\t')) : (index += 1) {}
     return text[index..];
+}
+
+test "namesNoCause reads only a refusal that gives no reason" {
+    const alloc = std.testing.allocator;
+    try std.testing.expect(namesNoCause(alloc,
+        \\{"error":{"message":"Bad Request","type":"AI_APICallError","param":{"statusCode":400}}}
+    ));
+    try std.testing.expect(namesNoCause(alloc,
+        \\{"error":{"message":"AI_APICallError: Bad Request"}}
+    ));
+    try std.testing.expect(namesNoCause(alloc,
+        \\{"error":{"type":"invalid_request_error"}}
+    ));
+    try std.testing.expect(namesNoCause(alloc,
+        \\{"error":{"message":"  "}}
+    ));
+    try std.testing.expect(namesNoCause(alloc, "Bad Request"));
+    try std.testing.expect(namesNoCause(alloc, " bad request\n"));
+    try std.testing.expect(namesNoCause(alloc, "AI_APICallError: Bad Request"));
+    try std.testing.expect(namesNoCause(alloc, ""));
+    try std.testing.expect(!namesNoCause(alloc,
+        \\{"error":{"message":"refused for the test"}}
+    ));
+    try std.testing.expect(!namesNoCause(alloc,
+        \\{"error":{"message":"Bad Request: invalid tool schema"}}
+    ));
+    try std.testing.expect(!namesNoCause(alloc, "Bad Request: prompt has an unsupported part"));
+    try std.testing.expect(!namesNoCause(alloc, "<html><body>400 Bad Request</body></html>"));
+    try std.testing.expect(!namesNoCause(alloc, "\"Bad Request\""));
+    try std.testing.expect(!namesNoCause(alloc,
+        \\{"error":"Bad Request"}
+    ));
+}
+
+test "namesOutOfCredits reads only credits and quota codes" {
+    const alloc = std.testing.allocator;
+    try std.testing.expect(namesOutOfCredits(alloc,
+        \\{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}
+    ));
+    try std.testing.expect(namesOutOfCredits(alloc,
+        \\{"error":{"message":"AI Gateway requires a positive credit balance.","type":"insufficient_funds"}}
+    ));
+    try std.testing.expect(namesOutOfCredits(alloc,
+        \\{"error":{"type":"insufficient_quota","message":"You exceeded your current quota."}}
+    ));
+    try std.testing.expect(!namesOutOfCredits(alloc,
+        \\{"error":{"code":"invalid_api_key","message":"Bad key."}}
+    ));
+    try std.testing.expect(!namesOutOfCredits(alloc, "credit_card_required"));
+    try std.testing.expect(!namesOutOfCredits(alloc, ""));
 }

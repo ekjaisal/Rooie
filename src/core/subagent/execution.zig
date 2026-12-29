@@ -23,6 +23,7 @@ const managed_execution = @import("../execution/managed_execution.zig");
 const permission_request = @import("../permissions/permission_request.zig");
 const permission_prompter = @import("../permissions/permission_prompter.zig");
 const runtime_deps = @import("../agent/runtime/deps.zig");
+const runtime_agent = @import("../agent/runtime/agent.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
 const authority_mod = @import("authority.zig");
 const approval_registry_mod = @import("approval_registry.zig");
@@ -141,6 +142,7 @@ pub const TurnContext = struct {
             loaded.state.history,
             loaded.state.permission_state,
         );
+        restoreContextLearning(&runtime.agent, &loaded.state);
         loaded.releaseHydrationHistory(alloc);
         return .{
             .alloc = alloc,
@@ -434,6 +436,7 @@ pub const TurnContext = struct {
             else => return error.SessionCommitFailed,
         };
         self.runtime.commitPreparedHistoryEntry(self.alloc, prepared);
+        persistContextLearning(&self.runtime.agent, self.alloc, loaded);
         prepared_owned = false;
     }
     pub fn commitContextCompaction(
@@ -501,6 +504,51 @@ pub const TurnContext = struct {
     }
 };
 
+fn restoreContextLearning(
+    agent: *runtime_agent.Agent,
+    state: *const session_codec.DurableSessionState,
+) void {
+    const learned: ?runtime_agent.SavedLearnedWindow = if (state.learned_context_window) |value| blk: {
+        const tokens = std.math.cast(usize, value.tokens) orelse break :blk null;
+        break :blk .{
+            .provider_label = value.provider,
+            .model = value.model,
+            .tokens = tokens,
+        };
+    } else null;
+    const taken: ?runtime_agent.SavedTakenRequest = if (state.last_taken_request) |value| blk: {
+        const serialized_bytes = std.math.cast(usize, value.serialized_bytes) orelse break :blk null;
+        const estimated_tokens = std.math.cast(usize, value.estimated_tokens) orelse break :blk null;
+        break :blk .{
+            .provider_label = value.provider,
+            .model = value.model,
+            .serialized_bytes = serialized_bytes,
+            .estimated_tokens = estimated_tokens,
+        };
+    } else null;
+    agent.restoreSavedContextState(learned, taken);
+}
+
+fn persistContextLearning(
+    agent: *const runtime_agent.Agent,
+    alloc: Allocator,
+    loaded: *session_store.LoadedWritableSession,
+) void {
+    const learned: ?session_codec.LearnedContextWindow = if (agent.savedLearnedContextWindow()) |value| .{
+        .provider = value.provider_label,
+        .model = value.model,
+        .tokens = @intCast(value.tokens),
+    } else null;
+    const taken: ?session_codec.TakenRequestState = if (agent.savedLastTakenRequest()) |value| .{
+        .provider = value.provider_label,
+        .model = value.model,
+        .serialized_bytes = @intCast(value.serialized_bytes),
+        .estimated_tokens = @intCast(value.estimated_tokens),
+    } else null;
+    loaded.syncContextLearning(alloc, learned, taken) catch |err| {
+        debug_trace.logf("session", "subagent context learning not persisted err={s}", .{@errorName(err)});
+    };
+}
 
 pub fn failureDiagnosticValue(code: []const u8, detail: []const u8) types.ModelFailureDiagnostic {
     const max_bytes = types.ModelFailureDiagnostic.max_bytes;

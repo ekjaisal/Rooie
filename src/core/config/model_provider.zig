@@ -98,6 +98,19 @@ pub const NameKey = struct {
     }
 };
 
+pub const max_route_key_bytes = configured_provider.max_id_bytes + 1 + configured_provider.max_model_bytes;
+
+pub fn routeKey(alloc: std.mem.Allocator, provider: ProviderId, model: []const u8) std.mem.Allocator.Error![]const u8 {
+    return std.mem.concat(alloc, u8, &.{ provider.label(), "\x00", model });
+}
+
+pub fn routeKeyMatches(route: []const u8, provider_label: []const u8, model: []const u8) bool {
+    return route.len == provider_label.len + 1 + model.len and
+        std.mem.startsWith(u8, route, provider_label) and
+        route[provider_label.len] == 0 and
+        std.mem.endsWith(u8, route, model);
+}
+
 pub const ProviderSelection = struct {
     provider: ProviderId,
     model: []const u8,

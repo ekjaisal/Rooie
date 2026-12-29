@@ -26,6 +26,7 @@ const session_usage = @import("../../session/session_usage.zig");
 const model_capabilities = @import("../../config/model_capabilities.zig");
 const model_provider = @import("../../config/model_provider.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
+const gateway_error_format = @import("../../shared/gateway_error_format.zig");
 const text_utils = @import("../../shared/text_utils.zig");
 const types = @import("../../shared/types.zig");
 
@@ -48,7 +49,19 @@ pub const Request = struct {
     user: []const u8,
     conversation: ?agent_stream_provider.RequestData = null,
     usage_out: ?*types.Usage = null,
+    window_unknown: bool = false,
+    last_taken_bytes: ?usize = null,
 };
+
+fn requestTextBytes(request: Request) usize {
+    var bytes = request.system.len + request.user.len;
+    if (request.conversation) |sent| {
+        for (sent.messages) |message| {
+            if (message.content) |content| bytes += content.len;
+        }
+    }
+    return bytes;
+}
 
 pub const Reason = enum {
     transport,
@@ -60,7 +73,7 @@ pub const Reason = enum {
 
 pub const Outcome = union(enum) {
     text: []u8,
-    failed: struct { reason: Reason, detail: []u8 },
+    failed: struct { reason: Reason, detail: []u8, context_overflow: bool = false },
 };
 
 pub const Error = error{ Cancelled, OutOfMemory };
@@ -118,11 +131,21 @@ pub fn complete(alloc: Allocator, request: Request) Error!Outcome {
     if (request.cancel_flag.load(.seq_cst)) return error.Cancelled;
     const completion = switch (streamed) {
         .failed => |failure| {
-            const masked = text_utils.maskSecrets(alloc, failure.detail orelse "") catch return error.OutOfMemory;
-            defer alloc.free(masked);
+            const raw_detail = failure.detail orelse "";
+            const masked = text_utils.maskSecrets(alloc, raw_detail) catch return error.OutOfMemory;
+            defer if (masked.ptr != raw_detail.ptr) alloc.free(masked);
             var detail_buf: [512]u8 = undefined;
             const safe_detail = debug_trace.preview(debug_trace.terminalPreview(&detail_buf, masked), 240);
-            return failed(alloc, .provider, "kind={s} detail={s}", .{ @tagName(failure.kind), safe_detail });
+            var outcome = try failed(alloc, .provider, "kind={s} detail={s}", .{ @tagName(failure.kind), safe_detail });
+            outcome.failed.context_overflow = agent_stream_provider.isContextOverflow(failure) or
+                agent_stream_provider.refusedForLength(failure, .{
+                    .names_no_cause = gateway_error_format.namesNoCause(alloc, failure.detail orelse ""),
+                    .window_unknown = request.window_unknown,
+                    .request_bytes = requestTextBytes(request),
+                    .last_taken_bytes = request.last_taken_bytes,
+                    .out_of_credits = gateway_error_format.namesOutOfCredits(alloc, failure.detail orelse ""),
+                });
+            return outcome;
         },
         .completed => |completed| completed.completion,
     };
@@ -189,6 +212,7 @@ pub const CompactorCaller = struct {
     usage: ?*session_usage.Usage = null,
     usage_allocator: Allocator = std.heap.c_allocator,
     conversation: ?agent_stream_provider.RequestData = null,
+    last_taken_bytes: ?usize = null,
     pub fn caller(self: *CompactorCaller) compactor.ModelCaller {
         return .{
             .context = self,
@@ -238,6 +262,8 @@ pub const CompactorCaller = struct {
             .user = call.user,
             .conversation = conversation,
             .usage_out = &usage,
+            .window_unknown = self.capabilities_fn(self.capabilities_context, call.model).context_window == null,
+            .last_taken_bytes = if (own) self.last_taken_bytes else null,
         });
         compactor.traceLog(false, "compaction model call model={s} after_conversation={} input_tokens={any} cache_read_tokens={any} cache_write_tokens={any} output_tokens={any}", .{
             call.model,               call.after_conversation, usage.input_tokens, usage.cache_read_tokens,
@@ -246,7 +272,7 @@ pub const CompactorCaller = struct {
         return switch (outcome) {
             .text => |text| .{ .text = text },
             .failed => |failure| .{ .failed = .{
-                .reason = switch (failure.reason) {
+                .reason = if (failure.context_overflow) .overflow else switch (failure.reason) {
                     .transport => .transport,
                     .provider => .provider,
                     .tool_call => .tool_call,
@@ -258,3 +284,61 @@ pub const CompactorCaller = struct {
         };
     }
 };
+
+test "a summary refused with no cause reads as overflow only when it outgrew what the model took and its window is unknown" {
+    const testing = std.testing;
+    const Fake = struct {
+        detail: []const u8,
+        fn stream(raw: ?*anyopaque, alloc: Allocator, request: agent_stream_provider.ModelRequest) !runtime_gateway_step.StreamResult {
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            try request.admission.admit();
+            return .{ .failed = .{ .kind = .invalid_request, .detail = try alloc.dupe(u8, self.detail), .ownership = .owned } };
+        }
+    };
+    const summary_text = "word " ** 2000;
+    const Case = struct {
+        name: []const u8,
+        detail: []const u8 = "{\"error\":{\"message\":\"Bad Request\"}}",
+        window_unknown: bool = true,
+        last_taken_bytes: ?usize = 1_000,
+        expected_overflow: bool = true,
+    };
+    const cases = [_]Case{
+        .{ .name = "outgrew what the model took" },
+        .{ .name = "plain text Bad Request", .detail = "Bad Request" },
+        .{ .name = "no larger than what the model took", .last_taken_bytes = 1_000_000, .expected_overflow = false },
+        .{ .name = "nothing known to have worked", .last_taken_bytes = null, .expected_overflow = false },
+        .{ .name = "known context window", .window_unknown = false, .expected_overflow = false },
+        .{ .name = "invalid tool schema", .detail = "{\"error\":{\"message\":\"Bad Request: invalid tool schema\"}}", .expected_overflow = false },
+        .{ .name = "bad parameter", .detail = "{\"error\":{\"message\":\"Invalid value for parameter temperature\",\"type\":\"invalid_request_error\"}}", .expected_overflow = false },
+    };
+    var cancel = std.atomic.Value(bool).init(false);
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+        var fake = Fake{ .detail = case.detail };
+        const outcome = try complete(testing.allocator, .{
+            .stream_provider = .{ .context = &fake, .stream_fn = Fake.stream },
+            .credential = .{ .direct = .{} },
+            .model = "private/model",
+            .retry_count = 0,
+            .cancel_flag = &cancel,
+            .max_bytes = 1024,
+            .trace_ctx = .{},
+            .system = "Summarize.",
+            .user = summary_text,
+            .window_unknown = case.window_unknown,
+            .last_taken_bytes = case.last_taken_bytes,
+        });
+        switch (outcome) {
+            .text => |text| {
+                testing.allocator.free(text);
+                return error.TestUnexpectedResult;
+            },
+            .failed => |failure| {
+                defer testing.allocator.free(failure.detail);
+                try testing.expectEqual(Reason.provider, failure.reason);
+                try testing.expectEqual(case.expected_overflow, failure.context_overflow);
+            },
+        }
+    }
+}

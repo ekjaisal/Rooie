@@ -55,6 +55,7 @@ pub const Kind = enum {
     summary_incomplete,
     summary_tool_call_rejected,
     summary_truncated,
+    summary_too_long,
     source_checkpointed,
     transaction_failed,
     credential_unauthorized,

@@ -631,6 +631,7 @@ pub const SessionRuntime = struct {
         self.clearPermissionState(alloc);
         self.clearHistory(alloc);
         self.clearContextNotices();
+        self.agent.clearContextLearning();
         self.setConversationLanguage(ConversationLanguage.default());
         self.has_stale_shell_handles = false;
     }

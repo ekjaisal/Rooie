@@ -112,6 +112,63 @@ const ask_presentation = @import("../../ui/ask_presentation.zig");
 const url_opener = @import("../hosts/url_opener.zig");
 
 const Allocator = std.mem.Allocator;
+
+const AgentContextLearning = struct {
+    learned: ?session_codec.LearnedContextWindow = null,
+    taken: ?session_codec.TakenRequestState = null,
+};
+
+fn contextLearningFromAgent(agent: *const agent_runtime.Agent) AgentContextLearning {
+    return .{
+        .learned = if (agent.savedLearnedContextWindow()) |value| .{
+            .provider = value.provider_label,
+            .model = value.model,
+            .tokens = @intCast(value.tokens),
+        } else null,
+        .taken = if (agent.savedLastTakenRequest()) |value| .{
+            .provider = value.provider_label,
+            .model = value.model,
+            .serialized_bytes = @intCast(value.serialized_bytes),
+            .estimated_tokens = @intCast(value.estimated_tokens),
+        } else null,
+    };
+}
+
+fn restoreContextLearning(
+    agent: *agent_runtime.Agent,
+    state: *const session_codec.DurableSessionState,
+) void {
+    const learned: ?agent_runtime.SavedLearnedWindow = if (state.learned_context_window) |value| blk: {
+        const tokens = std.math.cast(usize, value.tokens) orelse break :blk null;
+        break :blk .{
+            .provider_label = value.provider,
+            .model = value.model,
+            .tokens = tokens,
+        };
+    } else null;
+    const taken: ?agent_runtime.SavedTakenRequest = if (state.last_taken_request) |value| blk: {
+        const serialized_bytes = std.math.cast(usize, value.serialized_bytes) orelse break :blk null;
+        const estimated_tokens = std.math.cast(usize, value.estimated_tokens) orelse break :blk null;
+        break :blk .{
+            .provider_label = value.provider,
+            .model = value.model,
+            .serialized_bytes = serialized_bytes,
+            .estimated_tokens = estimated_tokens,
+        };
+    } else null;
+    agent.restoreSavedContextState(learned, taken);
+}
+
+fn persistContextLearning(
+    agent: *const agent_runtime.Agent,
+    alloc: Allocator,
+    writable: *session_store.LoadedWritableSession,
+) void {
+    const context = contextLearningFromAgent(agent);
+    writable.syncContextLearning(alloc, context.learned, context.taken) catch |err| {
+        debug_trace.logf("session", "ask context learning not persisted err={s}", .{@errorName(err)});
+    };
+}
 const ChatMessage = types.ChatMessage;
 const HistoryTurn = types.HistoryTurn;
 const ImageAttachment = types.ImageAttachment;
@@ -931,6 +988,7 @@ const AskContext = struct {
                 writable.state.history,
                 writable.state.permission_state,
             );
+            restoreContextLearning(&self.session.agent, &writable.state);
             updateStaleShellHandles(self, writable.state.history);
             writable.releaseHydrationHistory(self.alloc);
             if (writable.state.usage) |usage| {
@@ -3002,6 +3060,7 @@ fn propagateHistoryTurn(raw_ctx: *anyopaque, turn: HistoryTurn) !void {
     ctx.session.commitPreparedHistoryEntry(ctx.alloc, prepared);
     prepared_owned = false;
     ctx.prompt_snapshot_committed = true;
+    persistContextLearning(&ctx.session.agent, ctx.alloc, writable);
 }
 
 fn commitContextCompaction(

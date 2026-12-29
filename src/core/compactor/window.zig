@@ -115,8 +115,13 @@ fn percentOf(tokens: usize, percent: usize) usize {
 fn usableInputTokens(capabilities: model_capabilities.Capabilities) ?usize {
     const context_window = capabilities.context_window orelse return null;
     const context_tokens: usize = @intCast(context_window);
-    const output_tokens: usize = model_capabilities.requestOutputTokens(capabilities) orelse return context_tokens;
+    const output_tokens: usize = model_capabilities.requestOutputTokens(capabilities) orelse
+        replyRoomWithoutOutputLimit(context_window);
     return context_tokens - output_tokens;
+}
+
+fn replyRoomWithoutOutputLimit(context_window: u32) usize {
+    return @min(65_536, @as(usize, context_window / 8));
 }
 
 const textTokens = token_estimate.textTokens;
@@ -297,6 +302,33 @@ fn split(
         .kept_tokens = kept_tokens,
         .kept_used = recent.tokens,
     };
+}
+
+test "a model without an output limit keeps room for the reply" {
+    try testing.expectEqual(@as(?usize, 32_000 - 4_000), usableInputTokens(.{ .context_window = 32_000 }));
+    try testing.expectEqual(@as(?usize, 131_072 - 16_384), usableInputTokens(.{ .context_window = 131_072 }));
+    try testing.expectEqual(@as(?usize, 1_000_000 - 65_536), usableInputTokens(.{ .context_window = 1_000_000 }));
+    var previous: usize = 0;
+    var window: u32 = 8_000;
+    while (window <= 2_000_000) : (window += 8_000) {
+        const usable = usableInputTokens(.{ .context_window = window }).?;
+        try testing.expect(usable >= previous);
+        try testing.expect(usable < window);
+        previous = usable;
+    }
+    var size = Size.of(.{ .context_window = 131_072 }, 80);
+    size.request_tokens = 110_000;
+    try testing.expectEqual(@as(?usize, 131_072 - 16_384), size.usable_tokens);
+    const room = size.roomAfterConversation() orelse 0;
+    try testing.expect(131_072 - 110_000 - room >= 16_384);
+    try testing.expect(size.summaryRequestTokens() <= 131_072 - 16_384);
+}
+
+test "a model with an output limit keeps its reserved limit" {
+    try testing.expectEqual(@as(?usize, 202_800 - 131_100), usableInputTokens(.{ .context_window = 202_800, .max_output_tokens = 131_100 }));
+    try testing.expectEqual(@as(?usize, 200_000 - 128_000), usableInputTokens(.{ .context_window = 200_000, .max_output_tokens = 128_000 }));
+    try testing.expectEqual(@as(?usize, 128_000 - 16_000), usableInputTokens(.{ .context_window = 128_000, .max_output_tokens = 128_000 }));
+    try testing.expectEqual(@as(?usize, 1_000_000 - 128_000), usableInputTokens(.{ .context_window = 1_000_000, .max_output_tokens = 128_000 }));
 }
 
 const testing = std.testing;

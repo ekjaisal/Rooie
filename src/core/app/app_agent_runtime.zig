@@ -1022,6 +1022,7 @@ pub fn Runtime(comptime App: type) type {
                 .capabilities_fn = deps.available_model_capabilities,
                 .usage = deps.usage,
                 .usage_allocator = deps.usage_allocator,
+                .last_taken_bytes = app.session.agent.lastTakenRequestBytes(job.provider.label(), job.model),
             };
             const result = agent_runtime.compactContext(arena, &deps, .{
                 .operation_id = operation_id,
@@ -1029,7 +1030,7 @@ pub fn Runtime(comptime App: type) type {
                 .compactor = .{
                     .history = job.history,
                     .append_messages = session_runtime.appendHistoryChatMessages,
-                    .size = agent_runtime.compactionSize(&app.session.agent, capabilities, settings.auto_compact_percent, job.model),
+                    .size = agent_runtime.compactionSizeForRoute(&app.session.agent, capabilities, settings.auto_compact_percent, job.provider, job.model),
                     .caller = summary_model.caller(),
                     .records = if (app_session_runtime.Runtime(App).childCapability(app)) |capability| result_store.compactorStore(capability) else null,
                     .cancel_flag = &app.worker.worker_cancel_requested,

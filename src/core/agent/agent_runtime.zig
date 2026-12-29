@@ -31,6 +31,8 @@ const runtime_tool_contracts = @import("runtime/tool_contracts.zig");
 
 pub const ToolExecutionStatus = runtime_tool_contracts.ToolExecutionStatus;
 pub const Agent = runtime_agent.Agent;
+pub const SavedLearnedWindow = runtime_agent.SavedLearnedWindow;
+pub const SavedTakenRequest = runtime_agent.SavedTakenRequest;
 pub const checkpoint = runtime_checkpoint;
 pub const DeferredToolCompletion = runtime_tool_contracts.DeferredToolCompletion;
 pub const TransportPublicationOutcome = runtime_tool_contracts.TransportPublicationOutcome;
@@ -61,6 +63,7 @@ pub const Config = runtime_config.Config;
 pub const processAgentPrompt = runtime_orchestrator.processAgentPrompt;
 pub const compactContext = runtime_orchestrator.compactContext;
 pub const compactionSize = runtime_orchestrator.compactionSize;
+pub const compactionSizeForRoute = runtime_orchestrator.compactionSizeForRoute;
 pub const CompactorCaller = @import("runtime/text_completion.zig").CompactorCaller;
 pub const persistedStatusForCurrentRooieLocalResult = runtime_execution_memory.persistedStatusForCurrentRooieLocalResult;
 pub const classifyProviderExecutedResultStatus = runtime_execution_memory.classifyProviderExecutedResultStatus;

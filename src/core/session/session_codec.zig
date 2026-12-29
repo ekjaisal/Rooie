@@ -80,6 +80,19 @@ pub fn parse_preferences(alloc: Allocator, value: std.json.Value) !DurableSessio
     return .{ .provider = provider, .model = try alloc.dupe(u8, model), .effort = effort, .fast_mode = fast_mode, .ultrafast_mode = ultrafast_mode };
 }
 
+pub const LearnedContextWindow = struct {
+    provider: []const u8 = "",
+    model: []const u8,
+    tokens: u64,
+};
+
+pub const TakenRequestState = struct {
+    provider: []const u8 = "",
+    model: []const u8,
+    serialized_bytes: u64,
+    estimated_tokens: u64,
+};
+
 pub const RecoveryToolState = enum {
     none,
     proven_unexecuted,
@@ -184,6 +197,8 @@ pub const DurableSessionState = struct {
     subagent_child: bool = false,
     usage: ?session_usage.Snapshot = null,
     recovery_checkpoint: ?RecoveryCheckpoint = null,
+    learned_context_window: ?LearnedContextWindow = null,
+    last_taken_request: ?TakenRequestState = null,
     pub fn deinit(self: *DurableSessionState, alloc: Allocator) void {
         alloc.free(self.id);
         alloc.free(self.origin_workspace_root);
@@ -193,6 +208,7 @@ pub const DurableSessionState = struct {
         self.permission_state.deinit(alloc);
         if (self.last_subagent_work_id) |id| alloc.free(id);
         if (self.usage) |*usage| usage.deinit(alloc);
+        freeContextLearning(alloc, &self.learned_context_window, &self.last_taken_request);
         if (self.recovery_checkpoint) |*checkpoint| checkpoint.deinit(alloc);
         self.* = undefined;
     }
@@ -224,6 +240,16 @@ pub const DurableSessionState = struct {
             try checkpoint.dupe(alloc)
         else
             null;
+        const learned_context_window = if (self.learned_context_window) |value|
+            try dupeLearnedContextWindow(alloc, value)
+        else
+            null;
+        errdefer if (learned_context_window) |value| freeContextLearningValue(alloc, value, null);
+        const last_taken_request = if (self.last_taken_request) |value|
+            try dupeTakenRequestState(alloc, value)
+        else
+            null;
+        errdefer if (last_taken_request) |value| freeContextLearningValue(alloc, null, value);
         const permission_state = try session_permission_state.dupe(
             alloc,
             self.permission_state,
@@ -245,6 +271,8 @@ pub const DurableSessionState = struct {
             .subagent_child = self.subagent_child,
             .usage = usage,
             .recovery_checkpoint = recovery_checkpoint,
+            .learned_context_window = learned_context_window,
+            .last_taken_request = last_taken_request,
         };
     }
 };
@@ -267,6 +295,8 @@ pub const SessionMetadata = struct {
     fast_mode: bool,
     ultrafast_mode: ?bool = null,
     title: ?[]const u8 = null,
+    learned_context_window: ?LearnedContextWindow = null,
+    last_taken_request: ?TakenRequestState = null,
     subagent_child: bool = false,
 };
 
@@ -372,6 +402,8 @@ fn validateSessionMetadata(metadata: SessionMetadata) !void {
     try validateConversationLanguageBytes(metadata.conversation_language);
     if (metadata.provider.isSet() and metadata.provider.binding == null) return error.InvalidSessionMetadata;
     try validateModel(metadata.model);
+    if (metadata.learned_context_window) |value| validateLearnedContextWindow(value) catch return error.InvalidSessionMetadata;
+    if (metadata.last_taken_request) |value| validateTakenRequestState(value) catch return error.InvalidSessionMetadata;
     if (types.ReasoningEffort.parse(metadata.effort) == null) {
         return error.InvalidSessionMetadata;
     }
@@ -675,6 +707,8 @@ pub fn validateState(state: DurableSessionState) !void {
     if (state.created_at_ms < 0 or state.updated_at_ms < 0) return error.InvalidDurableField;
     try validateConversationLanguage(state.conversation_language);
     try validateModel(state.preferences.model);
+    if (state.learned_context_window) |value| try validateLearnedContextWindow(value);
+    if (state.last_taken_request) |value| try validateTakenRequestState(value);
     if (state.context_history_start > state.history.len) return error.InvalidDurableField;
     if (state.last_subagent_work_id) |id| {
         session.validateWorkId(id) catch return error.InvalidDurableField;
@@ -2675,6 +2709,80 @@ fn validateWorkspaceRoot(value: []const u8) !void {
     }
 }
 
+fn validateProviderLabel(value: []const u8) !void {
+    if (value.len > 64 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidDurableField;
+    for (value) |byte| if (std.ascii.isControl(byte)) return error.InvalidDurableField;
+}
+
+fn validateLearnedContextWindow(value: LearnedContextWindow) !void {
+    if (value.tokens == 0) return error.InvalidDurableField;
+    try validateProviderLabel(value.provider);
+    try validateModel(value.model);
+}
+
+fn validateTakenRequestState(value: TakenRequestState) !void {
+    if (value.serialized_bytes == 0 or value.estimated_tokens == 0) return error.InvalidDurableField;
+    try validateProviderLabel(value.provider);
+    try validateModel(value.model);
+}
+
+fn dupeLearnedContextWindow(alloc: Allocator, value: LearnedContextWindow) !LearnedContextWindow {
+    const provider = try alloc.dupe(u8, value.provider);
+    errdefer alloc.free(provider);
+    const model = try alloc.dupe(u8, value.model);
+    errdefer alloc.free(model);
+    return .{
+        .provider = provider,
+        .model = model,
+        .tokens = value.tokens,
+    };
+}
+
+fn dupeTakenRequestState(alloc: Allocator, value: TakenRequestState) !TakenRequestState {
+    const provider = try alloc.dupe(u8, value.provider);
+    errdefer alloc.free(provider);
+    const model = try alloc.dupe(u8, value.model);
+    errdefer alloc.free(model);
+    return .{
+        .provider = provider,
+        .model = model,
+        .serialized_bytes = value.serialized_bytes,
+        .estimated_tokens = value.estimated_tokens,
+    };
+}
+
+fn freeContextLearningValue(
+    alloc: Allocator,
+    learned: ?LearnedContextWindow,
+    taken: ?TakenRequestState,
+) void {
+    if (learned) |value| {
+        if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+        alloc.free(@constCast(value.model));
+    }
+    if (taken) |value| {
+        if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+        alloc.free(@constCast(value.model));
+    }
+}
+
+fn freeContextLearning(
+    alloc: Allocator,
+    learned: *?LearnedContextWindow,
+    taken: *?TakenRequestState,
+) void {
+    if (learned.*) |value| {
+        if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+        alloc.free(@constCast(value.model));
+        learned.* = null;
+    }
+    if (taken.*) |value| {
+        if (value.provider.len > 0) alloc.free(@constCast(value.provider));
+        alloc.free(@constCast(value.model));
+        taken.* = null;
+    }
+}
+
 fn validateModel(value: []const u8) !void {
     if (value.len == 0 or value.len > 1024 or !std.unicode.utf8ValidateSlice(value)) {
         return error.InvalidDurableField;
@@ -2938,4 +3046,43 @@ fn fuzzDurableSessionOptionalFields(_: void, smith: *std.testing.Smith) !void {
         .max_value_bytes = buffer.len,
     }) catch return;
     state.deinit(std.testing.allocator);
+}
+
+test "session metadata roundtrips learned context window and last accepted request" {
+    const alloc = std.testing.allocator;
+    const workspace = if (@import("builtin").os.tag == .windows) "C:\\workspace" else "/workspace";
+    const bytes = try encodeSessionMetadata(alloc, .{
+        .id = "00000000000000000000000001",
+        .origin_workspace_root = workspace,
+        .workspace_root = workspace,
+        .created_at_ms = 1,
+        .updated_at_ms = 2,
+        .conversation_language = "en",
+        .provider = .{},
+        .model = "private/model",
+        .effort = "auto",
+        .fast_mode = false,
+        .learned_context_window = .{
+            .provider = "gateway",
+            .model = "private/model",
+            .tokens = 150_000,
+        },
+        .last_taken_request = .{
+            .provider = "gateway",
+            .model = "private/model",
+            .serialized_bytes = 500_000,
+            .estimated_tokens = 125_000,
+        },
+    });
+    defer alloc.free(bytes);
+    var decoded = try decodeSessionMetadata(alloc, bytes);
+    defer decoded.deinit();
+    const learned = decoded.value.learned_context_window orelse return error.TestExpectedLearnedWindow;
+    try std.testing.expectEqualStrings("gateway", learned.provider);
+    try std.testing.expectEqualStrings("private/model", learned.model);
+    try std.testing.expectEqual(@as(u64, 150_000), learned.tokens);
+    const taken = decoded.value.last_taken_request orelse return error.TestExpectedTakenRequest;
+    try std.testing.expectEqualStrings("gateway", taken.provider);
+    try std.testing.expectEqual(@as(u64, 500_000), taken.serialized_bytes);
+    try std.testing.expectEqual(@as(u64, 125_000), taken.estimated_tokens);
 }

@@ -79,6 +79,7 @@ pub const Prompt = struct {
 
 pub const ModelError = error{
     ModelFailed,
+    SummaryTooLong,
     SummaryIncomplete,
     Cancelled,
     OutOfMemory,
@@ -469,10 +470,30 @@ fn askFirstNotes(alloc: Allocator, out: Allocator, scratch: Allocator, plan: Pla
         };
         return .{ .asked = asked, .prompt = prompt, .request_start = request_start };
     }
-    const transcript = try fittingTranscript(alloc, scratch, plan, request.max_prompt_tokens);
-    const prompt: Prompt = .{ .model = request.model, .system = system_prompt, .user = transcript.text };
-    return .{ .asked = try askNotes(out, model, prompt, known, plan.earlier.entries, checkpoint.highestIds(plan.earlier)), .prompt = prompt, .request_start = transcript.request_start };
+    var max_tokens = request.max_prompt_tokens;
+    var smaller_requests: usize = 0;
+    while (true) {
+        const transcript = try fittingTranscript(alloc, scratch, plan, max_tokens);
+        const prompt: Prompt = .{ .model = request.model, .system = system_prompt, .user = transcript.text };
+        const asked = askNotes(out, model, prompt, known, plan.earlier.entries, checkpoint.highestIds(plan.earlier)) catch |err| switch (err) {
+            error.SummaryTooLong => {
+                const refused = tokens(&.{ system_prompt, transcript.text });
+                if (smaller_requests == max_smaller_requests) {
+                    trace.log(true, "compaction request refused as too long tokens={d} after {d} smaller requests", .{ refused, smaller_requests });
+                    return error.ModelFailed;
+                }
+                smaller_requests += 1;
+                max_tokens = refused / 4 * 3;
+                trace.log(true, "compaction request refused as too long tokens={d}; writing the turns out within tokens={d}", .{ refused, max_tokens });
+                continue;
+            },
+            else => |other| return other,
+        };
+        return .{ .asked = asked, .prompt = prompt, .request_start = transcript.request_start };
+    }
 }
+
+const max_smaller_requests = 3;
 
 fn askNotes(out: Allocator, model: Model, prompt: Prompt, known: ledger.Known, earlier: []const checkpoint.Entry, highest: [checkpoint.entry_kinds.len]usize) Error!Asked {
     const reply = try model.summarize_fn(model.context, out, prompt);
@@ -1083,6 +1104,9 @@ const FakeModel = struct {
     calls: usize = 0,
     after_conversation_calls: usize = 0,
     largest: usize = 0,
+    too_long_calls: usize = 0,
+    first_size: usize = 0,
+    last_size: usize = 0,
     seen_model: []const u8 = "",
     seen_system: []const u8 = "",
     seen_user: std.ArrayList(u8) = .empty,
@@ -1095,11 +1119,15 @@ const FakeModel = struct {
     fn summarize(context: *anyopaque, alloc: Allocator, prompt: Prompt) ModelError![]u8 {
         const self: *FakeModel = @ptrCast(@alignCast(context));
         self.calls += 1;
-        self.largest = @max(self.largest, tokens(&.{ prompt.system, prompt.user }));
+        const size = tokens(&.{ prompt.system, prompt.user });
+        if (self.calls == 1) self.first_size = size;
+        self.last_size = size;
+        self.largest = @max(self.largest, size);
         self.seen_model = prompt.model;
         self.seen_system = prompt.system;
         self.seen_user.clearRetainingCapacity();
         try self.seen_user.appendSlice(testing.allocator, prompt.user);
+        if (self.calls <= self.too_long_calls) return error.SummaryTooLong;
         if (self.fail) |err| return err;
         if (prompt.after_conversation) {
             self.after_conversation_calls += 1;
@@ -1135,4 +1163,42 @@ fn workedTurn(comptime user: []const u8, comptime call_id: []const u8, comptime 
         .{ .tool_result = .{ .call_id = call_id, .name = "shell", .output = output } },
         .{ .assistant = "Done." },
     } };
+}
+
+test "a compaction summary refused for length is written out smaller and sent again" {
+    const long_text = "x" ** 4000;
+    const turns = [_]Turn{.{
+        .user = long_text,
+        .items = &.{
+            .{ .assistant = "Checking." },
+            .{ .tool_call = .{ .id = "c1", .name = "shell", .arguments = "{}" } },
+            .{ .tool_result = .{ .call_id = "c1", .name = "shell", .output = long_text } },
+            .{ .assistant = "Done." },
+        },
+    }};
+    var model = FakeModel{ .too_long_calls = 1 };
+    defer model.deinit();
+    var result = try compact(testing.allocator, .{ .model = "m", .turns = &turns }, model.model(), null);
+    defer result.deinit();
+    try testing.expectEqual(@as(usize, 2), model.calls);
+    try testing.expect(model.last_size < model.first_size);
+    try testing.expect(model.last_size <= model.first_size / 4 * 3);
+    try testing.expect(result.text.len > 0);
+}
+
+test "a compaction summary refused for length every time fails after the smaller retries" {
+    const long_text = "x" ** 4000;
+    const turns = [_]Turn{.{
+        .user = long_text,
+        .items = &.{
+            .{ .assistant = "Checking." },
+            .{ .tool_call = .{ .id = "c1", .name = "shell", .arguments = "{}" } },
+            .{ .tool_result = .{ .call_id = "c1", .name = "shell", .output = long_text } },
+            .{ .assistant = "Done." },
+        },
+    }};
+    var model = FakeModel{ .too_long_calls = 100 };
+    defer model.deinit();
+    try testing.expectError(error.ModelFailed, compact(testing.allocator, .{ .model = "m", .turns = &turns }, model.model(), null));
+    try testing.expectEqual(@as(usize, 4), model.calls);
 }
