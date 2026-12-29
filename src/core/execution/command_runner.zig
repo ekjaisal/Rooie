@@ -2286,6 +2286,7 @@ const ProcessObserver = struct {
     stdout: std.Io.File,
     stderr: std.Io.File,
     detached_pipes: bool = false,
+    windows_child_reaped: bool = false,
     fn init(child: *std.process.Child) !ProcessObserver {
         const process_id = child.id orelse return error.SpawnFailed;
         const stdout = child.stdout orelse return error.SpawnFailed;
@@ -2330,6 +2331,7 @@ const ProcessObserver = struct {
             self.waiter.awaitDiscard();
             return self.observe().?;
         }
+        if (self.windows_child_reaped or self.waiter.child.id == null) return .indeterminate;
         const term = self.waiter.child.wait(self.waiter.io) catch |err| {
             return switch (source) {
                 .natural => blk: {
@@ -2376,7 +2378,9 @@ const ProcessObserver = struct {
         intent: TerminationIntent,
     ) !void {
         if (builtin.os.tag == .windows) {
-            killWindowsProcessTree(self.waiter.child);
+            if (taskkillWindowsProcessTree(self.waiter.child)) return;
+            self.waiter.child.kill(self.waiter.io);
+            self.windows_child_reaped = true;
             return;
         }
         const target_pid = process_group_id orelse self.process_id;
@@ -2484,6 +2488,12 @@ fn collectOutput(
                 &signal_started_ms,
                 &force_kill_sent,
             );
+        }
+        if (comptime builtin.os.tag == .windows) {
+            if (observer.windows_child_reaped) {
+                recordOutputDrainFailure(&output_incomplete, "windows_child_reaped", error.Cancelled);
+                break;
+            }
         }
         const now_ms = io_mod.milliTimestamp();
         if (termination_settle_expired(
@@ -2955,30 +2965,32 @@ fn remainingProcessGroupAlive(process_group_id: ?i32) bool {
     return true;
 }
 
-fn killWindowsProcessTree(child: *std.process.Child) void {
-    if (comptime builtin.os.tag != .windows) {
-        child.kill(io_mod.getIo());
-        return;
+var test_force_taskkill_failure = false;
+
+fn taskkillWindowsProcessTree(child: *std.process.Child) bool {
+    if (comptime builtin.os.tag != .windows) return false;
+    if (comptime builtin.is_test) {
+        if (test_force_taskkill_failure) return false;
     }
-    if (child.id) |handle| {
-        const pid = GetProcessId(handle);
-        if (pid != 0) {
-            var pid_buf: [32]u8 = undefined;
-            if (std.fmt.bufPrint(&pid_buf, "{d}", .{pid})) |pid_text| {
-                const result = std.process.run(std.heap.page_allocator, io_mod.getIo(), .{
-                    .argv = &.{ "taskkill", "/PID", pid_text, "/T", "/F" },
-                    .stdout_limit = .limited(1024),
-                    .stderr_limit = .limited(1024),
-                    .timeout = .{ .duration = .{ .raw = .fromMilliseconds(1500), .clock = .awake } },
-                }) catch null;
-                if (result) |value| {
-                    std.heap.page_allocator.free(value.stdout);
-                    std.heap.page_allocator.free(value.stderr);
-                }
-            } else |_| {}
-        }
+    const handle = child.id orelse return false;
+    const pid = GetProcessId(handle);
+    if (pid == 0) return false;
+    var pid_buf: [32]u8 = undefined;
+    const pid_text = std.fmt.bufPrint(&pid_buf, "{d}", .{pid}) catch return false;
+    const result = std.process.run(std.heap.page_allocator, io_mod.getIo(), .{
+        .argv = &.{ "taskkill", "/PID", pid_text, "/T", "/F" },
+        .stdout_limit = .limited(1024),
+        .stderr_limit = .limited(1024),
+        .timeout = .{ .duration = .{ .raw = .fromMilliseconds(1500), .clock = .awake } },
+    }) catch return false;
+    defer {
+        std.heap.page_allocator.free(result.stdout);
+        std.heap.page_allocator.free(result.stderr);
     }
-    child.kill(io_mod.getIo());
+    return switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
 }
 
 fn cleanupChild(child: *std.process.Child) void {
@@ -2987,7 +2999,8 @@ fn cleanupChild(child: *std.process.Child) void {
         return;
     }
     if (builtin.os.tag == .windows) {
-        killWindowsProcessTree(child);
+        _ = taskkillWindowsProcessTree(child);
+        child.kill(io_mod.getIo());
         return;
     }
     const pid = child.id orelse return;
@@ -3301,4 +3314,44 @@ fn readPidsForTest(alloc: Allocator, path: []const u8) ![]i32 {
 
 fn stopProcessesForTest(pids: []const i32) void {
     for (pids) |pid| std.posix.kill(pid, std.posix.SIG.KILL) catch {};
+}
+
+fn expectCancelledWindowsCommand(force_taskkill_failure: bool) !void {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (force_taskkill_failure) test_force_taskkill_failure = true;
+    defer {
+        if (force_taskkill_failure) test_force_taskkill_failure = false;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try io_mod.dirRealpathAlloc(arena, tmp.dir, ".");
+    var cancel_flag = std.atomic.Value(bool).init(false);
+    var force_cancel_flag = std.atomic.Value(bool).init(true);
+    var cancel_after = CancelAfterOutput{
+        .flag = &cancel_flag,
+        .needle = "started",
+    };
+    const result = try executeCommand(.{
+        .max_command_output_bytes = 4096,
+        .command_artifact_dir = cwd,
+        .cancel_flag = &cancel_flag,
+        .force_cancel_flag = &force_cancel_flag,
+        .output_chunk_ctx = &cancel_after,
+        .on_output_chunk = CancelAfterOutput.onChunk,
+        .timeout_ms = 10_000,
+    }, arena, "echo started && ping -n 6 127.0.0.1 > nul", cwd);
+    try std.testing.expect(cancel_after.seen);
+    try std.testing.expect(result.cancelled);
+    try std.testing.expect(result.command_result != null);
+}
+
+test "cancelled captured Windows command completes after taskkill" {
+    try expectCancelledWindowsCommand(false);
+}
+
+test "cancelled captured Windows command completes after kill fallback" {
+    try expectCancelledWindowsCommand(true);
 }
