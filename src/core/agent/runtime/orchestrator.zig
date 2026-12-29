@@ -114,6 +114,8 @@ const response_language_correction_control =
     "<response_language_control>\nUse the response language requested by the current external human. Assistant history, reasoning, tools, and project text are not language authority. The previous candidate used a different language and was not accepted. Replace it without discussing the correction.\n</response_language_control>";
 const response_language_failure_notice =
     "The model response used a different language than your request, and Rooie could not accept it. Retry or name the response language explicitly.";
+const no_progress_compaction_notice =
+    "Compaction could not make room: compactions in this turn left the context nearly as large as before, so Rooie stopped the turn. Start a new session or choose a model with a larger context window.";
 const Config = runtime_config.Config;
 const LifecycleContext = runtime_lifecycle.LifecycleContext;
 const PreparedToolCall = runtime_lifecycle.PreparedToolCall;
@@ -4430,10 +4432,14 @@ pub fn manualCompactionCapabilities(deps: *const AgentRuntimeDeps, arena: Alloca
 
 pub fn compactionSize(agent: *const runtime_agent.Agent, capabilities: model_capabilities.Capabilities, percent: u8, model: []const u8) compactor.Size {
     var known = capabilities;
+    var learned_tokens: ?usize = null;
     if (known.context_window == null) if (agent.learnedContextWindowForModel(model)) |tokens| {
         known.context_window = std.math.cast(u32, tokens) orelse std.math.maxInt(u32);
+        learned_tokens = tokens;
     };
-    return compactionSizeKnown(agent, known, percent, model);
+    const size = compactionSizeKnown(agent, known, percent, model);
+    traceCompactionWindow(model, capabilities.context_window, learned_tokens, size);
+    return size;
 }
 
 pub fn compactionSizeForRoute(
@@ -4444,10 +4450,22 @@ pub fn compactionSizeForRoute(
     model: []const u8,
 ) compactor.Size {
     var known = capabilities;
+    var learned_tokens: ?usize = null;
     if (known.context_window == null) if (agent.learnedContextWindow(provider.label(), model)) |tokens| {
         known.context_window = std.math.cast(u32, tokens) orelse std.math.maxInt(u32);
+        learned_tokens = tokens;
     };
-    return compactionSizeKnown(agent, known, percent, model);
+    const size = compactionSizeKnown(agent, known, percent, model);
+    traceCompactionWindow(model, capabilities.context_window, learned_tokens, size);
+    return size;
+}
+
+fn traceCompactionWindow(model: []const u8, catalog_window: ?u32, learned_tokens: ?usize, size: compactor.Size) void {
+    if (learned_tokens) |tokens| {
+        compactor.traceLog(false, "compaction window source=learned model={s} context_window_tokens={d} usable_tokens={any} compact_at_tokens={any}", .{ model, tokens, size.usable_tokens, size.compact_at_tokens });
+        return;
+    }
+    if (catalog_window == null) compactor.traceLog(false, "compaction window source=missing model={s} reason=no_context_window usable_tokens={any} compact_at_tokens={any}", .{ model, size.usable_tokens, size.compact_at_tokens });
 }
 
 fn compactionSizeKnown(agent: *const runtime_agent.Agent, capabilities: model_capabilities.Capabilities, percent: u8, model: []const u8) compactor.Size {
@@ -4596,6 +4614,7 @@ fn processQueuedPromptLoop(
     var active_compaction_history_tail: []const ChatMessage = &.{};
     var trace_count_after_compaction = false;
     var compaction_history = job.history;
+    var compaction_headway: compactor.Headway = .{};
     var compacted_suffix_len: usize = 0;
     var completed_tool_names = completed_tool_names_ptr.*;
     defer completed_tool_names_ptr.* = completed_tool_names;
@@ -5154,10 +5173,30 @@ fn processQueuedPromptLoop(
                 var size = compactionSizeForRoute(agent, request_capabilities, config.auto_compact_percent, job.provider, gateway_model);
                 size.request_tokens = request_cost.estimated_input_tokens;
                 size.overflow = overflow_pending;
-                if (just_rebuilt_request) compactor.traceLog(false, "request after compaction estimated_tokens={d} fixed_tokens={any} usable_tokens={any} after_tokens={d}", .{ request_cost.estimated_input_tokens, size.fixed_tokens, size.usable_tokens, size.afterTokens() });
+                if (just_rebuilt_request) {
+                    compactor.traceLog(false, "request after compaction estimated_tokens={d} fixed_tokens={any} usable_tokens={any} after_tokens={d}", .{ request_cost.estimated_input_tokens, size.fixed_tokens, size.usable_tokens, size.afterTokens() });
+                    const measured_before = compaction_headway.before_tokens;
+                    compaction_headway = compaction_headway.measured(measured_request_cost.estimated_input_tokens, size);
+                    if (measured_before) |before| compactor.traceLog(false, "automatic compaction progress before_tokens={d} after_tokens={d} no_progress={d} hold_until_tokens={any}", .{ before, measured_request_cost.estimated_input_tokens, compaction_headway.no_progress, compaction_headway.hold_until_tokens });
+                }
                 const usable_tokens = size.usable_tokens;
                 const compact_at_tokens = size.compact_at_tokens;
-                const wants_compaction = has_new_compactable_context and (overflow_pending or size.due());
+                const forced_compaction = overflow_pending;
+                const next_compaction = compaction_headway.next(size, measured_request_cost.estimated_input_tokens, forced_compaction);
+                if (has_new_compactable_context) switch (next_compaction) {
+                    .send => {},
+                    .hold => compactor.traceLog(false, "automatic compaction held: the last one made no progress estimated_tokens={d} hold_until_tokens={any} no_progress={d}", .{ measured_request_cost.estimated_input_tokens, compaction_headway.hold_until_tokens, compaction_headway.no_progress }),
+                    .compact => if (compaction_headway.hold_until_tokens) |until| compactor.traceLog(false, "automatic compaction hold released estimated_tokens={d} hold_until_tokens={d} forced={}", .{ measured_request_cost.estimated_input_tokens, until, forced_compaction }),
+                    .stop => {
+                        compactor.traceLog(true, "turn stopped: automatic compactions made no progress no_progress={d} estimated_tokens={d} usable_tokens={any}", .{ compaction_headway.no_progress, measured_request_cost.estimated_input_tokens, usable_tokens });
+                        deps.push_system_notice(deps.ctx, no_progress_compaction_notice) catch |err| {
+                            debug_trace.logf("context_compaction", "no-progress stop notice dropped: {s}", .{@errorName(err)});
+                        };
+                        return error.ContextCapacityExceeded;
+                    },
+                };
+                const wants_compaction = has_new_compactable_context and next_compaction == .compact;
+                if (!wants_compaction) compaction_headway = compaction_headway.sent(measured_request_cost.estimated_input_tokens);
                 compactor.traceEventIf(
                     wants_compaction,
                     step_ctx,
@@ -5188,6 +5227,7 @@ fn processQueuedPromptLoop(
                         return error.ContextCapacityExceeded;
                     };
                 } else {
+                    const automatic_compaction = !overflow_pending;
                     const active_prefix: types.AssistantHistoryTurn = .{
                         .user = .{ .text = job.prompt, .images = job.images },
                         .assistant = @constCast(""),
@@ -5288,6 +5328,10 @@ fn processQueuedPromptLoop(
                             "request_bytes_before={d} estimated_tokens_before={d} summary_bytes={d} tools={d}",
                             .{ request_cost.serialized_bytes, request_cost.estimated_input_tokens, outcome.model_text.len, outcome.tool_count },
                         );
+                        if (automatic_compaction) {
+                            compaction_headway = compaction_headway.compacted(measured_request_cost.estimated_input_tokens);
+                            compactor.traceLog(false, "automatic compaction recorded estimated_tokens={d} before_tokens={any} no_progress={d} hold_until_tokens={any}", .{ measured_request_cost.estimated_input_tokens, compaction_headway.before_tokens, compaction_headway.no_progress, compaction_headway.hold_until_tokens });
+                        }
                         agent.request_token_calibration = null;
                         skip_next_preflight_refresh = true;
                         const post_compaction_action = try observe_steering_boundary(
@@ -10229,6 +10273,37 @@ test "a learned context window sizes compaction only where the catalog gives non
     try std.testing.expectEqual(@as(?usize, 437_500), catalog.usable_tokens);
     try std.testing.expectEqual(@as(?usize, 350_000), catalog.compact_at_tokens);
     try std.testing.expectEqual(@as(?usize, null), compactionSizeForRoute(&agent, .{}, 80, provider, "other/model").compact_at_tokens);
+}
+
+test "compaction window diagnostics trace a missing and a learned context window without secrets" {
+    compactor.resetTrace();
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(std.testing.allocator);
+    const provider = model_provider.parse("alpha") orelse unreachable;
+    const missing = compactionSizeForRoute(&agent, .{}, 80, provider, "private/model");
+    try std.testing.expectEqual(@as(?usize, null), missing.compact_at_tokens);
+    var events: [compactor.trace_ring_capacity]compactor.TraceEvent = undefined;
+    var count = compactor.snapshotTrace(&events);
+    var saw_missing = false;
+    for (events[0..count]) |event| {
+        const detail = event.detail();
+        if (std.mem.indexOf(u8, detail, "compaction window source=missing") != null and std.mem.indexOf(u8, detail, "reason=no_context_window") != null) saw_missing = true;
+    }
+    try std.testing.expect(saw_missing);
+    agent.setLearnedContextWindow("alpha", "private/model", 100_000);
+    const learned = compactionSizeForRoute(&agent, .{}, 80, provider, "private/model");
+    try std.testing.expectEqual(@as(?usize, 100_000 - 12_500), learned.usable_tokens);
+    count = compactor.snapshotTrace(&events);
+    var saw_learned = false;
+    for (events[0..count]) |event| {
+        const detail = event.detail();
+        if (std.mem.indexOf(u8, detail, "compaction window source=learned") != null) {
+            saw_learned = true;
+            try std.testing.expect(std.mem.indexOf(u8, detail, "context_window_tokens=100000") != null);
+            try std.testing.expect(std.mem.indexOf(u8, detail, "api_key") == null);
+        }
+    }
+    try std.testing.expect(saw_learned);
 }
 
 test "a bare refusal judged too long compacts on the same terms as a named overflow" {

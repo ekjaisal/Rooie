@@ -34,6 +34,7 @@ const types = @import("../shared/types.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Size = window.Size;
+pub const Headway = window.Headway;
 
 pub const ModelCaller = model.ModelCaller;
 pub const Call = model.Call;
