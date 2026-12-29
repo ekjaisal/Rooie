@@ -33,7 +33,6 @@ const HistoryTurn = types.HistoryTurn;
 
 const after_percent: usize = 20;
 
-const kept_percent: usize = 40;
 const max_kept_turns: usize = 4;
 
 pub const Size = struct {
@@ -84,22 +83,51 @@ pub const Size = struct {
         return self.estimate(@max(after -| fixed, after / 4));
     }
     pub fn compactedTokens(self: Size, kept_used: usize) usize {
-        const point = self.compact_at_tokens orelse self.request_tokens orelse return std.math.maxInt(usize);
-        var most = point / 2;
+        return self.compactedTextTokens() -| kept_used;
+    }
+    pub fn compactedTextTokens(self: Size) usize {
+        const limit = self.afterLimit();
+        if (limit == std.math.maxInt(usize)) return limit;
+        return self.estimate(self.compactedRoom(limit));
+    }
+    pub fn duePoint(self: Size) ?usize {
+        const at = self.compact_at_tokens orelse return null;
+        const usable = self.usable_tokens orelse return at;
+        const fixed = self.fixed_tokens orelse return at;
+        if (fixed >= usable) return at;
+        const share = (@as(u128, at) * (usable - fixed) + usable - 1) / usable;
+        return std.math.cast(usize, fixed + share) orelse std.math.maxInt(usize);
+    }
+    fn afterLimit(self: Size) usize {
+        var limit = self.duePoint() orelse self.request_tokens orelse return std.math.maxInt(usize);
         if (self.overflow) if (self.request_tokens) |rejected| {
-            most = @min(most, rejected / 2);
+            limit = @min(limit, rejected);
         };
-        const fixed = self.fixed_tokens orelse most / 4;
-        return self.estimate(@max(most -| fixed, most / 4)) -| kept_used;
+        return limit;
+    }
+    fn compactedRoom(self: Size, limit: usize) usize {
+        const half = limit / 2;
+        const fixed = self.fixed_tokens orelse half / 4;
+        return @max(half -| fixed, half / 4);
+    }
+    pub fn keptTokens(self: Size) usize {
+        if (self.overflow) return self.conversationTokens();
+        const limit = self.afterLimit();
+        if (limit == std.math.maxInt(usize)) return limit;
+        const fixed = self.fixed_tokens orelse limit / 8;
+        return self.estimate(limit -| fixed -| self.compactedRoom(limit));
     }
     pub fn due(self: Size) bool {
-        const at = self.compact_at_tokens orelse return false;
+        const point = self.duePoint() orelse return false;
         const request = self.request_tokens orelse return false;
-        return request >= at;
+        return request >= point;
     }
     fn required(self: Size) bool {
         const request = self.request_tokens orelse return self.overflow;
         return self.overflow or request > (self.usable_tokens orelse std.math.maxInt(usize));
+    }
+    fn windowKnown(self: Size) bool {
+        return self.compact_at_tokens != null or self.usable_tokens != null or self.request_tokens != null or self.overflow;
     }
 };
 
@@ -251,7 +279,10 @@ pub fn choose(
     route: model_provider.ProviderSelection,
     trace_ctx: debug_trace.TraceContext,
 ) !?Window {
-    var kept = percentOf(size.conversationTokens(), kept_percent);
+    var kept = if (size.windowKnown())
+        size.keptTokens()
+    else
+        try historyKeptTokens(arena, history, active, route);
     while (true) {
         const window = try split(arena, history, active, kept, size.usable_tokens, route);
         if (window.older.len > 0) return window;
@@ -263,6 +294,19 @@ pub fn choose(
         trace.failure(trace_ctx, .retention_forced_zero, "estimated_tokens={d} kept_tokens={d}", .{ size.request_tokens orelse 0, kept });
         kept = 0;
     }
+}
+
+fn historyKeptTokens(
+    arena: Allocator,
+    history: []const HistoryTurn,
+    active: ?types.AssistantHistoryTurn,
+    route: model_provider.ProviderSelection,
+) !usize {
+    var combined: std.ArrayList(HistoryTurn) = .empty;
+    try combined.appendSlice(arena, history);
+    if (active) |turn| try combined.append(arena, .{ .assistant = turn });
+    const recent = selectRecentContext(combined.items, std.math.maxInt(usize), null, route, std.math.maxInt(usize));
+    return recent.tokens / 2;
 }
 
 fn split(
@@ -302,6 +346,87 @@ fn split(
         .kept_tokens = kept_tokens,
         .kept_used = recent.tokens,
     };
+}
+
+test "automatic compaction starts when the conversation fills the set share of the room the fixed part leaves" {
+    const crowded: Size = .{ .compact_at_tokens = 6_080, .usable_tokens = 7_600, .fixed_tokens = 5_850, .request_tokens = 6_186 };
+    try testing.expect(!crowded.due());
+    var full = crowded;
+    full.request_tokens = 5_850 + 1_400;
+    try testing.expect(full.due());
+    full.request_tokens = 5_850 + 1_399;
+    try testing.expect(!full.due());
+    full.request_tokens = 7_601;
+    try testing.expect(full.due());
+    const large: Size = .{ .compact_at_tokens = 318_361, .usable_tokens = 397_952, .fixed_tokens = 6_000, .request_tokens = 318_361 };
+    try testing.expect(!large.due());
+    var later = large;
+    later.request_tokens = 319_562;
+    try testing.expect(later.due());
+    later.request_tokens = 319_561;
+    try testing.expect(!later.due());
+    const unmeasured: Size = .{ .compact_at_tokens = 6_080, .usable_tokens = 7_600, .request_tokens = 6_080 };
+    try testing.expect(unmeasured.due());
+    const overfull: Size = .{ .compact_at_tokens = 6_080, .usable_tokens = 7_600, .fixed_tokens = 7_600, .request_tokens = 6_080 };
+    try testing.expect(overfull.due());
+    const unknown: Size = .{ .compact_at_tokens = null, .usable_tokens = null, .request_tokens = 1_000_000 };
+    try testing.expect(!unknown.due());
+}
+
+test "compacted text and kept turns leave room for fixed content in the due point" {
+    const size: Size = .{ .compact_at_tokens = 100_000, .usable_tokens = 125_000, .fixed_tokens = 10_000 };
+    try testing.expectEqual(@as(?usize, 102_000), size.duePoint());
+    try testing.expectEqual(@as(usize, 41_000), size.compactedTextTokens());
+    try testing.expectEqual(@as(usize, 51_000), size.keptTokens());
+    const crowded: Size = .{ .compact_at_tokens = 100_000, .usable_tokens = 125_000, .fixed_tokens = 60_000 };
+    try testing.expectEqual(@as(?usize, 112_000), crowded.duePoint());
+    try testing.expectEqual(@as(usize, 14_000), crowded.compactedTextTokens());
+    try testing.expectEqual(@as(usize, 38_000), crowded.keptTokens());
+    const full: Size = .{ .compact_at_tokens = 100_000, .usable_tokens = 125_000, .fixed_tokens = 100_000 };
+    try testing.expectEqual(@as(usize, 5_000), full.keptTokens());
+    const rejected: Size = .{ .compact_at_tokens = 100_000, .usable_tokens = 125_000, .fixed_tokens = 10_000, .request_tokens = 60_000, .overflow = true };
+    try testing.expectEqual(@as(usize, 20_000), rejected.compactedTextTokens());
+    try testing.expectEqual(@as(usize, 3_000), rejected.keptTokens());
+    try testing.expectEqual(rejected.conversationTokens(), rejected.keptTokens());
+    const unknown: Size = .{ .compact_at_tokens = null, .usable_tokens = null };
+    try testing.expectEqual(std.math.maxInt(usize), unknown.compactedTextTokens());
+    try testing.expectEqual(std.math.maxInt(usize), unknown.compactedTokens(0));
+    try testing.expectEqual(std.math.maxInt(usize), unknown.keptTokens());
+}
+
+test "an unknown context window still compacts raw history when a shrink is possible" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var history: [3]HistoryTurn = undefined;
+    for (&history) |*turn| {
+        turn.* = .{ .assistant = .{ .user = .{ .text = @constCast("question") }, .assistant = @constCast("answer") } };
+    }
+    const unknown: Size = .{ .compact_at_tokens = null, .usable_tokens = null };
+    const window = (try choose(arena, &history, null, unknown, selection, .{})).?;
+    try testing.expect(window.older.len > 0);
+    try testing.expect(window.kept.len > 0);
+    try testing.expect((try choose(arena, &.{}, null, unknown, selection, .{})) == null);
+    try testing.expect((try choose(arena, history[0..1], null, unknown, selection, .{})) == null);
+    const known_single: Size = .{ .compact_at_tokens = 800_000, .usable_tokens = 1_000_000 };
+    try testing.expect((try choose(arena, history[0..1], null, known_single, selection, .{})) == null);
+}
+
+test "fixed content larger than the compaction share still leaves kept turns room after compaction" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var history: [4]HistoryTurn = undefined;
+    for (&history) |*turn| {
+        turn.* = .{ .assistant = .{ .user = .{ .text = @constCast("TURN: continue") }, .assistant = @constCast("Done.") } };
+    }
+    const crowded: Size = .{ .compact_at_tokens = 3_680, .usable_tokens = 36_800, .fixed_tokens = 4_659, .request_tokens = 9_959 };
+    try testing.expect(crowded.due());
+    try testing.expect(crowded.keptTokens() > 2_000);
+    const window = (try choose(arena, &history, null, crowded, selection, .{})).?;
+    try testing.expectEqual(crowded.keptTokens(), window.kept_tokens);
+    try testing.expect(window.older.len > 0);
+    try testing.expect(window.kept.len > 0);
 }
 
 test "a model without an output limit keeps room for the reply" {

@@ -62,6 +62,7 @@ pub const TurnFinalizationGuard = runtime_finalization.TurnFinalizationGuard;
 pub const Config = runtime_config.Config;
 pub const processAgentPrompt = runtime_orchestrator.processAgentPrompt;
 pub const compactContext = runtime_orchestrator.compactContext;
+pub const manualCompactionCapabilities = runtime_orchestrator.manualCompactionCapabilities;
 pub const compactionSize = runtime_orchestrator.compactionSize;
 pub const compactionSizeForRoute = runtime_orchestrator.compactionSizeForRoute;
 pub const CompactorCaller = @import("runtime/text_completion.zig").CompactorCaller;

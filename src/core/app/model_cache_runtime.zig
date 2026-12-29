@@ -911,6 +911,44 @@ const StaleCatalog = struct {
     }
 };
 
+const WindowCatalog = struct {
+    model_id: []const u8,
+    context_window: u32,
+    release: std.atomic.Value(bool) = .init(false),
+    calls: usize = 0,
+    fn fetch(raw: ?*anyopaque, alloc: Allocator, _: model_catalog.FetchInput) Allocator.Error!model_catalog.ProviderResult {
+        const self: *WindowCatalog = @ptrCast(@alignCast(raw.?));
+        self.calls += 1;
+        while (!self.release.load(.seq_cst)) io_mod.sleep(std.time.ns_per_ms);
+        var entries = try testCatalog(alloc, self.model_id);
+        entries.items[0].context_window = self.context_window;
+        return .{ .catalog = entries };
+    }
+    fn provider(self: *WindowCatalog) model_catalog.Provider {
+        return .{ .context = self, .fetch_fn = fetch };
+    }
+};
+
+test "provider switch drops the stale catalog and resolve waits for the new context window" {
+    var runtime = Runtime.init(std.testing.allocator, "/v1/models");
+    defer runtime.deinit();
+    var first = WindowCatalog{ .model_id = "shared/model", .context_window = 1_000_000 };
+    first.release.store(true, .seq_cst);
+    runtime.startWarmup(first.provider(), .{ .public_only = .no_credential });
+    try waitForWarmup(&runtime);
+    try std.testing.expectEqual(@as(?u32, 1_000_000), runtime.metadataForModel("shared/model").?.context_window);
+    runtime.resetForProviderChange();
+    try std.testing.expect(runtime.metadataForModel("shared/model") == null);
+    var second = WindowCatalog{ .model_id = "shared/model", .context_window = 200_000 };
+    runtime.startWarmup(second.provider(), .{ .public_only = .no_credential });
+    try std.testing.expect(runtime.metadataForModel("shared/model") == null);
+    second.release.store(true, .seq_cst);
+    var cancel = std.atomic.Value(bool).init(false);
+    const resolved = try runtime.resolveForRequest("shared/model", &cancel);
+    try std.testing.expectEqual(@as(?u32, 200_000), resolved.context_window);
+    try std.testing.expectEqual(@as(?u32, 200_000), runtime.metadataForModel("shared/model").?.context_window);
+}
+
 fn runRepeatedAuthChangeCycle(iteration: usize) !void {
     var runtime = Runtime.init(std.testing.allocator, "/v1/models");
     defer runtime.deinit();

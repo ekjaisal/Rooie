@@ -1003,7 +1003,7 @@ pub fn Runtime(comptime App: type) type {
                 deps.agent_stream_provider = bundle.agent_stream_or_unavailable();
                 break :blk bundle.capabilities;
             } else .{};
-            const capabilities = deps.available_model_capabilities(deps.ctx, job.model);
+            const capabilities = agent_runtime.manualCompactionCapabilities(&deps, arena, job.model);
             const settings = app.worker.effectiveAgentTurnSettings();
             var provider_options = model_capabilities.resolveProviderOptionsForCapabilities(capabilities, settings.effort, settings.fast_mode);
             provider_options.prompt_caching = provider_capabilities.gateway_prompt_caching;

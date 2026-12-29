@@ -4418,6 +4418,16 @@ pub const BeforeSummary = struct {
     run_fn: *const fn (context: *anyopaque) anyerror!void,
 };
 
+pub fn manualCompactionCapabilities(deps: *const AgentRuntimeDeps, arena: Allocator, model: []const u8) model_capabilities.Capabilities {
+    const available = deps.available_model_capabilities(deps.ctx, model);
+    if (available.context_window != null) return available;
+    compactor.traceLog(false, "manual compaction resolves capabilities model={s} reason=no_context_window", .{model});
+    return deps.resolve_model_capabilities(deps.ctx, arena, model) catch |err| {
+        compactor.traceLog(false, "manual compaction capabilities unresolved model={s} error={s}", .{ model, @errorName(err) });
+        return available;
+    };
+}
+
 pub fn compactionSize(agent: *const runtime_agent.Agent, capabilities: model_capabilities.Capabilities, percent: u8, model: []const u8) compactor.Size {
     var known = capabilities;
     if (known.context_window == null) if (agent.learnedContextWindowForModel(model)) |tokens| {
@@ -10151,6 +10161,56 @@ pub fn copyLatestStopPartial(
         null
     else
         try alloc.dupe(u8, partial);
+}
+
+test "manual compaction resolves capabilities that name no context window" {
+    const Stand = struct {
+        var resolves: usize = 0;
+        var fails = false;
+        fn available(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
+            return .{};
+        }
+        fn known(_: *anyopaque, _: []const u8) model_capabilities.Capabilities {
+            return .{ .context_window = 8_192 };
+        }
+        fn resolve(_: *anyopaque, _: Allocator, _: []const u8) anyerror!model_capabilities.Capabilities {
+            resolves += 1;
+            if (fails) return error.ModelCatalogUnavailable;
+            return .{ .context_window = 65_536 };
+        }
+    };
+    var unused: u8 = 0;
+    var deps: AgentRuntimeDeps = undefined;
+    deps.ctx = &unused;
+    deps.available_model_capabilities = Stand.available;
+    deps.resolve_model_capabilities = Stand.resolve;
+    try std.testing.expectEqual(@as(?u32, 65_536), manualCompactionCapabilities(&deps, std.testing.allocator, "fixture/model").context_window);
+    try std.testing.expectEqual(@as(usize, 1), Stand.resolves);
+    Stand.fails = true;
+    try std.testing.expectEqual(@as(?u32, null), manualCompactionCapabilities(&deps, std.testing.allocator, "fixture/model").context_window);
+    deps.available_model_capabilities = Stand.known;
+    try std.testing.expectEqual(@as(?u32, 8_192), manualCompactionCapabilities(&deps, std.testing.allocator, "fixture/model").context_window);
+    try std.testing.expectEqual(@as(usize, 2), Stand.resolves);
+}
+
+test "manual compaction size uses provider learned window and request calibration" {
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(std.testing.allocator);
+    const provider = model_provider.parse("alpha") orelse unreachable;
+    const other = model_provider.parse("beta") orelse unreachable;
+    agent.setLearnedContextWindow("alpha", "private/model", 100_000);
+    agent.storeRequestTokenCalibration("private/model", .{
+        .request = .{ .serialized_bytes = 1_000, .text_tokens = 400, .estimated_input_tokens = 400 },
+        .exact_input_tokens = 500,
+    });
+    const size = compactionSizeForRoute(&agent, .{}, 80, provider, "private/model");
+    try std.testing.expectEqual(@as(?usize, 87_500), size.usable_tokens);
+    try std.testing.expectEqual(@as(?usize, 70_000), size.compact_at_tokens);
+    try std.testing.expectEqual(@as(usize, 21_000), size.compactedTextTokens());
+    try std.testing.expectEqual(@as(usize, 400), size.correction.?.estimated);
+    try std.testing.expectEqual(@as(usize, 500), size.correction.?.measured);
+    try std.testing.expectEqual(@as(?usize, null), compactionSizeForRoute(&agent, .{}, 80, other, "private/model").compact_at_tokens);
+    try std.testing.expect(compactionSizeForRoute(&agent, .{}, 80, provider, "other/model").correction == null);
 }
 
 test "a learned context window sizes compaction only where the catalog gives none" {

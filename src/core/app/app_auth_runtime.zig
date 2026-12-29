@@ -346,7 +346,7 @@ pub fn Runtime(comptime App: type) type {
             var owned_model = try app.alloc.dupe(u8, selection.model);
             defer app.alloc.free(owned_model);
             app.provider_selection.adoptOwned(bound, &owned_model);
-            app.model_cache.reset();
+            app.model_cache.resetForProviderChange();
             if (comptime @hasDecl(App, "startModelCacheWarmup")) app.startModelCacheWarmup();
             const body = try std.fmt.allocPrint(app.alloc, "Switched to {s} with {s}.", .{
                 definitionDisplayName(settings.providers orelse .{}, bound),

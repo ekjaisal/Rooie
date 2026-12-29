@@ -1224,6 +1224,7 @@ const App = struct {
     }
     pub fn enqueueContextCompaction(self: *App, operation_id: @import("core/output/compaction_activity.zig").OperationId) !bool {
         if (self.worker.isProcessing() or self.worker.queuedPromptCount() > 0) return false;
+        self.startModelCacheWarmup();
         const selection = self.provider_selection.selection();
         const model = try std.heap.c_allocator.dupe(u8, selection.model);
         errdefer std.heap.c_allocator.free(model);
@@ -3192,4 +3193,5 @@ test {
     _ = @import("core/agent/runtime/text_completion.zig");
     _ = @import("core/shared/gateway_error_format.zig");
     _ = @import("core/session/session_codec.zig");
+    _ = @import("core/app/model_cache_runtime.zig");
 }
