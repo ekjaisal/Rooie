@@ -21,6 +21,7 @@
 const std = @import("std");
 const server_connection = @import("server_connection.zig");
 const text_utils = @import("../shared/text_utils.zig");
+const tls_verify = @import("../shared/tls_verify.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
 const tool_catalog = @import("tool_catalog.zig");
 const permissions = @import("../permissions/permissions.zig");
@@ -279,8 +280,9 @@ pub fn healthFailureForState(
         },
         .failed => {
             if (last_error) |message| {
-                const masked = text_utils.maskSecrets(alloc, message) catch return error.OutOfMemory;
-                defer if (masked.ptr != message.ptr) alloc.free(masked);
+                const translated = tls_verify.errorNameText(message) orelse message;
+                const masked = text_utils.maskSecrets(alloc, translated) catch return error.OutOfMemory;
+                defer if (masked.ptr != translated.ptr) alloc.free(masked);
                 return try terminalSafeOwned(alloc, masked, 1024);
             }
             return @as(?[]u8, try alloc.dupe(u8, "Connection or discovery failed; check the trusted profile configuration and trace logs."));
@@ -359,4 +361,10 @@ fn aggregateNextRetry(server: *const McpServer) ?u64 {
         retry = if (retry) |current| @min(current, retry_at_ms) else retry_at_ms;
     }
     return retry;
+}
+
+test "mcp health reports TLS certificate key usage clearly" {
+    const failure = (try healthFailureForState(std.testing.allocator, true, .failed, .none, "srv", "TlsCertificateKeyUsageNotAllowed")).?;
+    defer std.testing.allocator.free(failure);
+    try std.testing.expectEqualStrings(tls_verify.cert_key_usage_text, failure);
 }

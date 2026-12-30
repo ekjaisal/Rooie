@@ -4412,3 +4412,9 @@ fn expectDirectLoopbackCancellation(
     try std.testing.expect(cancel_flag.load(.seq_cst));
     try std.testing.expect(elapsed_ms < max_elapsed_ms);
 }
+
+test "TLS certificate key usage errors are not retryable" {
+    try std.testing.expect(!isRetryableGatewayError(error.TlsCertificateKeyUsageNotAllowed));
+    try std.testing.expect(!isRetryableAgentNetworkError(error.TlsCertificateKeyUsageNotAllowed));
+    try std.testing.expect(!isRetryableConnectionSetupError(error.TlsCertificateKeyUsageNotAllowed));
+}

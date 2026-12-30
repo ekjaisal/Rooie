@@ -3192,6 +3192,9 @@ test {
     _ = @import("core/agent/runtime/orchestrator.zig");
     _ = @import("core/agent/runtime/text_completion.zig");
     _ = @import("core/shared/gateway_error_format.zig");
+    _ = @import("core/shared/cert_chain_check.zig");
+    _ = @import("core/shared/cert_der_check.zig");
+    _ = @import("core/shared/tls_verify.zig");
     _ = @import("core/session/session_codec.zig");
     _ = @import("core/app/model_cache_runtime.zig");
 }

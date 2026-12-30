@@ -33,6 +33,7 @@ const web_fetch_artifacts = @import("../../core/session/web_fetch_artifacts.zig"
 const content = @import("content.zig");
 const html_to_markdown = @import("html_to_markdown.zig");
 const http_fetch = @import("http_fetch.zig");
+const tls_verify = @import("../../core/shared/tls_verify.zig");
 const url_policy = @import("url_policy.zig");
 
 const Allocator = std.mem.Allocator;
@@ -271,11 +272,20 @@ fn transportFailureBody(alloc: Allocator, err: anyerror, url: []const u8) tool_d
         .{ .name = "url", .value = .{ .string = display_url } },
         .{ .name = "error", .value = .{ .string = @errorName(err) } },
     };
+    const tls_text = tls_verify.errorText(err);
+    const bad_ku = err == error.TlsCertificateKeyUsageNotAllowed;
+    const message = if (tls_text) |text| text else "web_fetch transport failed";
+    const suggestion = if (bad_ku)
+        "Do not retry until the server presents a certificate that allows digital signatures. Use web_search when direct retrieval remains unavailable."
+    else if (tls_text != null)
+        "Do not retry until the server presents a valid certificate chain. Use web_search when direct retrieval remains unavailable."
+    else
+        "Retry after checking the remote server's DNS, network, TLS, or HTTP response behavior. Use web_search when direct retrieval remains unavailable.";
     return try tool_result_errors.toolExecutionFailureJson(alloc, .{
         .tool_name = "web_fetch",
-        .message = "web_fetch transport failed",
+        .message = message,
         .details = &details,
-        .suggestion = "Retry after checking the remote server's DNS, network, TLS, or HTTP response behavior. Use web_search when direct retrieval remains unavailable.",
+        .suggestion = suggestion,
     });
 }
 
@@ -632,3 +642,10 @@ const web_fetch_dispatch_tool = tool_dispatch.Tool{
     .reads_only_fn = readsOnly,
     .irreversible_fn = isIrreversible,
 };
+
+test "web_fetch transport failure reports TLS certificate key usage clearly" {
+    const body = try transportFailureBody(std.testing.allocator, error.TlsCertificateKeyUsageNotAllowed, "https://example.test/");
+    defer std.testing.allocator.free(body);
+    try std.testing.expect(std.mem.find(u8, body, tls_verify.cert_key_usage_text) != null);
+    try std.testing.expect(std.mem.find(u8, body, "Do not retry") != null);
+}

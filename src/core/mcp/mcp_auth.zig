@@ -28,6 +28,7 @@ const operation_control = @import("operation_control.zig");
 const browser_callback = @import("../auth/browser_callback.zig");
 const oauth = @import("../auth/oauth.zig");
 const secret = @import("../auth/secret.zig");
+const tls_verify = @import("../shared/tls_verify.zig");
 
 const Allocator = std.mem.Allocator;
 const Form = oauth.FormBody;
@@ -1199,6 +1200,7 @@ pub fn authorizeInteractive(
 
 
 pub fn authentication_error_message(err: anyerror) []const u8 {
+    if (tls_verify.errorText(err)) |text| return text;
     return switch (err) {
         error.McpAuthorizationDenied => "Authorization was declined. Run the connection command again to retry",
         error.McpAuthorizationCallbackTimedOut => "Authorization timed out. Run the connection command again and finish authorization in your browser while rooie stays open",

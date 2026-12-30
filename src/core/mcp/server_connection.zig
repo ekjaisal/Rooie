@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const io_mod = @import("../shared/io.zig");
+const tls_verify = @import("../shared/tls_verify.zig");
 const atomic_value = @import("atomic_value.zig");
 const mcp_contract = @import("mcp_contract.zig");
 const mcp_auth = @import("mcp_auth.zig");
@@ -252,7 +253,7 @@ pub const Server = struct {
         self.status_lock.lockUncancelable(io_mod.getIo());
         defer self.status_lock.unlock(io_mod.getIo());
         if (self.last_error) |old| alloc.free(old);
-        self.last_error = alloc.dupe(u8, msg) catch null;
+        self.last_error = alloc.dupe(u8, tls_verify.errorNameText(msg) orelse msg) catch null;
         self.failure_serial +%= 1;
         self.state.store(.failed, .release);
     }

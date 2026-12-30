@@ -19,6 +19,7 @@
 //! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
+const build_std_tls = @import("build_std_tls.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -150,6 +151,7 @@ pub fn build(b: *std.Build) void {
         });
         release_step.dependOn(&install_rel.step);
     }
+    build_std_tls.attach(b);
 }
 
 fn readGitCommit(b: *std.Build) []const u8 {
