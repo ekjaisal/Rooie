@@ -1114,32 +1114,41 @@ pub const Reader = struct {
             }
             self.byte_buffer_index = 0;
             self.byte_buffer_len = 0;
-            if (self.frame_remaining == 0) {
+            var stream = self.byte_stream;
+            var read_offset = self.offset;
+            var remaining = self.frame_remaining;
+            if (remaining == 0) {
                 if (self.offset == self.size) return null;
                 if (self.size - self.offset < frame_header_bytes) {
                     return error.TruncatedReplayFrame;
                 }
                 var header: [frame_header_bytes]u8 = undefined;
-                try readExactInto(&self.file, self.offset, &header);
+                try readExactInto(&self.file, read_offset, &header);
                 const decoded = try decodeFrameHeader(&header);
-                self.byte_stream = decoded.stream;
-                self.offset = try std.math.add(usize, self.offset, frame_header_bytes);
+                const payload_start = try std.math.add(
+                    usize,
+                    read_offset,
+                    frame_header_bytes,
+                );
                 const payload_end = try std.math.add(
                     usize,
-                    self.offset,
+                    payload_start,
                     decoded.payload_len,
                 );
                 if (payload_end > self.size) return error.TruncatedReplayFrame;
-                self.frame_remaining = decoded.payload_len;
+                stream = decoded.stream;
+                read_offset = payload_start;
+                remaining = decoded.payload_len;
             }
-            const read_len = @min(self.byte_buffer.len, self.frame_remaining);
+            const read_len = @min(self.byte_buffer.len, remaining);
             try readExactInto(
                 &self.file,
-                self.offset,
+                read_offset,
                 self.byte_buffer[0..read_len],
             );
-            self.offset = try std.math.add(usize, self.offset, read_len);
-            self.frame_remaining -= read_len;
+            self.byte_stream = stream;
+            self.offset = try std.math.add(usize, read_offset, read_len);
+            self.frame_remaining = remaining - read_len;
             self.byte_buffer_len = read_len;
         }
     }
@@ -1374,4 +1383,69 @@ fn readExactRange(
         return error.UnexpectedEndOfReplay;
     }
     return bytes;
+}
+
+test "a replay reader keeps its position after a failed or truncated frame read" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const temp_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(temp_path);
+    var store = EphemeralStore.initForTesting(alloc, temp_path);
+    defer store.deinit();
+    var whole: [frame_header_bytes + 2]u8 = undefined;
+    whole[0] = 1;
+    std.mem.writeInt(u64, whole[1..][0..8], 2, .little);
+    @memcpy(whole[frame_header_bytes..], "ok");
+    var second: [frame_header_bytes + 10]u8 = undefined;
+    second[0] = 0;
+    std.mem.writeInt(u64, second[1..][0..8], 10, .little);
+    @memcpy(second[frame_header_bytes..], "0123456789");
+    var spool = try store.createSpoolWithStem(alloc, "rooie-command-replay-failed-read");
+    defer {
+        spool.file.deinit();
+        store.delete(spool.handle);
+        alloc.free(spool.handle);
+    }
+    try spool.file.writeAll(replay_magic);
+    try spool.file.writeAll(&whole);
+    try spool.file.writeAll(&second);
+    try spool.file.sync();
+    var reader = try Reader.openEphemeralHandle(alloc, &store, spool.handle);
+    defer reader.deinit();
+    const first = (try reader.nextByte()) orelse return error.TestExpectedFrame;
+    try std.testing.expectEqual(Stream.stderr, first.stream);
+    const second_byte = (try reader.nextByte()) orelse return error.TestExpectedFrame;
+    try std.testing.expectEqual(@as(u8, 'k'), second_byte.value);
+    const offset = reader.offset;
+    const stream = reader.byte_stream;
+    try std.testing.expectEqual(replay_magic.len + whole.len, offset);
+    try std.testing.expectEqual(@as(usize, 0), reader.frame_remaining);
+    try spool.file.ephemeral.setLength(io_mod.getIo(), offset + frame_header_bytes + 3);
+    try std.testing.expectError(error.UnexpectedEndOfReplay, reader.nextByte());
+    try std.testing.expectEqual(offset, reader.offset);
+    try std.testing.expectEqual(stream, reader.byte_stream);
+    try std.testing.expectEqual(@as(usize, 0), reader.frame_remaining);
+    try std.testing.expectError(error.UnexpectedEndOfReplay, reader.next(alloc));
+    try std.testing.expectEqual(offset, reader.offset);
+    var truncated_spool = try store.createSpoolWithStem(alloc, "rooie-command-replay-truncated-frame");
+    defer {
+        truncated_spool.file.deinit();
+        store.delete(truncated_spool.handle);
+        alloc.free(truncated_spool.handle);
+    }
+    try truncated_spool.file.writeAll(replay_magic);
+    try truncated_spool.file.writeAll(&whole);
+    try truncated_spool.file.writeAll(second[0 .. frame_header_bytes + 3]);
+    try truncated_spool.file.sync();
+    var truncated_reader = try Reader.openEphemeralHandle(alloc, &store, truncated_spool.handle);
+    defer truncated_reader.deinit();
+    _ = (try truncated_reader.nextByte()) orelse return error.TestExpectedFrame;
+    _ = (try truncated_reader.nextByte()) orelse return error.TestExpectedFrame;
+    const truncated_offset = truncated_reader.offset;
+    const truncated_stream = truncated_reader.byte_stream;
+    try std.testing.expectError(error.TruncatedReplayFrame, truncated_reader.nextByte());
+    try std.testing.expectEqual(truncated_offset, truncated_reader.offset);
+    try std.testing.expectEqual(truncated_stream, truncated_reader.byte_stream);
+    try std.testing.expectEqual(@as(usize, 0), truncated_reader.frame_remaining);
 }

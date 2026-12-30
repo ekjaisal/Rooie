@@ -552,9 +552,9 @@ pub fn readByRangeManaged(
     defer alloc.free(text);
     const start = if (start_byte == 0) 0 else @min(start_byte - 1, text.len);
     const requested = @min(if (byte_count == 0) read_default_bytes else byte_count, read_max_bytes);
-    const end = @min(text.len, start + requested);
+    const end = @min(text.len, start +| requested);
     const safe_start = text_utils.utf8ForwardBoundary(text, start);
-    const safe_end = text_utils.utf8BackwardBoundary(text, end);
+    const safe_end = @max(safe_start, text_utils.utf8BackwardBoundary(text, end));
     return std.fmt.allocPrint(
         alloc,
         "<tool_result handle=\"{s}\" start_byte=\"{d}\" end_byte=\"{d}\" total_bytes=\"{d}\">\n{s}\n</tool_result>",
@@ -862,4 +862,52 @@ fn validateHandle(handle: []const u8) !void {
         const ok = std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '-' or byte == '.';
         if (!ok) return error.InvalidHandle;
     }
+}
+
+test "readByRangeManaged returns an empty valid UTF-8 range inside a multibyte codepoint" {
+    const alloc = std.testing.allocator;
+    var memory = session_child_store.MemoryBlobsForTesting.init(alloc);
+    defer memory.deinit();
+    var capability = try session_child_store.SessionChildCapability.initBlobs(alloc, memory.blobs(), "", .writable);
+    defer capability.deinit();
+    const handle = try storeLargeResultManaged(alloc, &capability, "call/utf8", "read_file", "a\xf0\x9f\x98\x80b");
+    defer alloc.free(handle);
+    const cases = [_]struct { start: usize, count: usize, start_byte: usize, end_byte: usize }{
+        .{ .start = 3, .count = 1, .start_byte = 6, .end_byte = 5 },
+        .{ .start = 2, .count = 2, .start_byte = 2, .end_byte = 1 },
+        .{ .start = 3, .count = 2, .start_byte = 6, .end_byte = 5 },
+    };
+    for (cases) |case| {
+        const page = try readByRangeManaged(alloc, &capability, handle, case.start, case.count);
+        defer alloc.free(page);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(page));
+        const expected = try std.fmt.allocPrint(
+            alloc,
+            "<tool_result handle=\"{s}\" start_byte=\"{d}\" end_byte=\"{d}\" total_bytes=\"6\">\n\n</tool_result>",
+            .{ handle, case.start_byte, case.end_byte },
+        );
+        defer alloc.free(expected);
+        try std.testing.expectEqualStrings(expected, page);
+    }
+    const next_page = try readByRangeManaged(alloc, &capability, handle, 6, 1);
+    defer alloc.free(next_page);
+    const expected_next = try std.fmt.allocPrint(
+        alloc,
+        "<tool_result handle=\"{s}\" start_byte=\"6\" end_byte=\"6\" total_bytes=\"6\">\nb\n</tool_result>",
+        .{handle},
+    );
+    defer alloc.free(expected_next);
+    try std.testing.expectEqualStrings(expected_next, next_page);
+    const continuation_handle = try storeLargeResultManaged(alloc, &capability, "call/cont", "read_file", "\x80\x80\x80");
+    defer alloc.free(continuation_handle);
+    const continuation_page = try readByRangeManaged(alloc, &capability, continuation_handle, 1, 1);
+    defer alloc.free(continuation_page);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(continuation_page));
+    const expected_continuation = try std.fmt.allocPrint(
+        alloc,
+        "<tool_result handle=\"{s}\" start_byte=\"4\" end_byte=\"3\" total_bytes=\"3\">\n\n</tool_result>",
+        .{continuation_handle},
+    );
+    defer alloc.free(expected_continuation);
+    try std.testing.expectEqualStrings(expected_continuation, continuation_page);
 }

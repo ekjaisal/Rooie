@@ -46,6 +46,112 @@ const Identifier = session_event.Identifier;
 const private_dir_permissions = platform.permissionsFromMode(0o700);
 const private_file_permissions = platform.permissionsFromMode(0o600);
 const lock_deadline_ms: u64 = 2000;
+const max_open_cycle_bytes_default: u64 = 20 * 1024 * 1024;
+const max_open_cycle_raw_scan_bytes_default: u64 = 128 * 1024 * 1024;
+pub const open_cut_model_note = "Older turns of this conversation were not loaded because they are too large. Ask the person if you need them.";
+pub const open_cut_notice = std.fmt.comptimePrint("This session is too large to load whole: Rooie shows the newest {d} MB of turns. Older turns stay saved.", .{max_open_cycle_bytes_default / (1024 * 1024)});
+var test_max_open_cycle_bytes: ?u64 = null;
+var test_max_open_cycle_raw_scan_bytes: ?u64 = null;
+
+fn maxOpenCycleBytes() u64 {
+    if (@import("builtin").is_test) if (test_max_open_cycle_bytes) |bytes| return bytes;
+    return max_open_cycle_bytes_default;
+}
+
+fn maxOpenCycleRawScanBytes() u64 {
+    if (@import("builtin").is_test) if (test_max_open_cycle_raw_scan_bytes) |bytes| return bytes;
+    return max_open_cycle_raw_scan_bytes_default;
+}
+
+const CycleCut = struct {
+    offset: ?u64,
+};
+
+fn findNextLineStart(file: std.Io.File, start: u64, end: u64) !u64 {
+    const zio = io_mod.getIo();
+    var pos = start;
+    var buffer: [8192]u8 = undefined;
+    while (pos < end) {
+        const want: usize = @intCast(@min(buffer.len, end - pos));
+        const count = try file.readPositional(zio, &.{buffer[0..want]}, pos);
+        if (count == 0) return end;
+        if (std.mem.findScalar(u8, buffer[0..count], '\n')) |index| return pos + index + 1;
+        pos += count;
+    }
+    return end;
+}
+
+fn alignLineStart(file: std.Io.File, start: u64, end: u64) !u64 {
+    if (start == 0 or start >= end) return start;
+    const zio = io_mod.getIo();
+    var previous: [1]u8 = undefined;
+    const count = try file.readPositional(zio, &.{&previous}, start - 1);
+    if (count == 1 and previous[0] == '\n') return start;
+    return findNextLineStart(file, start, end);
+}
+
+fn oversizedCycleCut(
+    alloc: Allocator,
+    file: std.Io.File,
+    log_length: u64,
+    cycle_start: u64,
+) !?CycleCut {
+    const end = log_length;
+    const bound = maxOpenCycleBytes();
+    const raw_bound = maxOpenCycleRawScanBytes();
+    const fast_bound = @min(bound, raw_bound);
+    if (end -| cycle_start <= fast_bound) return null;
+    const floor = end -| bound;
+    var scan_start = if (end -| cycle_start > raw_bound) end - raw_bound else cycle_start;
+    if (scan_start < cycle_start) scan_start = cycle_start;
+    scan_start = try alignLineStart(file, scan_start, end);
+    if (scan_start >= end) return .{ .offset = null };
+    const zio = io_mod.getIo();
+    var buffer: [8192]u8 = undefined;
+    var reader = file.reader(zio, &buffer);
+    reader.pos = scan_start;
+    var oldest_inside: ?u64 = null;
+    var newest: ?u64 = null;
+    var open = false;
+    var candidate: ?u64 = null;
+    while (reader.logicalPos() < end) {
+        const line_start = reader.logicalPos();
+        const line = session_replay.readBufferedLine(alloc, &reader, end, null) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => break,
+        } orelse break;
+        defer alloc.free(line.bytes);
+        var decoded = session_event.decodeConversationFrame(alloc, line.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => break,
+        };
+        defer decoded.deinit();
+        switch (decoded.value.event) {
+            .user => {
+                open = true;
+                candidate = line_start;
+            },
+            .turn_completed, .interrupted => {
+                if (open) {
+                    if (candidate) |start| {
+                        if (start >= cycle_start) {
+                            if (start >= floor) {
+                                if (oldest_inside == null) oldest_inside = start;
+                            }
+                            newest = start;
+                        }
+                    }
+                }
+                open = false;
+                candidate = null;
+            },
+            else => {},
+        }
+    }
+    if (oldest_inside) |offset| return if (offset <= cycle_start) null else .{ .offset = offset };
+    if (newest) |offset| return if (offset <= cycle_start) null else .{ .offset = offset };
+    return .{ .offset = null };
+}
 
 const events_file = "events.jsonl";
 const authority_file = "authority.json";
@@ -154,6 +260,7 @@ pub const ConversationWriter = struct {
         var open_turn_prior_seq: u64 = 0;
         var open_turn_snapshot_len: ?u64 = null;
         var checkpointed_turn = false;
+        var damaged = false;
         while (true) {
             const frame = frames.next(frame_arena.allocator()) catch |err| switch (err) {
                 error.TruncatedEventFrame => {
@@ -162,24 +269,45 @@ pub const ConversationWriter = struct {
                     writer.committed_bytes = offset;
                     break;
                 },
+                error.InvalidConversationFrame => {
+                    damaged = true;
+                    writer.clearPendingToolCalls();
+                    if (snapshot_tee) |tee| tee.broken = true;
+                    offset = frames.log_next;
+                    writer.committed_bytes = offset;
+                    _ = frame_arena.reset(.retain_capacity);
+                    continue;
+                },
                 else => return err,
             } orelse break;
             const envelope = frame.envelope;
-            try session_event.validateConversationTransition(.{
+            session_event.validateConversationTransition(.{
                 .last_seq = writer.last_seq,
                 .latest_checkpoint_coverage = writer.latest_checkpoint_coverage,
                 .pending_tool_calls = writer.pending_tool_calls.items,
-            }, envelope);
+            }, envelope) catch {
+                damaged = true;
+                writer.clearPendingToolCalls();
+                if (snapshot_tee) |tee| tee.broken = true;
+            };
             switch (envelope.event) {
                 .user => {
-                    if (open_turn_offset != null) return error.InvalidConversationFrame;
+                    if (open_turn_offset != null) {
+                        damaged = true;
+                        writer.clearPendingToolCalls();
+                        if (snapshot_tee) |tee| tee.broken = true;
+                    }
                     open_turn_offset = frame.log_offset;
                     open_turn_prior_seq = writer.last_seq;
                     open_turn_snapshot_len = frames.last_frame_snapshot_file_offset orelse
                         if (snapshot_tee) |tee| tee.len else null;
                 },
                 .turn_completed, .interrupted => {
-                    if (open_turn_offset == null) return error.InvalidConversationFrame;
+                    if (open_turn_offset == null) {
+                        damaged = true;
+                        writer.clearPendingToolCalls();
+                        if (snapshot_tee) |tee| tee.broken = true;
+                    }
                     open_turn_offset = null;
                     open_turn_snapshot_len = null;
                     checkpointed_turn = false;
@@ -190,13 +318,27 @@ pub const ConversationWriter = struct {
                     checkpointed_turn = true;
                 },
                 .assistant, .tool_call, .tool_result, .steering => if (open_turn_offset == null) {
-                    return error.InvalidConversationFrame;
+                    damaged = true;
+                    writer.clearPendingToolCalls();
+                    if (snapshot_tee) |tee| tee.broken = true;
                 },
             }
-            try writer.applyReplayedEvent(envelope.seq, envelope.event);
-            if (replay_scan) |scan| try scan.observe(frame.log_offset, envelope.seq, envelope.event);
+            if (!damaged) {
+                writer.applyReplayedEvent(envelope.seq, envelope.event) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        damaged = true;
+                        writer.clearPendingToolCalls();
+                        if (snapshot_tee) |tee| tee.broken = true;
+                        writer.applyReplayedEventTolerant(envelope.seq, envelope.event);
+                    },
+                };
+            } else {
+                writer.applyReplayedEventTolerant(envelope.seq, envelope.event);
+            }
+            if (replay_scan) |scan| scan.observe(frame.log_offset, envelope.seq, envelope.event) catch {};
             if (snapshot_tee) |tee| {
-                if (frames.last_frame_snapshot_file_offset == null) tee.append(envelope, frame.log_offset, frame.log_bytes, frame.line_crc);
+                if (!damaged and frames.last_frame_snapshot_file_offset == null) tee.append(envelope, frame.log_offset, frame.log_bytes, frame.line_crc);
             }
             offset = frame.nextOffset();
             writer.committed_bytes = offset;
@@ -560,6 +702,58 @@ pub const ConversationWriter = struct {
         }
         self.last_seq = seq;
         self.turn_open = turn_open;
+    }
+    fn applyReplayedEventTolerant(
+        self: *ConversationWriter,
+        seq: u64,
+        event: session_event.ConversationEvent,
+    ) void {
+        switch (event) {
+            .user => self.turn_open = true,
+            .turn_completed, .interrupted => {
+                self.turn_open = false;
+                self.clearPendingToolCalls();
+            },
+            .tool_call => |call| {
+                if (self.pendingIndex(call.call_id) == null) {
+                    const call_id = self.alloc.dupe(u8, call.call_id) catch return;
+                    const tool_name = self.alloc.dupe(u8, call.tool_name) catch {
+                        self.alloc.free(call_id);
+                        return;
+                    };
+                    self.pending_tool_calls.append(self.alloc, .{
+                        .call_id = call_id,
+                        .tool_name = tool_name,
+                        .seq = seq,
+                    }) catch {
+                        self.alloc.free(call_id);
+                        self.alloc.free(tool_name);
+                    };
+                }
+            },
+            .tool_result => |result| {
+                if (self.pendingIndex(result.call_id)) |index| {
+                    const completed = self.pending_tool_calls.orderedRemove(index);
+                    self.alloc.free(@constCast(completed.call_id));
+                    self.alloc.free(@constCast(completed.tool_name));
+                }
+            },
+            .context_checkpoint => |checkpoint| {
+                self.latest_checkpoint_coverage = checkpoint.covers_through_seq;
+                var index: usize = 0;
+                while (index < self.pending_tool_calls.items.len) {
+                    if (self.pending_tool_calls.items[index].seq <= checkpoint.covers_through_seq) {
+                        const completed = self.pending_tool_calls.orderedRemove(index);
+                        self.alloc.free(@constCast(completed.call_id));
+                        self.alloc.free(@constCast(completed.tool_name));
+                    } else {
+                        index += 1;
+                    }
+                }
+            },
+            .assistant, .steering => {},
+        }
+        self.last_seq = seq;
     }
 };
 
@@ -1560,10 +1754,10 @@ fn openConversationWritableSession(
             };
             const offset = conversation_writer.committed_bytes;
             _ = try conversation_writer.append(alloc, io_mod.milliTimestamp(), interrupted);
-            try replay_scan.observe(offset, conversation_writer.last_seq, interrupted);
+            replay_scan.observe(offset, conversation_writer.last_seq, interrupted) catch {};
         }
     }
-    const replay_window = try replay_scan.finish(alloc, frames);
+    const replay_window = try findConversationReplayWindow(alloc, frames);
     var state = (try load_conversation_state_at_boundary(
         alloc,
         &writable.dir,
@@ -1787,43 +1981,104 @@ fn replayConversationHistory(
             .permission_feedback_complete = false,
         } });
     }
-    if (window.active_user_offset) |user_offset| {
-        const frame = (try source.readAtLogOffset(frame_arena.allocator(), user_offset)) orelse
-            return error.InvalidConversationFrame;
-        if (frame.envelope.event != .user) return error.InvalidConversationFrame;
-        try turn.begin(frame.envelope.event.user);
-    }
-    var checkpoint_turn_open = window.active_user_offset != null;
-    try source.seekLogOffset(window.offset);
-    while (true) {
-        const frame = source.next(frame_arena.allocator()) catch |err| switch (err) {
-            error.TruncatedEventFrame => break,
-            else => return err,
-        } orelse break;
-        switch (frame.envelope.event) {
-            .user => |value| try turn.begin(value),
-            .assistant => |value| try turn.appendAssistant(value),
-            .tool_call => |value| try turn.appendToolCall(value),
-            .tool_result => |value| try turn.appendToolResult(value),
-            .steering => |value| try turn.appendSteering(value.text),
-            .turn_completed => |value| {
-                const completed = try turn.finishAssistant(value);
-                checkpoint_turn_open = false;
-                errdefer session.freeHistoryTurn(alloc, completed);
-                try history.append(alloc, completed);
-            },
-            .interrupted => |value| {
-                const completed = try turn.finishInterrupted(value);
-                checkpoint_turn_open = false;
-                errdefer session.freeHistoryTurn(alloc, completed);
-                try history.append(alloc, completed);
-            },
-            .context_checkpoint => {
-                try turn.finishStandalone();
-                checkpoint_turn_open = turn.user != null;
-            },
+    var checkpoint_turn_open = false;
+    var replay_from: ?u64 = window.offset;
+    var skip_until_user = false;
+    try source.refresh();
+    const cut = try oversizedCycleCut(
+        alloc,
+        source.log_file,
+        source.log_length,
+        window.offset,
+    );
+    if (cut) |cycle_cut| {
+        const note = try alloc.dupe(u8, open_cut_model_note);
+        history.append(alloc, .{ .compacted_summary = .{
+            .summary = note,
+            .removed_turn_count = 0,
+            .compaction_count = 0,
+            .root_user_messages_complete = false,
+            .permission_feedback_complete = false,
+        } }) catch |err| {
+            mem_utils.free(alloc, note);
+            return err;
+        };
+        if (cycle_cut.offset) |start| {
+            replay_from = start;
+            if (try source.readAtLogOffset(frame_arena.allocator(), start)) |frame| {
+                if (frame.envelope.event == .user) {
+                    try turn.begin(frame.envelope.event.user);
+                    checkpoint_turn_open = true;
+                }
+            }
+            _ = frame_arena.reset(.retain_capacity);
+        } else {
+            replay_from = null;
         }
-        _ = frame_arena.reset(.retain_capacity);
+    } else {
+        if (window.active_user_offset) |user_offset| {
+            const frame = (try source.readAtLogOffset(frame_arena.allocator(), user_offset)) orelse
+                return error.InvalidConversationFrame;
+            if (frame.envelope.event != .user) return error.InvalidConversationFrame;
+            try turn.begin(frame.envelope.event.user);
+            _ = frame_arena.reset(.retain_capacity);
+        }
+        checkpoint_turn_open = window.active_user_offset != null;
+    }
+    if (replay_from) |start| {
+        try source.seekLogOffset(start);
+        while (true) {
+            const frame = source.next(frame_arena.allocator()) catch |err| switch (err) {
+                error.TruncatedEventFrame => break,
+                error.OutOfMemory => return err,
+                error.InvalidCache => return err,
+                else => {
+                    skip_until_user = true;
+                    turn.reset();
+                    _ = frame_arena.reset(.retain_capacity);
+                    continue;
+                },
+            } orelse break;
+            const event = frame.envelope.event;
+            if (skip_until_user) {
+                if (event == .user) {
+                    turn.begin(event.user) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            _ = frame_arena.reset(.retain_capacity);
+                            continue;
+                        },
+                    };
+                    skip_until_user = false;
+                    checkpoint_turn_open = true;
+                }
+                _ = frame_arena.reset(.retain_capacity);
+                continue;
+            }
+            const completed = replayConversationEvent(&turn, event) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    turn.reset();
+                    skip_until_user = true;
+                    _ = frame_arena.reset(.retain_capacity);
+                    continue;
+                },
+            };
+            switch (event) {
+                .turn_completed, .interrupted => {
+                    checkpoint_turn_open = false;
+                    if (completed) |value| {
+                        history.append(alloc, value) catch |err| {
+                            session.freeHistoryTurn(alloc, value);
+                            return err;
+                        };
+                    }
+                },
+                .context_checkpoint => checkpoint_turn_open = turn.user != null,
+                else => {},
+            }
+            _ = frame_arena.reset(.retain_capacity);
+        }
     }
     const completed = try history.toOwnedSlice(alloc);
     if (checkpoint_turn_open) {
@@ -1841,6 +2096,7 @@ pub const ConversationHistoryReader = struct {
     reader: std.Io.File.Reader,
     length: u64,
     offset: u64 = 0,
+    skip_until_user: bool = false,
     builder: ConversationTurnBuilder,
     pub fn init(alloc: Allocator, dir: *io_mod.VerifiedDir, buffer: []u8) !ConversationHistoryReader {
         var file = try openManagedFile(dir, events_file, .read_only);
@@ -1865,40 +2121,34 @@ pub const ConversationHistoryReader = struct {
                 else => return err,
             } orelse return null;
             defer self.alloc.free(line.bytes);
-            var decoded = try session_event.decodeConversationFrame(self.alloc, line.bytes);
-            defer decoded.deinit();
-            const completed: ?session.HistoryTurn = switch (decoded.value.event) {
-                .user => |value| blk: {
-                    try self.builder.begin(value);
-                    break :blk null;
-                },
-                .assistant => |value| blk: {
-                    try self.builder.appendAssistant(value);
-                    break :blk null;
-                },
-                .tool_call => |value| blk: {
-                    try self.builder.appendToolCall(value);
-                    break :blk null;
-                },
-                .tool_result => |value| blk: {
-                    try self.builder.appendToolResult(value);
-                    break :blk null;
-                },
-                .steering => |value| blk: {
-                    try self.builder.appendSteering(value.text);
-                    break :blk null;
-                },
-                .turn_completed => |value| try self.builder.finishAssistant(value),
-                .interrupted => |value| try self.builder.finishInterrupted(value),
-                .context_checkpoint => blk: {
-                    if (self.builder.calls.items.len != 0 or self.builder.results.items.len != 0) {
-                        return error.InvalidConversationFrame;
-                    }
-                    try self.builder.finishStandalone();
-                    break :blk null;
+            self.offset = line.next_offset;
+            var decoded = session_event.decodeConversationFrame(self.alloc, line.bytes) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    self.builder.reset();
+                    self.skip_until_user = true;
+                    continue;
                 },
             };
-            self.offset = line.next_offset;
+            defer decoded.deinit();
+            if (self.skip_until_user) {
+                if (decoded.value.event == .user) {
+                    self.builder.begin(decoded.value.event.user) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => continue,
+                    };
+                    self.skip_until_user = false;
+                }
+                continue;
+            }
+            const completed = replayConversationEvent(&self.builder, decoded.value.event) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    self.builder.reset();
+                    self.skip_until_user = true;
+                    continue;
+                },
+            };
             if (completed) |turn| return turn;
         }
         return null;
@@ -1991,62 +2241,181 @@ fn load_conversation_archive_from_source(
     var compaction_count: usize = 0;
     var frame_arena = std.heap.ArenaAllocator.init(alloc);
     defer mem_utils.deinit_arena(frame_arena);
-    source.reset();
-    while (true) {
-        const frame = source.next(frame_arena.allocator()) catch |err| switch (err) {
-            error.TruncatedEventFrame => break,
-            else => return err,
-        } orelse break;
-        const decoded_value = frame.envelope;
-        const completed: ?session.HistoryTurn = switch (decoded_value.event) {
-            .user => |value| blk: {
-                try builder.begin(value);
-                break :blk null;
-            },
-            .assistant => |value| blk: {
-                try builder.appendAssistant(value);
-                break :blk null;
-            },
-            .tool_call => |value| blk: {
-                try builder.appendToolCall(value);
-                break :blk null;
-            },
-            .tool_result => |value| blk: {
-                try builder.appendToolResult(value);
-                break :blk null;
-            },
-            .steering => |value| blk: {
-                try builder.appendSteering(value.text);
-                break :blk null;
-            },
-            .turn_completed => |value| try builder.finishAssistant(value),
-            .interrupted => |value| try builder.finishInterrupted(value),
-            .context_checkpoint => |value| blk: {
-                if (builder.calls.items.len != 0 or builder.results.items.len != 0) {
-                    return error.InvalidConversationFrame;
+    var start_offset: u64 = 0;
+    var skip_until_user = false;
+    try source.refresh();
+    if (source.log_length > @min(maxOpenCycleBytes(), maxOpenCycleRawScanBytes())) {
+        const window = try findConversationReplayWindow(alloc, source);
+        const cycle_start: u64 = if (window.checkpoint_offset) |checkpoint_offset| blk: {
+            const line = (try session_replay.readLineAt(
+                frame_arena.allocator(),
+                source.log_file,
+                checkpoint_offset,
+                source.log_length,
+            )) orelse break :blk checkpoint_offset;
+            const next_offset = line.next_offset;
+            _ = frame_arena.reset(.retain_capacity);
+            break :blk next_offset;
+        } else 0;
+        if (try oversizedCycleCut(
+            alloc,
+            source.log_file,
+            source.log_length,
+            cycle_start,
+        )) |cycle_cut| {
+            if (window.checkpoint_offset) |checkpoint_offset| {
+                const line = (try session_replay.readLineAt(
+                    frame_arena.allocator(),
+                    source.log_file,
+                    checkpoint_offset,
+                    source.log_length,
+                )) orelse return error.InvalidConversationFrame;
+                var decoded = try session_event.decodeConversationFrame(
+                    frame_arena.allocator(),
+                    line.bytes,
+                );
+                const summary = try alloc.dupe(
+                    u8,
+                    decoded.value.event.context_checkpoint.summary,
+                );
+                turns.append(alloc, .{ .compacted_summary = .{
+                    .summary = summary,
+                    .removed_turn_count = window.prior_turn_count,
+                    .compaction_count = window.compaction_count,
+                    .root_user_messages_complete = false,
+                    .permission_feedback_complete = false,
+                } }) catch |err| {
+                    mem_utils.free(alloc, summary);
+                    return err;
+                };
+                raw_turn_count = window.prior_turn_count;
+                compaction_count = window.compaction_count;
+                decoded.deinit();
+                _ = frame_arena.reset(.retain_capacity);
+            }
+            const note = try alloc.dupe(u8, open_cut_model_note);
+            turns.append(alloc, .{ .compacted_summary = .{
+                .summary = note,
+                .removed_turn_count = 0,
+                .compaction_count = 0,
+                .root_user_messages_complete = false,
+                .permission_feedback_complete = false,
+            } }) catch |err| {
+                mem_utils.free(alloc, note);
+                return err;
+            };
+            start_offset = cycle_cut.offset orelse source.log_length;
+            source.verified_cleanup(alloc);
+            source.limit = source.log_length;
+            source.reset();
+        }
+    }
+    if (start_offset < source.log_length) {
+        if (start_offset == 0) {
+            source.reset();
+        } else {
+            try source.seekLogOffset(start_offset);
+        }
+        while (true) {
+            const frame = source.next(frame_arena.allocator()) catch |err| switch (err) {
+                error.TruncatedEventFrame => break,
+                error.OutOfMemory => return err,
+                error.InvalidCache => return err,
+                else => {
+                    skip_until_user = true;
+                    builder.reset();
+                    _ = frame_arena.reset(.retain_capacity);
+                    continue;
+                },
+            } orelse break;
+            const event = frame.envelope.event;
+            if (skip_until_user) {
+                switch (event) {
+                    .user => |value| {
+                        builder.begin(value) catch |err| switch (err) {
+                            error.OutOfMemory => return err,
+                            else => {
+                                _ = frame_arena.reset(.retain_capacity);
+                                continue;
+                            },
+                        };
+                        skip_until_user = false;
+                    },
+                    .context_checkpoint => |value| {
+                        compaction_count += 1;
+                        const summary = try alloc.dupe(u8, value.summary);
+                        turns.append(alloc, .{ .compacted_summary = .{
+                            .summary = summary,
+                            .removed_turn_count = raw_turn_count,
+                            .compaction_count = compaction_count,
+                            .root_user_messages_complete = false,
+                            .permission_feedback_complete = false,
+                        } }) catch |err| {
+                            mem_utils.free(alloc, summary);
+                            return err;
+                        };
+                    },
+                    else => {},
                 }
-                try builder.finishStandalone();
+                _ = frame_arena.reset(.retain_capacity);
+                continue;
+            }
+            if (event == .context_checkpoint) {
+                if (builder.calls.items.len != 0 or builder.results.items.len != 0) {
+                    builder.reset();
+                    skip_until_user = true;
+                    _ = frame_arena.reset(.retain_capacity);
+                    continue;
+                }
+                builder.finishStandalone() catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        builder.reset();
+                        skip_until_user = true;
+                        _ = frame_arena.reset(.retain_capacity);
+                        continue;
+                    },
+                };
                 compaction_count += 1;
-                break :blk .{ .compacted_summary = .{
-                    .summary = try alloc.dupe(u8, value.summary),
+                const summary = try alloc.dupe(u8, event.context_checkpoint.summary);
+                turns.append(alloc, .{ .compacted_summary = .{
+                    .summary = summary,
                     .removed_turn_count = raw_turn_count,
                     .compaction_count = compaction_count,
                     .root_user_messages_complete = false,
                     .permission_feedback_complete = false,
-                } };
-            },
-        };
-        if (completed) |turn| {
-            errdefer session.freeHistoryTurn(alloc, turn);
-            try turns.append(alloc, turn);
-            if (turn != .compacted_summary) raw_turn_count += 1;
+                } }) catch |err| {
+                    mem_utils.free(alloc, summary);
+                    return err;
+                };
+                _ = frame_arena.reset(.retain_capacity);
+                continue;
+            }
+            const completed = replayConversationEvent(&builder, event) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    builder.reset();
+                    skip_until_user = true;
+                    _ = frame_arena.reset(.retain_capacity);
+                    continue;
+                },
+            };
+            if (completed) |turn| {
+                turns.append(alloc, turn) catch |err| {
+                    session.freeHistoryTurn(alloc, turn);
+                    return err;
+                };
+                if (turn != .compacted_summary) raw_turn_count += 1;
+            }
+            _ = frame_arena.reset(.retain_capacity);
         }
-        _ = frame_arena.reset(.retain_capacity);
     }
-    if (close_open_turn and builder.user != null) {
+    if (!skip_until_user and close_open_turn and builder.user != null) {
         const completed = try builder.finishInterrupted(.{ .reason = .failed });
-        errdefer session.freeHistoryTurn(alloc, completed);
-        try turns.append(alloc, completed);
+        turns.append(alloc, completed) catch |err| {
+            session.freeHistoryTurn(alloc, completed);
+            return err;
+        };
     }
     return turns.toOwnedSlice(alloc);
 }
@@ -2127,19 +2496,86 @@ fn findConversationReplayWindow(
     alloc: Allocator,
     source: *HistoryFrameSource,
 ) !ConversationReplayWindow {
-    var scan: ConversationReplayScan = .{};
-    source.reset();
-    var frame_arena = std.heap.ArenaAllocator.init(alloc);
-    defer mem_utils.deinit_arena(frame_arena);
-    while (true) {
-        const frame = source.next(frame_arena.allocator()) catch |err| switch (err) {
+    try source.refresh();
+    const length = source.log_length;
+    const file = source.log_file;
+    const LatestCheckpoint = struct {
+        offset: u64,
+        coverage: u64,
+        seq: u64,
+        compaction_count: usize,
+    };
+    var latest_checkpoint: ?LatestCheckpoint = null;
+    var compaction_count: usize = 0;
+    var last_complete_seq: u64 = 0;
+    var buffer: [8192]u8 = undefined;
+    var reader = file.reader(io_mod.getIo(), &buffer);
+    var offset: u64 = 0;
+    while (offset < length) {
+        const line_start = offset;
+        const line = session_replay.readBufferedLine(alloc, &reader, length, null) catch |err| switch (err) {
             error.TruncatedEventFrame => break,
             else => return err,
         } orelse break;
-        try scan.observe(frame.log_offset, frame.envelope.seq, frame.envelope.event);
-        _ = frame_arena.reset(.retain_capacity);
+        defer alloc.free(line.bytes);
+        offset = line.next_offset;
+        var decoded = session_event.decodeConversationFrame(alloc, line.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => continue,
+        };
+        defer decoded.deinit();
+        switch (decoded.value.event) {
+            .turn_completed, .interrupted => last_complete_seq = decoded.value.seq,
+            .context_checkpoint => |checkpoint| {
+                compaction_count += 1;
+                latest_checkpoint = .{
+                    .offset = line_start,
+                    .coverage = checkpoint.covers_through_seq,
+                    .seq = decoded.value.seq,
+                    .compaction_count = compaction_count,
+                };
+            },
+            else => {},
+        }
     }
-    return scan.finish(alloc, source);
+    const checkpoint = latest_checkpoint orelse return .{ .last_complete_seq = last_complete_seq };
+    var window = ConversationReplayWindow{
+        .offset = 0,
+        .prior_turn_count = 0,
+        .compaction_count = checkpoint.compaction_count,
+        .last_complete_seq = checkpoint.seq,
+        .active_user_offset = null,
+        .checkpoint_offset = checkpoint.offset,
+        .coverage = checkpoint.coverage,
+    };
+    var second_buffer: [8192]u8 = undefined;
+    var second_reader = file.reader(io_mod.getIo(), &second_buffer);
+    offset = 0;
+    while (offset < length) {
+        const line_start = offset;
+        const line = session_replay.readBufferedLine(alloc, &second_reader, length, null) catch |err| switch (err) {
+            error.TruncatedEventFrame => break,
+            else => return err,
+        } orelse break;
+        defer alloc.free(line.bytes);
+        offset = line.next_offset;
+        var decoded = session_event.decodeConversationFrame(alloc, line.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => continue,
+        };
+        defer decoded.deinit();
+        if (decoded.value.seq > window.coverage) break;
+        switch (decoded.value.event) {
+            .user => window.active_user_offset = line_start,
+            .turn_completed, .interrupted => {
+                window.active_user_offset = null;
+                window.prior_turn_count += 1;
+            },
+            else => {},
+        }
+        window.offset = line.next_offset;
+    }
+    return window;
 }
 
 pub const ConversationTurnBuilder = struct {
@@ -2175,6 +2611,11 @@ pub const ConversationTurnBuilder = struct {
         self.steps.deinit(self.alloc);
         self.steering.deinit(self.alloc);
         self.* = undefined;
+    }
+    fn reset(self: *ConversationTurnBuilder) void {
+        const alloc = self.alloc;
+        self.deinit();
+        self.* = ConversationTurnBuilder.init(alloc);
     }
     pub fn isIdle(self: *const ConversationTurnBuilder) bool {
         return self.user == null and
@@ -2411,6 +2852,40 @@ pub const ConversationTurnBuilder = struct {
         };
     }
 };
+
+fn replayConversationEvent(
+    builder: *ConversationTurnBuilder,
+    event: session_event.ConversationEvent,
+) !?session.HistoryTurn {
+    return switch (event) {
+        .user => |value| blk: {
+            try builder.begin(value);
+            break :blk null;
+        },
+        .assistant => |value| blk: {
+            try builder.appendAssistant(value);
+            break :blk null;
+        },
+        .tool_call => |value| blk: {
+            try builder.appendToolCall(value);
+            break :blk null;
+        },
+        .tool_result => |value| blk: {
+            try builder.appendToolResult(value);
+            break :blk null;
+        },
+        .steering => |value| blk: {
+            try builder.appendSteering(value.text);
+            break :blk null;
+        },
+        .turn_completed => |value| try builder.finishAssistant(value),
+        .interrupted => |value| try builder.finishInterrupted(value),
+        .context_checkpoint => blk: {
+            try builder.finishStandalone();
+            break :blk null;
+        },
+    };
+}
 
 fn dupeConversationToolResult(
     alloc: Allocator,
@@ -3813,4 +4288,260 @@ pub fn durableStatesEqual(
             &first_summary.sha256,
             &second_summary.sha256,
         );
+}
+
+fn appendNumberedTestTurns(
+    alloc: Allocator,
+    turns: *std.ArrayList(session.HistoryTurn),
+    start: usize,
+    count: usize,
+    filler: []const u8,
+) !void {
+    for (start..start + count) |index| {
+        const user = try std.fmt.allocPrint(alloc, "prompt {d} {s}", .{ index, filler });
+        const assistant = try std.fmt.allocPrint(alloc, "answer {d}", .{index});
+        try turns.append(alloc, .{ .assistant = .{
+            .user = .{ .text = user },
+            .assistant = assistant,
+        } });
+    }
+}
+
+fn testDurableState(
+    home: []const u8,
+    id: []const u8,
+    history: []const session.HistoryTurn,
+) session_codec.DurableSessionState {
+    return .{
+        .id = @constCast(id),
+        .origin_workspace_root = @constCast(home),
+        .workspace_root = @constCast(home),
+        .created_at_ms = 1,
+        .updated_at_ms = 1,
+        .conversation_language = session.ConversationLanguage.literal("en"),
+        .preferences = .{
+            .model = @constCast("test"),
+            .effort = .auto,
+            .fast_mode = false,
+        },
+        .history = @constCast(history),
+        .total_input_tokens = 0,
+        .total_output_tokens = 0,
+    };
+}
+
+fn damageTestEventLine(alloc: Allocator, events_path: []const u8, needle: []const u8) !void {
+    const zio = io_mod.getIo();
+    const bytes = blk: {
+        var file = try std.Io.Dir.openFileAbsolute(zio, events_path, .{});
+        defer file.close(zio);
+        break :blk try io_mod.readFileToEnd(alloc, &file, 16 * 1024 * 1024);
+    };
+    defer alloc.free(bytes);
+    const at = std.mem.find(u8, bytes, needle) orelse return error.TestUnexpectedResult;
+    const line_start = if (std.mem.findScalarLast(u8, bytes[0..at], '\n')) |index| index + 1 else 0;
+    if (line_start >= bytes.len or bytes[line_start] != '{') return error.TestUnexpectedResult;
+    var file = try std.Io.Dir.openFileAbsolute(zio, events_path, .{ .mode = .read_write });
+    defer file.close(zio);
+    const bad = [_]u8{'!'};
+    try file.writePositionalAll(zio, &bad, line_start);
+    try file.sync(zio);
+}
+
+fn expectHistoryPrompt(history: []const session.HistoryTurn, needle: []const u8) !void {
+    for (history) |turn| switch (turn) {
+        .assistant => |entry| if (std.mem.find(u8, entry.user.text, needle) != null) return,
+        else => {},
+    };
+    return error.TestExpectedPrompt;
+}
+
+test "damaged line before a compaction leaves resume and history readers working" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(arena_state);
+    const arena = arena_state.allocator();
+    const id: []const u8 = "00000000000000000000000001";
+    var history: std.ArrayList(session.HistoryTurn) = .empty;
+    try appendNumberedTestTurns(arena, &history, 0, 2, "-");
+    try history.append(arena, .{ .compacted_summary = .{
+        .summary = try arena.dupe(u8, "kept"),
+        .removed_turn_count = 2,
+        .compaction_count = 1,
+    } });
+    try appendNumberedTestTurns(arena, &history, 2, 2, "-");
+    var root = try Root.initFromHome(alloc, home, .writable);
+    defer root.deinit(alloc);
+    var started = try root.startConversationSession(
+        alloc,
+        testDurableState(home, id, history.items),
+        .{},
+    );
+    started.deinit(alloc);
+    const events_path = try std.fs.path.join(alloc, &.{ home, ".rooie", "sessions", id, "events.jsonl" });
+    defer alloc.free(events_path);
+    try damageTestEventLine(alloc, events_path, "prompt 0");
+    var resumed = try root.resumeForWrite(alloc, id, .{});
+    defer resumed.deinit(alloc);
+    try std.testing.expect(resumed.state.history.len >= 2);
+    try std.testing.expect(resumed.state.history[0] == .compacted_summary);
+    try std.testing.expectEqualStrings("kept", resumed.state.history[0].compacted_summary.summary);
+    try expectHistoryPrompt(resumed.state.history, "prompt 3");
+    var read = try root.loadReadOnly(alloc, id, .{});
+    defer read.deinit(alloc);
+    try std.testing.expect(read.history[0] == .compacted_summary);
+    try std.testing.expectEqualStrings("kept", read.history[0].compacted_summary.summary);
+    try expectHistoryPrompt(read.history, "prompt 3");
+    var session_dir = try openSessionDir(&root.sessions.?, id, .read_only);
+    defer session_dir.close();
+    const page = try loadConversationHistoryRange(alloc, &session_dir, 0, 100);
+    defer session.freeHistoryTurnSlice(alloc, page);
+    try expectHistoryPrompt(page, "prompt 3");
+    const archive = try loadConversationArchive(alloc, &session_dir);
+    defer session.freeHistoryTurnSlice(alloc, archive);
+    try expectHistoryPrompt(archive, "prompt 1");
+    try expectHistoryPrompt(archive, "prompt 3");
+}
+
+test "an open cuts an oversized cycle and honors the raw scan cap" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(arena_state);
+    const arena = arena_state.allocator();
+    const id: []const u8 = "00000000000000000000000002";
+    const filler = "-" ** 200;
+    var whole_history: std.ArrayList(session.HistoryTurn) = .empty;
+    try appendNumberedTestTurns(arena, &whole_history, 0, 40, filler);
+    var root = try Root.initFromHome(alloc, home, .writable);
+    defer root.deinit(alloc);
+    var started = try root.startConversationSession(
+        alloc,
+        testDurableState(home, id, whole_history.items),
+        .{},
+    );
+    started.deinit(alloc);
+    test_max_open_cycle_bytes = 4096;
+    test_max_open_cycle_raw_scan_bytes = 128 * 1024;
+    defer {
+        test_max_open_cycle_bytes = null;
+        test_max_open_cycle_raw_scan_bytes = null;
+    }
+    {
+        var cut = try root.resumeForWrite(alloc, id, .{});
+        defer cut.deinit(alloc);
+        try std.testing.expect(cut.state.history[0] == .compacted_summary);
+        try std.testing.expectEqualStrings(open_cut_model_note, cut.state.history[0].compacted_summary.summary);
+        try std.testing.expect(cut.state.history.len > 1 and cut.state.history.len < 40);
+        try expectHistoryPrompt(cut.state.history, "prompt 39");
+    }
+    {
+        var read_cut = try root.loadReadOnly(alloc, id, .{});
+        defer read_cut.deinit(alloc);
+        try std.testing.expect(read_cut.history[0] == .compacted_summary);
+        try std.testing.expectEqualStrings(open_cut_model_note, read_cut.history[0].compacted_summary.summary);
+        try expectHistoryPrompt(read_cut.history, "prompt 39");
+    }
+    test_max_open_cycle_bytes = null;
+    var whole = try root.loadReadOnly(alloc, id, .{});
+    defer whole.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 40), whole.history.len);
+    test_max_open_cycle_bytes = 128 * 1024;
+    test_max_open_cycle_raw_scan_bytes = 8 * 1024;
+    var raw_cut = try root.loadReadOnly(alloc, id, .{});
+    defer raw_cut.deinit(alloc);
+    try std.testing.expect(raw_cut.history[0] == .compacted_summary);
+    try std.testing.expectEqualStrings(open_cut_model_note, raw_cut.history[0].compacted_summary.summary);
+    try expectHistoryPrompt(raw_cut.history, "prompt 39");
+    test_max_open_cycle_bytes = 1024;
+    test_max_open_cycle_raw_scan_bytes = 1;
+    {
+        var empty_cut = try root.resumeForWrite(alloc, id, .{});
+        defer empty_cut.deinit(alloc);
+        try std.testing.expectEqual(@as(usize, 1), empty_cut.state.history.len);
+        try std.testing.expectEqualStrings(open_cut_model_note, empty_cut.state.history[0].compacted_summary.summary);
+    }
+}
+
+test "a cut after a compaction keeps its summary and adds the note" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(arena_state);
+    const arena = arena_state.allocator();
+    const id: []const u8 = "00000000000000000000000003";
+    const filler = "-" ** 200;
+    var history: std.ArrayList(session.HistoryTurn) = .empty;
+    try appendNumberedTestTurns(arena, &history, 0, 2, filler);
+    try history.append(arena, .{ .compacted_summary = .{
+        .summary = try arena.dupe(u8, "kept"),
+        .removed_turn_count = 2,
+        .compaction_count = 1,
+    } });
+    try appendNumberedTestTurns(arena, &history, 2, 40, filler);
+    var root = try Root.initFromHome(alloc, home, .writable);
+    defer root.deinit(alloc);
+    var started = try root.startConversationSession(
+        alloc,
+        testDurableState(home, id, history.items),
+        .{},
+    );
+    started.deinit(alloc);
+    test_max_open_cycle_bytes = 4096;
+    test_max_open_cycle_raw_scan_bytes = 128 * 1024;
+    defer {
+        test_max_open_cycle_bytes = null;
+        test_max_open_cycle_raw_scan_bytes = null;
+    }
+    var resumed = try root.resumeForWrite(alloc, id, .{});
+    defer resumed.deinit(alloc);
+    try std.testing.expect(resumed.state.history[0] == .compacted_summary);
+    try std.testing.expectEqualStrings("kept", resumed.state.history[0].compacted_summary.summary);
+    try std.testing.expect(resumed.state.history[1] == .compacted_summary);
+    try std.testing.expectEqualStrings(open_cut_model_note, resumed.state.history[1].compacted_summary.summary);
+    try std.testing.expect(resumed.state.history.len < 42);
+    try expectHistoryPrompt(resumed.state.history, "prompt 41");
+}
+
+test "a single turn cycle within the raw scan cap opens whole past the retained cap" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(arena_state);
+    const arena = arena_state.allocator();
+    const id: []const u8 = "00000000000000000000000007";
+    var history: std.ArrayList(session.HistoryTurn) = .empty;
+    try appendNumberedTestTurns(arena, &history, 0, 1, "-" ** 200);
+    var root = try Root.initFromHome(alloc, home, .writable);
+    defer root.deinit(alloc);
+    var started = try root.startConversationSession(
+        alloc,
+        testDurableState(home, id, history.items),
+        .{},
+    );
+    started.deinit(alloc);
+    test_max_open_cycle_bytes = 64;
+    test_max_open_cycle_raw_scan_bytes = 128 * 1024;
+    defer {
+        test_max_open_cycle_bytes = null;
+        test_max_open_cycle_raw_scan_bytes = null;
+    }
+    var whole = try root.loadReadOnly(alloc, id, .{});
+    defer whole.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), whole.history.len);
+    try std.testing.expect(whole.history[0] == .assistant);
+    try expectHistoryPrompt(whole.history, "prompt 0");
 }

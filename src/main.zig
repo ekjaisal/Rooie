@@ -3211,6 +3211,10 @@ test {
     _ = @import("core/shared/cert_der_check.zig");
     _ = @import("core/shared/tls_verify.zig");
     _ = @import("core/session/session_codec.zig");
+    _ = @import("core/session/session_log.zig");
+    _ = @import("core/session/result_store.zig");
+    _ = @import("core/session/command_replay_store.zig");
+    _ = @import("core/terminal/store.zig");
     _ = @import("core/app/model_cache_runtime.zig");
     _ = @import("core/permissions/permissions.zig");
     _ = @import("core/permissions/control_file_targets.zig");
