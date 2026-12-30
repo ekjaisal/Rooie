@@ -29,6 +29,7 @@ pub const ignored_directory_names: []const []const u8 = &.{
     "dist",
     "build",
     "coverage",
+    "target",
 };
 
 pub fn pathContainsIgnoredDirectory(path: []const u8) bool {

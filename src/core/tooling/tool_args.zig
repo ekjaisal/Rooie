@@ -57,6 +57,14 @@ pub fn isNullPlaceholderText(text: []const u8) bool {
     return std.ascii.eqlIgnoreCase(std.mem.trim(u8, text, &std.ascii.whitespace), "null");
 }
 
+pub fn isEmptyArgumentValue(value: std.json.Value) bool {
+    return switch (value) {
+        .bool => |flag| !flag,
+        .string => |text| text.len == 0,
+        else => false,
+    };
+}
+
 pub fn nullablePlaceholderStringArg(args: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const text = optionalStringArg(args, key) orelse return null;
     if (isNullPlaceholderText(text)) return null;

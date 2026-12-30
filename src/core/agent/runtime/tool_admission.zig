@@ -54,6 +54,8 @@ const PermissionActionId = [std.crypto.hash.sha2.Sha256.digest_length]u8;
 const max_turn_review_holds: usize = 64;
 const max_turn_unavailable_attempts: usize = 64;
 const max_consecutive_malformed_argument_batches: usize = 3;
+const max_consecutive_terminal_validation_steps: usize = 3;
+const max_turn_terminal_validation_failures: usize = 64;
 
 const CachedReviewHold = struct {
     exact_id: PermissionActionId,
@@ -203,6 +205,8 @@ pub const TerminalValidationRetryState = struct {
     previous: std.ArrayList(TerminalValidationDigest) = .empty,
     current: std.ArrayList(TerminalValidationDigest) = .empty,
     stop_after_batch: bool = false,
+    consecutive_invalid_steps: usize = 0,
+    turn_invalid_steps: usize = 0,
     pub fn deinit(self: *TerminalValidationRetryState, alloc: Allocator) void {
         self.previous.deinit(alloc);
         self.current.deinit(alloc);
@@ -234,12 +238,20 @@ pub const TerminalValidationRetryState = struct {
         self.stop_after_batch = self.stop_after_batch or decision.repeated;
     }
     pub fn finishBatch(self: *TerminalValidationRetryState) bool {
-        if (self.stop_after_batch) return true;
+        const batch_had_invalid = self.current.items.len > 0;
         const previous = self.previous;
         self.previous = self.current;
         self.current = previous;
         self.current.clearRetainingCapacity();
-        return false;
+        if (!batch_had_invalid) {
+            self.consecutive_invalid_steps = 0;
+            return false;
+        }
+        self.consecutive_invalid_steps +|= 1;
+        self.turn_invalid_steps +|= 1;
+        return self.stop_after_batch or
+            self.consecutive_invalid_steps >= max_consecutive_terminal_validation_steps or
+            self.turn_invalid_steps >= max_turn_terminal_validation_failures;
     }
 };
 
@@ -719,4 +731,50 @@ pub noinline fn recordFailedToolCall(
 ) !void {
     const record = deps.record_tool_call_failed orelse return;
     try record(deps.ctx, arena, call, model_output, command_result_json);
+}
+
+test "shell validation retry state enforces duplicate, consecutive, and per-turn caps" {
+    const alloc = std.testing.allocator;
+    const call: ToolCall = .{ .id = "bad", .name = "shell", .arguments_json = "{}" };
+    const e1 = "{\"error\":{\"code\":\"invalid_shell_request\",\"executed\":false,\"problems\":[\"E1\"]}}";
+    const e2 = "{\"error\":{\"code\":\"invalid_shell_request\",\"executed\":false,\"problems\":[\"E2\"]}}";
+    const e3 = "{\"error\":{\"code\":\"invalid_shell_request\",\"executed\":false,\"problems\":[\"E3\"]}}";
+    const e4 = "{\"error\":{\"code\":\"invalid_shell_request\",\"executed\":false,\"problems\":[\"E4\"]}}";
+
+    var dup: TerminalValidationRetryState = .{};
+    defer dup.deinit(alloc);
+    for ([_]bool{ false, true }) |stops| {
+        dup.beginBatch();
+        try dup.observe(alloc, call, e1);
+        try std.testing.expectEqual(stops, dup.finishBatch());
+    }
+
+    var consec: TerminalValidationRetryState = .{};
+    defer consec.deinit(alloc);
+    for ([_][]const u8{ e1, e2, e3 }, [_]bool{ false, false, true }) |err, stops| {
+        consec.beginBatch();
+        try consec.observe(alloc, call, err);
+        try std.testing.expectEqual(stops, consec.finishBatch());
+    }
+
+    var reset: TerminalValidationRetryState = .{};
+    defer reset.deinit(alloc);
+    for ([_][]const []const u8{ &.{ e1, e2 }, &.{e3}, &.{}, &.{e1}, &.{e4}, &.{} }) |batch| {
+        reset.beginBatch();
+        for (batch) |err| try reset.observe(alloc, call, err);
+        try std.testing.expect(!reset.finishBatch());
+    }
+
+    var turn: TerminalValidationRetryState = .{};
+    defer turn.deinit(alloc);
+    for (1..65) |n| {
+        const msg = try std.fmt.allocPrint(alloc, "{{\"error\":{{\"code\":\"invalid_shell_request\",\"executed\":false,\"problems\":[\"P{d}\"]}}}}", .{n});
+        defer alloc.free(msg);
+        turn.beginBatch();
+        try turn.observe(alloc, call, msg);
+        try std.testing.expectEqual(n == 64, turn.finishBatch());
+        turn.beginBatch();
+        try turn.observe(alloc, call, "ok");
+        try std.testing.expect(!turn.finishBatch());
+    }
 }

@@ -702,3 +702,23 @@ test "glob_files resolves symlinked lexical bases and closes outside-base oracle
     try std.testing.expectEqual(.failure, escaped.status);
     try std.testing.expect(std.mem.find(u8, escaped.body, "PathOutsideWorkspace") != null);
 }
+
+test "glob_files outside a repository skips target by default unless passed explicitly" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(workspace);
+    alloc.free(try writeTempFile(alloc, &tmp, "src/lib.rs", "pub fn ok() {}\n"));
+    alloc.free(try writeTempFile(alloc, &tmp, "target/debug/gen.rs", "pub fn gen() {}\n"));
+
+    var whole = try dispatchGlobFiles(alloc, workspace, "**/*.rs", null);
+    defer whole.deinit(alloc);
+    try std.testing.expectEqual(.success, whole.status);
+    try std.testing.expectEqualStrings("[glob] 1 matches for **/*.rs\n - src/lib.rs\n", whole.body);
+
+    var explicit = try dispatchGlobFiles(alloc, workspace, "**/*.rs", "target");
+    defer explicit.deinit(alloc);
+    try std.testing.expectEqual(.success, explicit.status);
+    try std.testing.expectEqualStrings("[glob] 1 matches for **/*.rs\n - target/debug/gen.rs\n", explicit.body);
+}

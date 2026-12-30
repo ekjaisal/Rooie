@@ -591,13 +591,13 @@ fn executeWorkspaceToolCallInner(
         }
     }
     const spec = registeredToolSpec(ctx, call.name) orelse
-        return semanticFailure(try std.fmt.allocPrint(arena, "Unsupported tool: {s}", .{call.name}));
+        return semanticFailure(try tool_dispatch.unsupportedToolOutputText(arena, ctx.tool_registry, call.name));
     if (ctx.tool_registry.tools.len != 1 or
         !std.mem.eql(u8, spec.name, "shell") or
         spec.executor_kind != .run_command or
         spec.runtime_provider != .run_command)
     {
-        return semanticFailure(try std.fmt.allocPrint(arena, "Unsupported tool: {s}", .{call.name}));
+        return semanticFailure(try tool_dispatch.unsupportedToolOutputText(arena, ctx.tool_registry, call.name));
     }
     var command_backend = RunCommandBackendState{ .runtime = ctx };
     var dispatch_metadata: DispatchMetadata = .{};
@@ -647,7 +647,7 @@ fn resolveToolDispatchPrelude(
             try tool_mcp_runtime.notSelectedOutput(arena, call.name),
         ) },
         .unsupported => .{ .completed = semanticFailure(
-            try std.fmt.allocPrint(arena, "Unsupported tool: {s}", .{call.name}),
+            try tool_dispatch.unsupportedToolOutputText(arena, ctx.tool_registry, call.name),
         ) },
     };
 }

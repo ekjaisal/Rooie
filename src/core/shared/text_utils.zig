@@ -33,6 +33,35 @@ pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return false;
 }
 
+fn isStringLiteralPtr(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .pointer or info.pointer.size != .one) return false;
+    const child = @typeInfo(info.pointer.child);
+    return child == .array and child.array.child == u8;
+}
+
+pub fn writeJsonCompact(value: anytype, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    const T = @TypeOf(value);
+    if (comptime T == []const u8 or T == []u8 or T == [:0]const u8 or T == [:0]u8 or isStringLiteralPtr(T)) {
+        return std.json.Stringify.value(value, .{}, writer);
+    }
+    if (comptime T == ?[]const u8 or T == ?[]u8 or T == ?[:0]const u8 or T == ?[:0]u8) {
+        if (value) |text| return std.json.Stringify.value(text, .{}, writer);
+        return writer.writeAll("null");
+    }
+    return std.json.Stringify.value(value, .{}, writer);
+}
+
+pub inline fn repeat(comptime text: []const u8, comptime count: usize) *const [text.len * count:0]u8 {
+    return comptime blk: {
+        const units: [count][text.len]u8 = @splat(text[0..text.len].*);
+        var bytes: [text.len * count:0]u8 = @splat(0);
+        @memcpy(bytes[0 .. text.len * count], @as(*const [text.len * count]u8, @ptrCast(&units)));
+        const final = bytes;
+        break :blk &final;
+    };
+}
+
 pub fn isModelSafeText(text: []const u8) bool {
     if (std.mem.findScalar(u8, text, 0) != null) return false;
     return std.unicode.utf8ValidateSlice(text);
@@ -393,6 +422,20 @@ pub fn encodeTerminalSafeInline(
         try flattened.append(alloc, byte);
     }
     return encodeTerminalSafe(alloc, flattened.items, max_encoded_bytes);
+}
+
+pub fn writeTerminalSafePrefix(out: []u8, raw: []const u8) []const u8 {
+    var written: usize = 0;
+    var index: usize = 0;
+    while (index < raw.len) {
+        var token_buf: [12]u8 = undefined;
+        const token = terminalSafeToken(raw, index, &token_buf);
+        if (token.bytes.len > out.len - written) break;
+        @memcpy(out[written..][0..token.bytes.len], token.bytes);
+        written += token.bytes.len;
+        index += token.source_len;
+    }
+    return out[0..written];
 }
 
 pub fn encodeTerminalSafePreservingWhitespace(

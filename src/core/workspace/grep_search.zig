@@ -34,6 +34,8 @@ pub const output_cap: usize = 200;
 
 pub const collection_cap: usize = 2000;
 
+pub const file_collection_cap: usize = collection_cap;
+
 const file_byte_cap: usize = 50 * 1024 * 4;
 const git_grep_stdout_limit: usize = 8 * 1024 * 1024;
 
@@ -45,10 +47,20 @@ pub const Match = struct {
 
 pub const TruncatedReason = enum {
     collection_cap,
+    file_collection_cap,
 };
 
 pub const Result = struct {
     matches: []const Match,
+    truncated_reason: ?TruncatedReason = null,
+    candidate_count: usize = 0,
+    candidate_cap: usize = workspace_files.default_candidate_cap,
+    candidate_incomplete: bool = false,
+    skipped_overlong: usize = 0,
+};
+
+pub const FilesResult = struct {
+    files: []const []const u8,
     truncated_reason: ?TruncatedReason = null,
     candidate_count: usize = 0,
     candidate_cap: usize = workspace_files.default_candidate_cap,
@@ -86,6 +98,18 @@ pub fn collectDirectoryMatchesWithIgnored(
     include: ?glob_pattern.Pattern,
 ) !Result {
     return collectDirectoryMatchesWithOptions(arena, workspace_root, absolute_root, pattern, case_insensitive, ignored_names, include, .{});
+}
+
+pub fn collectDirectoryFilesWithIgnored(
+    arena: Allocator,
+    workspace_root: []const u8,
+    absolute_root: []const u8,
+    pattern: []const u8,
+    case_insensitive: bool,
+    ignored_names: []const []const u8,
+    include: ?glob_pattern.Pattern,
+) !FilesResult {
+    return collectDirectoryFilesWithOptions(arena, workspace_root, absolute_root, pattern, case_insensitive, ignored_names, include, .{});
 }
 
 pub fn countDirectoryMatchesWithIgnored(
@@ -143,6 +167,27 @@ fn collectDirectoryMatchesWithOptions(
     stats.add(candidates.result);
     truncated_reason = try scanCandidateList(arena, workspace_root, candidates.provider_root, candidates.result.files, pattern, case_insensitive, include, &matches);
     return finishMatches(arena, &matches, truncated_reason, stats);
+}
+
+fn collectDirectoryFilesWithOptions(
+    arena: Allocator,
+    workspace_root: []const u8,
+    absolute_root: []const u8,
+    pattern: []const u8,
+    case_insensitive: bool,
+    ignored_names: []const []const u8,
+    include: ?glob_pattern.Pattern,
+    workspace_options: workspace_files.Options,
+) !FilesResult {
+    var files: std.ArrayList([]const u8) = .empty;
+    errdefer files.deinit(arena);
+    var discovery_options = workspace_options;
+    discovery_options.include_untracked = true;
+    const candidates = try workspaceFileCandidates(arena, absolute_root, ignored_names, discovery_options);
+    var stats: CandidateStats = .{ .cap = workspace_options.candidate_cap };
+    stats.add(candidates.result);
+    const truncated_reason = try scanCandidateFiles(arena, workspace_root, candidates.provider_root, candidates.result.files, pattern, case_insensitive, include, &files);
+    return finishFiles(arena, &files, truncated_reason, stats);
 }
 
 fn countDirectoryMatchesWithOptions(
@@ -228,6 +273,33 @@ pub fn collectRegularFileRoot(
     });
 }
 
+pub fn collectRegularFileRootMatch(
+    arena: Allocator,
+    workspace_root: []const u8,
+    absolute_path: []const u8,
+    pattern: []const u8,
+    case_insensitive: bool,
+    include: ?glob_pattern.Pattern,
+) !FilesResult {
+    _ = workspace_root;
+    var files: std.ArrayList([]const u8) = .empty;
+    errdefer files.deinit(arena);
+    if (include) |include_pattern| {
+        if (!include_pattern.matchesBasename(std.fs.path.basename(absolute_path))) {
+            return finishFiles(arena, &files, null, .{
+                .cap = workspace_files.default_candidate_cap,
+            });
+        }
+    }
+    if (try fileHasMatchAt(arena, absolute_path, absolute_path, pattern, case_insensitive)) {
+        try files.append(arena, try arena.dupe(u8, absolute_path));
+    }
+    return finishFiles(arena, &files, null, .{
+        .count = 1,
+        .cap = workspace_files.default_candidate_cap,
+    });
+}
+
 pub fn countRegularFileRoot(
     arena: Allocator,
     workspace_root: []const u8,
@@ -268,6 +340,17 @@ const CandidateStats = struct {
 fn finishMatches(arena: Allocator, matches: *std.ArrayList(Match), truncated_reason: ?TruncatedReason, stats: CandidateStats) !Result {
     return .{
         .matches = try matches.toOwnedSlice(arena),
+        .truncated_reason = truncated_reason,
+        .candidate_count = stats.count,
+        .candidate_cap = stats.cap,
+        .candidate_incomplete = stats.incomplete,
+        .skipped_overlong = stats.skipped_overlong,
+    };
+}
+
+fn finishFiles(arena: Allocator, files: *std.ArrayList([]const u8), truncated_reason: ?TruncatedReason, stats: CandidateStats) !FilesResult {
+    return .{
+        .files = try files.toOwnedSlice(arena),
         .truncated_reason = truncated_reason,
         .candidate_count = stats.count,
         .candidate_cap = stats.cap,
@@ -360,6 +443,52 @@ fn scanCandidateList(
         if (scan_result) |reason| return reason;
     }
     return null;
+}
+
+fn scanCandidateFiles(
+    arena: Allocator,
+    workspace_root: []const u8,
+    provider_root: []const u8,
+    candidates: []const []const u8,
+    pattern: []const u8,
+    case_insensitive: bool,
+    include: ?glob_pattern.Pattern,
+    files: *std.ArrayList([]const u8),
+) !?TruncatedReason {
+    for (candidates) |candidate| {
+        if (include) |include_pattern| {
+            if (!include_pattern.matchesPath(candidate)) continue;
+        }
+        var absolute_match_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const candidate_file = try resolveCandidateFile(arena, workspace_root, provider_root, candidate, absolute_match_buf[0..]) orelse continue;
+        const matched = fileHasMatchAt(arena, candidate_file.display_path, candidate_file.read_path, pattern, case_insensitive) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            debug_trace.logf("core", "grep_files scan skipped path={s} err={s}", .{ candidate_file.display_path, @errorName(err) });
+            continue;
+        };
+        if (!matched) continue;
+        if (files.items.len >= file_collection_cap) return .file_collection_cap;
+        try files.append(arena, try arena.dupe(u8, candidate_file.display_path));
+        if (files.items.len >= file_collection_cap) return .file_collection_cap;
+    }
+    return null;
+}
+
+fn fileHasMatchAt(
+    alloc: Allocator,
+    display_path: []const u8,
+    read_path: []const u8,
+    pattern: []const u8,
+    case_insensitive: bool,
+) !bool {
+    _ = alloc;
+    var content_buf: [file_byte_cap + 1]u8 = undefined;
+    const content = (try readModelSafeContent(display_path, read_path, &content_buf)) orelse return false;
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |line| {
+        if (lineMatchesPattern(line, pattern, case_insensitive)) return true;
+    }
+    return false;
 }
 
 fn countCandidateList(

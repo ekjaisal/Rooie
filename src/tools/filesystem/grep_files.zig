@@ -194,6 +194,23 @@ const CollectFileFn = *const fn (
     bool,
     ?glob_pattern.Pattern,
 ) anyerror!grep_search.Result;
+const CollectDirectoryFilesFn = *const fn (
+    Allocator,
+    []const u8,
+    []const u8,
+    []const u8,
+    bool,
+    []const []const u8,
+    ?glob_pattern.Pattern,
+) anyerror!grep_search.FilesResult;
+const CollectFileMatchFn = *const fn (
+    Allocator,
+    []const u8,
+    []const u8,
+    []const u8,
+    bool,
+    ?glob_pattern.Pattern,
+) anyerror!grep_search.FilesResult;
 const CountDirectoryFn = *const fn (
     Allocator,
     []const u8,
@@ -216,12 +233,15 @@ const CallOps = struct {
     stat_root: StatRootFn = statRoot,
     collect_directory: CollectDirectoryFn = grep_search.collectDirectoryMatchesWithIgnored,
     collect_file: CollectFileFn = grep_search.collectRegularFileRoot,
+    collect_directory_files: CollectDirectoryFilesFn = grep_search.collectDirectoryFilesWithIgnored,
+    collect_file_match: CollectFileMatchFn = grep_search.collectRegularFileRootMatch,
     count_directory: CountDirectoryFn = grep_search.countDirectoryMatchesWithIgnored,
     count_file: CountFileFn = grep_search.countRegularFileRoot,
 };
 
 const SearchOutcome = union(enum) {
     matches: grep_search.Result,
+    files: grep_search.FilesResult,
     count: grep_search.CountResult,
     failure: []u8,
 };
@@ -254,11 +274,8 @@ fn callWithOps(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInp
     return switch (try searchGrepRoot(ctx, arena, input, absolute_root, root_stat, include_pattern, ops)) {
         .failure => |body| .{ .failure = body },
         .count => |count_result| .{ .success = try formatCount(ctx.allocator, input.pattern, count_result) },
-        .matches => |search_result| switch (input.mode) {
-            .matches => .{ .success = try formatMatches(ctx.allocator, arena, ctx.workspace_root, absolute_root, input.pattern, search_result, input.head_limit, input.offset, input.context_lines, ctx.max_list_entries, ctx.max_read_file_line_len) },
-            .files_with_matches => .{ .success = try formatFilesWithMatches(ctx.allocator, arena, ctx.workspace_root, input.pattern, search_result, input.head_limit, input.offset, ctx.max_list_entries) },
-            .count => unreachable,
-        },
+        .files => |files_result| .{ .success = try formatFilesWithMatches(ctx.allocator, arena, ctx.workspace_root, input.pattern, files_result, input.head_limit, input.offset, ctx.max_list_entries) },
+        .matches => |search_result| .{ .success = try formatMatches(ctx.allocator, arena, ctx.workspace_root, absolute_root, input.pattern, search_result, input.head_limit, input.offset, input.context_lines, ctx.max_list_entries, ctx.max_read_file_line_len) },
     };
 }
 
@@ -276,7 +293,10 @@ fn searchGrepRoot(
             .count => .{ .count = ops.count_directory(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, ctx.ignored_list_entries, include_pattern) catch |err| {
                 return searchFailure(ctx.allocator, absolute_root, "walk grep search root", err);
             } },
-            .matches, .files_with_matches => .{ .matches = ops.collect_directory(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, ctx.ignored_list_entries, include_pattern) catch |err| {
+            .files_with_matches => .{ .files = ops.collect_directory_files(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, ctx.ignored_list_entries, include_pattern) catch |err| {
+                return searchFailure(ctx.allocator, absolute_root, "walk grep search root", err);
+            } },
+            .matches => .{ .matches = ops.collect_directory(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, ctx.ignored_list_entries, include_pattern) catch |err| {
                 return searchFailure(ctx.allocator, absolute_root, "walk grep search root", err);
             } },
         },
@@ -284,7 +304,10 @@ fn searchGrepRoot(
             .count => .{ .count = ops.count_file(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, include_pattern) catch |err| {
                 return searchFailure(ctx.allocator, absolute_root, "scan grep file root", err);
             } },
-            .matches, .files_with_matches => .{ .matches = ops.collect_file(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, include_pattern) catch |err| {
+            .files_with_matches => .{ .files = ops.collect_file_match(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, include_pattern) catch |err| {
+                return searchFailure(ctx.allocator, absolute_root, "scan grep file root", err);
+            } },
+            .matches => .{ .matches = ops.collect_file(arena, ctx.workspace_root, absolute_root, input.pattern, input.case_insensitive, include_pattern) catch |err| {
                 return searchFailure(ctx.allocator, absolute_root, "scan grep file root", err);
             } },
         },
@@ -460,7 +483,7 @@ fn formatFilesWithMatches(
     arena: Allocator,
     workspace_root: []const u8,
     pattern: []const u8,
-    result: grep_search.Result,
+    result: grep_search.FilesResult,
     head_limit: usize,
     offset: usize,
     max_list_entries: usize,
@@ -469,12 +492,12 @@ fn formatFilesWithMatches(
     defer seen.deinit();
     var files: std.ArrayList([]const u8) = .empty;
     defer files.deinit(arena);
-    for (result.matches) |match| {
-        if (seen.contains(match.absolute_path)) continue;
-        try seen.put(match.absolute_path, {});
-        const display_path = displayPath(arena, workspace_root, match.absolute_path) catch |err| fallback: {
+    for (result.files) |absolute_path| {
+        if (seen.contains(absolute_path)) continue;
+        try seen.put(absolute_path, {});
+        const display_path = displayPath(arena, workspace_root, absolute_path) catch |err| fallback: {
             if (err == error.OutOfMemory) return error.OutOfMemory;
-            break :fallback match.absolute_path;
+            break :fallback absolute_path;
         };
         try files.append(arena, display_path);
     }
@@ -507,11 +530,12 @@ fn formatFilesWithMatches(
 
 fn writeGrepResultNotes(
     writer: *std.Io.Writer,
-    result: grep_search.Result,
+    result: anytype,
 ) error{OutOfMemory}!void {
     if (result.truncated_reason) |reason| {
         switch (reason) {
             .collection_cap => writer.print("... match collection cap reached at {d} matches before all candidate files were scanned\n", .{grep_search.collection_cap}) catch return error.OutOfMemory,
+            .file_collection_cap => writer.print("... file collection cap reached at {d} files before all candidate files were scanned\n", .{grep_search.file_collection_cap}) catch return error.OutOfMemory,
         }
     }
     try writeCandidateNotes(
@@ -855,4 +879,44 @@ test "grep_files context reads stay inside allowed roots without following escap
     try std.testing.expectEqualStrings("before\nmatch\nafter\n", external_content);
     const inside_content = (try readContextContent(arena, workspace, workspace, inside_link)) orelse return error.TestExpectedEqual;
     try std.testing.expectEqualStrings("inside-before\nmatch\ninside-after\n", inside_content);
+}
+
+test "grep_files files_with_matches scans past collection cap of matching lines in earlier file" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const workspace = try workspaceRoot(alloc, tmp);
+    defer alloc.free(workspace);
+
+    var heavy: std.Io.Writer.Allocating = .init(alloc);
+    defer heavy.deinit();
+    for (0..grep_search.collection_cap + 200) |_| {
+        try heavy.writer.writeAll("needle line\n");
+    }
+    alloc.free(try writeTempFile(alloc, &tmp, "alpha.txt", heavy.written()));
+    alloc.free(try writeTempFile(alloc, &tmp, "beta.txt", "needle line\n"));
+    alloc.free(try writeTempFile(alloc, &tmp, "gamma.txt", "unrelated\n"));
+
+    var dir_result = try dispatchGrepFilesRaw(alloc, workspace, "{\"pattern\":\"needle\",\"mode\":\"files_with_matches\"}");
+    defer dir_result.deinit(alloc);
+    try std.testing.expectEqual(.success, dir_result.status);
+    try std.testing.expectEqualStrings("[grep] 2 files with matches for needle\n - alpha.txt\n - beta.txt\n", dir_result.body);
+
+    var file_result = try dispatchGrepFilesRaw(alloc, workspace, "{\"pattern\":\"needle\",\"path\":\"alpha.txt\",\"mode\":\"files_with_matches\"}");
+    defer file_result.deinit(alloc);
+    try std.testing.expectEqual(.success, file_result.status);
+    try std.testing.expectEqualStrings("[grep] 1 files with matches for needle\n - alpha.txt\n", file_result.body);
+}
+
+test "grep_files formatter reports file collection cap" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const capped_files = [_][]const u8{"a.txt"};
+    const body = try formatFilesWithMatches(alloc, arena_state.allocator(), "", "needle", .{
+        .files = &capped_files,
+        .truncated_reason = .file_collection_cap,
+    }, output_cap, 0, tool_dispatch.default_max_list_entries);
+    defer alloc.free(body);
+    try std.testing.expect(std.mem.find(u8, body, "... file collection cap reached at 2000 files before all candidate files were scanned\n") != null);
 }

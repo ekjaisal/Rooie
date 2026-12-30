@@ -70,6 +70,37 @@ pub const ObjectSchema = struct {
     min_properties: u32 = no_u32_bound,
     max_properties: u32 = no_u32_bound,
     one_of: []const ObjectSchema = &.{},
+
+    pub fn propertyCount(self: ObjectSchema) usize {
+        return self.properties.len;
+    }
+
+    pub fn propertyName(self: ObjectSchema, index: usize) []const u8 {
+        return self.properties[index].name;
+    }
+
+    pub fn propertyType(self: ObjectSchema, index: usize) JsonType {
+        return self.properties[index].json_type;
+    }
+
+    pub fn propertyItemType(self: ObjectSchema, index: usize) ?JsonType {
+        const shape = self.properties[index].shape orelse return null;
+        return switch (shape.*) {
+            .array_values => |values| values.json_type,
+            else => null,
+        };
+    }
+
+    pub fn requires(self: ObjectSchema, name: []const u8) bool {
+        for (self.required) |required_name| {
+            if (std.mem.eql(u8, required_name, name)) return true;
+        }
+        return false;
+    }
+
+    pub fn additionalProperties(self: ObjectSchema) ?bool {
+        return self.additional_properties;
+    }
 };
 
 pub const FunctionSchema = struct {

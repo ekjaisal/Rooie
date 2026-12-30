@@ -1396,7 +1396,7 @@ fn derivePostimage(
         },
         .edit => |edit| blk: {
             if (std.mem.eql(u8, edit.old_string, edit.new_string)) {
-                break :blk .{ .semantic_failure = "edit_file failed: old_string and new_string are identical" };
+                break :blk .{ .semantic_failure = edit_failed_label ++ identical_words };
             }
             const before = switch (preimage) {
                 .absent => break :blk .{ .semantic_failure = identity_changed_message },
@@ -1404,14 +1404,10 @@ fn derivePostimage(
             };
             const occurrence_count = countOccurrences(before, edit.old_string);
             if (occurrence_count == 0) {
-                break :blk .{ .semantic_failure = "edit_file failed: old_string not found in file. Re-read the file to see its current contents; if the change is already applied, do not retry this edit." };
+                break :blk .{ .semantic_failure = try notFoundMessage(alloc, before, edit.old_string) };
             }
             if (occurrence_count > 1) {
-                break :blk .{ .semantic_failure = try std.fmt.allocPrint(
-                    alloc,
-                    "edit_file failed: old_string is not unique (found {d} occurrences), provide more context",
-                    .{occurrence_count},
-                ) };
+                break :blk .{ .semantic_failure = try notUniqueMessage(alloc, before, edit.old_string, occurrence_count) };
             }
             const match_start = std.mem.find(
                 u8,
@@ -1452,6 +1448,378 @@ fn countOccurrences(haystack: []const u8, needle: []const u8) usize {
         index += relative + needle.len;
     }
     return count;
+}
+
+const edit_failed_label = "edit_file failed: ";
+const not_found_words = "old_string not found";
+const not_unique_words = "old_string is not unique (found ";
+const identical_words = "old_string and new_string are identical";
+const not_found_message = edit_failed_label ++ not_found_words ++ " in file. Re-read the file to see its current contents; if the change is already applied, do not retry this edit.";
+
+fn appendFmt(alloc: Allocator, out: *std.ArrayList(u8), comptime fmt: []const u8, args: anytype) error{OutOfMemory}!void {
+    const text = try std.fmt.allocPrint(alloc, fmt, args);
+    try out.appendSlice(alloc, text);
+}
+
+const max_hint_lines = 40;
+const max_hint_bytes = 4096;
+const max_snippet_bytes = max_hint_bytes / 2;
+const min_anchor_bytes = 4;
+const min_shared_bytes = 8;
+const min_shared_divisor = 2;
+const max_listed_lines = 5;
+const max_shown_occurrences = 3;
+const context_lines_before = 2;
+const context_lines_after = 2;
+const max_noted_codepoints = 4;
+const max_compared_lines = 256;
+const max_hint_file_lines = 100_000;
+
+const Utf8TokenKind = union(enum) {
+    codepoint: u21,
+    invalid_byte: u8,
+};
+
+const Utf8Token = struct {
+    len: u8,
+    kind: Utf8TokenKind,
+};
+
+const NotedCodepoints = struct {
+    items: [max_noted_codepoints]Utf8TokenKind = undefined,
+    count: usize = 0,
+    more: bool = false,
+
+    fn add(self: *NotedCodepoints, kind: Utf8TokenKind) void {
+        for (self.items[0..self.count]) |existing| {
+            if (std.meta.eql(existing, kind)) return;
+        }
+        if (self.count == self.items.len) {
+            self.more = true;
+            return;
+        }
+        self.items[self.count] = kind;
+        self.count += 1;
+    }
+};
+
+fn decodeUtf8Sequence(sequence: []const u8) error{InvalidUtf8}!u21 {
+    if (sequence.len == 0) return error.InvalidUtf8;
+    const len = std.unicode.utf8ByteSequenceLength(sequence[0]) catch return error.InvalidUtf8;
+    if (len != sequence.len) return error.InvalidUtf8;
+    return switch (len) {
+        1 => sequence[0],
+        2 => std.unicode.utf8Decode2(sequence[0..2].*) catch error.InvalidUtf8,
+        3 => std.unicode.utf8Decode3(sequence[0..3].*) catch error.InvalidUtf8,
+        4 => std.unicode.utf8Decode4(sequence[0..4].*) catch error.InvalidUtf8,
+        else => unreachable,
+    };
+}
+
+fn nextUtf8Token(text: []const u8, index: usize) Utf8Token {
+    const first = text[index];
+    const seq_len = std.unicode.utf8ByteSequenceLength(first) catch return .{ .len = 1, .kind = .{ .invalid_byte = first } };
+    if (index + seq_len > text.len) return .{ .len = 1, .kind = .{ .invalid_byte = first } };
+    const cp = decodeUtf8Sequence(text[index .. index + seq_len]) catch return .{ .len = 1, .kind = .{ .invalid_byte = first } };
+    return .{ .len = @intCast(seq_len), .kind = .{ .codepoint = cp } };
+}
+
+fn isFlaggedCodepoint(cp: u21) bool {
+    return cp == 0xFFFD or (cp < 0x20 and cp != '\n') or cp == 0x7F or (cp >= 0x80 and cp <= 0x9F);
+}
+
+fn recordFlaggedTokens(noted: *NotedCodepoints, text: []const u8) void {
+    var i: usize = 0;
+    while (i < text.len and !noted.more) {
+        const token = nextUtf8Token(text, i);
+        i += token.len;
+        switch (token.kind) {
+            .codepoint => |cp| if (isFlaggedCodepoint(cp)) noted.add(token.kind),
+            .invalid_byte => noted.add(token.kind),
+        }
+    }
+}
+
+fn collectLineHiddenDiffs(noted: *NotedCodepoints, file_line: []const u8, old_line: []const u8) void {
+    var fi: usize = 0;
+    var oi: usize = 0;
+    while (fi < file_line.len and oi < old_line.len) {
+        const ft = nextUtf8Token(file_line, fi);
+        const ot = nextUtf8Token(old_line, oi);
+        if (!std.meta.eql(ft, ot)) break;
+        fi += ft.len;
+        oi += ot.len;
+    }
+    var file_end = file_line.len;
+    var old_end = old_line.len;
+    while (file_end > fi and old_end > oi and file_line[file_end - 1] == old_line[old_end - 1]) {
+        file_end -= 1;
+        old_end -= 1;
+    }
+    while (file_end < file_line.len and (file_line[file_end] & 0xc0) == 0x80) {
+        file_end += 1;
+        old_end += 1;
+    }
+    recordFlaggedTokens(noted, file_line[fi..file_end]);
+    recordFlaggedTokens(noted, old_line[oi..old_end]);
+}
+
+fn appendHiddenCodepointNote(
+    alloc: Allocator,
+    out: *std.ArrayList(u8),
+    snippet: []const u8,
+    old_string: []const u8,
+) error{OutOfMemory}!void {
+    var noted: NotedCodepoints = .{};
+    var file_iter = std.mem.splitScalar(u8, snippet, '\n');
+    var old_iter = std.mem.splitScalar(u8, std.mem.trimEnd(u8, old_string, "\n"), '\n');
+    var lines_checked: usize = 0;
+    while (lines_checked < max_hint_lines and !noted.more) : (lines_checked += 1) {
+        const raw_file = file_iter.next();
+        const raw_old = old_iter.next();
+        if (raw_file == null and raw_old == null) break;
+        const file_raw = raw_file orelse "";
+        const old_raw = raw_old orelse "";
+        const file_line = file_raw[0..withoutCarriageReturn(file_raw, 0, file_raw.len)];
+        const old_line = old_raw[0..withoutCarriageReturn(old_raw, 0, old_raw.len)];
+        collectLineHiddenDiffs(&noted, file_line, old_line);
+    }
+    if (noted.count == 0) return;
+    try out.appendSlice(alloc, "\nNote: differing replacement or control codepoints: ");
+    for (noted.items[0..noted.count], 0..) |item, i| {
+        if (i > 0) try out.appendSlice(alloc, ", ");
+        switch (item) {
+            .codepoint => |cp| try appendFmt(alloc, out, "U+{X:0>4}", .{cp}),
+            .invalid_byte => |byte| try appendFmt(alloc, out, "0x{X:0>2}", .{byte}),
+        }
+    }
+    if (noted.more) try out.appendSlice(alloc, ", ...");
+}
+
+fn notFoundMessage(alloc: Allocator, content: []const u8, old_string: []const u8) error{OutOfMemory}![]const u8 {
+    const span = (try closestLines(alloc, content, old_string)) orelse return not_found_message;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    if (span.first == span.last) {
+        try appendFmt(alloc, &out, edit_failed_label ++ not_found_words ++ " in file; the closest match is line {d}.\nIt currently reads:\n", .{span.first + 1});
+    } else {
+        try appendFmt(alloc, &out, edit_failed_label ++ not_found_words ++ " in file; the closest match is lines {d}-{d}.\nThey currently read:\n", .{ span.first + 1, span.last + 1 });
+    }
+    const snippet = content[span.start..span.end];
+    try out.appendSlice(alloc, snippet);
+    try out.appendSlice(alloc, "\nIf the change is already applied, do not retry this edit.");
+    try appendHiddenCodepointNote(alloc, &out, snippet, old_string);
+    return out.toOwnedSlice(alloc);
+}
+
+fn notUniqueMessage(alloc: Allocator, content: []const u8, old_string: []const u8, occurrence_count: usize) error{OutOfMemory}![]const u8 {
+    const found = occurrenceLines(content, old_string);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try appendFmt(alloc, &out, edit_failed_label ++ not_unique_words ++ "{d} occurrences, on line{s} ", .{ occurrence_count, if (found.count == 1) "" else "s" });
+    for (found.numbers[0..found.count], 0..) |number, i| {
+        try appendFmt(alloc, &out, "{s}{d}", .{ if (i == 0) "" else ", ", number });
+    }
+    if (found.more) try out.appendSlice(alloc, ", ...");
+    try out.appendSlice(alloc, "), provide more context");
+    try appendOccurrenceSnippets(alloc, &out, content, old_string);
+    return out.toOwnedSlice(alloc);
+}
+
+const OccurrenceLines = struct {
+    numbers: [max_listed_lines]usize = undefined,
+    count: usize = 0,
+    more: bool = false,
+};
+
+fn occurrenceLines(content: []const u8, old_string: []const u8) OccurrenceLines {
+    var found: OccurrenceLines = .{};
+    var line: usize = 1;
+    var scanned: usize = 0;
+    var index: usize = 0;
+    while (std.mem.find(u8, content[index..], old_string)) |relative| {
+        const position = index + relative;
+        line += std.mem.count(u8, content[scanned..position], "\n");
+        scanned = position;
+        index = position + old_string.len;
+        if (found.count > 0 and found.numbers[found.count - 1] == line) continue;
+        if (found.count == found.numbers.len) {
+            found.more = true;
+            break;
+        }
+        found.numbers[found.count] = line;
+        found.count += 1;
+    }
+    return found;
+}
+
+fn appendOccurrenceSnippets(alloc: Allocator, out: *std.ArrayList(u8), content: []const u8, old_string: []const u8) error{OutOfMemory}!void {
+    var shown: usize = 0;
+    var shown_bytes: usize = 0;
+    var previous_end: usize = 0;
+    var search: usize = 0;
+    while (shown < max_shown_occurrences) {
+        const relative = std.mem.find(u8, content[search..], old_string) orelse return;
+        const position = search + relative;
+        search = position + old_string.len;
+        const match_line_end = if (old_string[old_string.len - 1] == '\n')
+            search - 1
+        else
+            std.mem.findScalarPos(u8, content, search, '\n') orelse content.len;
+        if (shown > 0 and match_line_end <= previous_end) continue;
+        var begin = contextStart(content, position);
+        if (shown > 0) begin = @max(begin, previous_end + 1);
+        const line_end = contextEnd(content, match_line_end);
+        const end = withoutCarriageReturn(content, begin, line_end);
+        if (shown_bytes + (end - begin) > max_snippet_bytes) return;
+        const first_line = 1 + std.mem.count(u8, content[0..begin], "\n");
+        const last_line = first_line + std.mem.count(u8, content[begin..end], "\n");
+        if (first_line == last_line) {
+            try appendFmt(alloc, out, "\nLine {d} reads:\n", .{first_line});
+        } else {
+            try appendFmt(alloc, out, "\nLines {d}-{d} read:\n", .{ first_line, last_line });
+        }
+        try out.appendSlice(alloc, content[begin..end]);
+        shown += 1;
+        shown_bytes += end - begin;
+        previous_end = line_end;
+    }
+}
+
+fn contextStart(content: []const u8, position: usize) usize {
+    var begin = position;
+    var lines_back: usize = 0;
+    while (begin > 0) : (begin -= 1) {
+        if (content[begin - 1] != '\n') continue;
+        if (lines_back == context_lines_before) break;
+        lines_back += 1;
+    }
+    return begin;
+}
+
+fn contextEnd(content: []const u8, line_end: usize) usize {
+    var end = line_end;
+    var lines_after: usize = 0;
+    while (lines_after < context_lines_after and end < content.len) : (lines_after += 1) {
+        const next_start = end + 1;
+        if (next_start >= content.len) break;
+        end = std.mem.findScalarPos(u8, content, next_start, '\n') orelse content.len;
+    }
+    return end;
+}
+
+fn withoutCarriageReturn(content: []const u8, begin: usize, end: usize) usize {
+    return if (end > begin and content[end - 1] == '\r') end - 1 else end;
+}
+
+const LineSpan = struct {
+    first: usize,
+    last: usize,
+    start: usize,
+    end: usize,
+};
+
+fn trimmedLine(line: []const u8) []const u8 {
+    return std.mem.trim(u8, line, " \t\r");
+}
+
+fn lineAt(content: []const u8, starts: []const usize, index: usize) []const u8 {
+    const begin = starts[index];
+    const finish = if (index + 1 < starts.len) starts[index + 1] - 1 else content.len;
+    const line = std.mem.trimEnd(u8, content[begin..finish], "\n");
+    return line[0..withoutCarriageReturn(line, 0, line.len)];
+}
+
+fn closestLines(alloc: Allocator, content: []const u8, old_string: []const u8) error{OutOfMemory}!?LineSpan {
+    var old_lines: std.ArrayList([]const u8) = .empty;
+    defer old_lines.deinit(alloc);
+    var old_iter = std.mem.splitScalar(u8, std.mem.trimEnd(u8, old_string, "\n"), '\n');
+    while (old_iter.next()) |line| {
+        if (old_lines.items.len == max_compared_lines) break;
+        try old_lines.append(alloc, trimmedLine(line));
+    }
+    if (old_lines.items.len == 0) return null;
+
+    const ends_with_newline = content.len > 0 and content[content.len - 1] == '\n';
+    const line_count = 1 + std.mem.count(u8, content, "\n") - @as(usize, @intFromBool(ends_with_newline));
+    if (line_count > max_hint_file_lines) return null;
+    var starts: std.ArrayList(usize) = .empty;
+    defer starts.deinit(alloc);
+    try starts.ensureTotalCapacityPrecise(alloc, line_count);
+    starts.appendAssumeCapacity(0);
+    for (content, 0..) |byte, i| {
+        if (byte == '\n' and i + 1 < content.len) starts.appendAssumeCapacity(i + 1);
+    }
+    const first = (try votedWindowStart(alloc, content, starts.items, old_lines.items)) orelse
+        loneLineWindowStart(content, starts.items, old_lines.items) orelse
+        return null;
+    return boundedSpan(content, starts.items, first, old_lines.items.len);
+}
+
+fn votedWindowStart(
+    alloc: Allocator,
+    content: []const u8,
+    starts: []const usize,
+    old_lines: []const []const u8,
+) error{OutOfMemory}!?usize {
+    const old_count = old_lines.len;
+    const votes = try alloc.alloc(u32, starts.len + old_count);
+    defer alloc.free(votes);
+    @memset(votes, 0);
+    var best: ?usize = null;
+    for (0..starts.len) |file_index| {
+        const file_line = trimmedLine(lineAt(content, starts, file_index));
+        if (file_line.len < min_anchor_bytes) continue;
+        for (old_lines, 0..) |old_line, old_index| {
+            if (!std.mem.eql(u8, file_line, old_line)) continue;
+            const slot = file_index + old_count - 1 - old_index;
+            votes[slot] += 1;
+            if (best == null or votes[slot] > votes[best.?]) best = slot;
+        }
+    }
+    const slot = best orelse return null;
+    return (slot + 1) -| old_count;
+}
+
+fn loneLineWindowStart(content: []const u8, starts: []const usize, old_lines: []const []const u8) ?usize {
+    var anchor_index: usize = 0;
+    for (old_lines, 0..) |line, i| {
+        if (line.len > old_lines[anchor_index].len) anchor_index = i;
+    }
+    const anchor = old_lines[anchor_index];
+    if (anchor.len < min_shared_bytes) return null;
+    var best_shared: usize = 0;
+    var best_line: usize = 0;
+    for (0..starts.len) |file_index| {
+        const shared = sharedEdgeBytes(trimmedLine(lineAt(content, starts, file_index)), anchor);
+        if (shared > best_shared) {
+            best_shared = shared;
+            best_line = file_index;
+        }
+    }
+    if (best_shared < min_shared_bytes or best_shared * min_shared_divisor < anchor.len) return null;
+    return best_line -| anchor_index;
+}
+
+fn sharedEdgeBytes(file_line: []const u8, anchor: []const u8) usize {
+    const limit = @min(file_line.len, anchor.len);
+    var prefix: usize = 0;
+    while (prefix < limit and file_line[prefix] == anchor[prefix]) prefix += 1;
+    var suffix: usize = 0;
+    while (suffix < limit and file_line[file_line.len - 1 - suffix] == anchor[anchor.len - 1 - suffix]) suffix += 1;
+    return @max(prefix, suffix);
+}
+
+fn boundedSpan(content: []const u8, starts: []const usize, first: usize, old_count: usize) ?LineSpan {
+    var last = @min(first + old_count - 1, starts.len - 1);
+    last = @min(last, first + max_hint_lines - 1);
+    const start = starts[first];
+    while (true) {
+        const end = starts[last] + lineAt(content, starts, last).len;
+        if (end - start <= max_hint_bytes) return .{ .first = first, .last = last, .start = start, .end = end };
+        if (last == first) return null;
+        last -= 1;
+    }
 }
 
 fn buildPreview(
@@ -1920,4 +2288,58 @@ fn moveParentAfterFinalPreimageRead(
 fn moveParentAfterFinalValidation(ctx: ?*anyopaque) anyerror!void {
     const state: *MoveParentTestState = @ptrCast(@alignCast(ctx.?));
     try moveParentForTest(state);
+}
+
+test "a failed edit notes differing replacement and control codepoints after the advice" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const replacement_file = "header line\nconst label_text = \"alpha_\xef\xbf\xbd_beta\";\nfooter line\n";
+    const replacement_msg = try notFoundMessage(arena, replacement_file, "const label_text = \"alpha_?_beta\";");
+    try std.testing.expect(std.mem.find(u8, replacement_msg, "const label_text = \"alpha_\xef\xbf\xbd_beta\";\nIf the change is already applied, do not retry this edit.") != null);
+    try std.testing.expect(std.mem.find(u8, replacement_msg, "U+FFFD") != null);
+
+    const control_file = "header line\nconst label_text = \"alpha_\x0b_beta\";\nfooter line\n";
+    const control_msg = try notFoundMessage(arena, control_file, "const label_text = \"alpha_ _beta\";");
+    try std.testing.expect(std.mem.find(u8, control_msg, "U+000B") != null);
+
+    const many_file = "const sample_prefix = \"\x01\x02\x03\x04\x05\x7f\xc2\x85\";\n";
+    const many_msg = try notFoundMessage(arena, many_file, "const sample_prefix = \"_______\";");
+    try std.testing.expect(std.mem.find(u8, many_msg, "U+0001") != null);
+    try std.testing.expect(std.mem.find(u8, many_msg, "U+0004") != null);
+    try std.testing.expect(std.mem.find(u8, many_msg, "U+0005") == null);
+
+    const plain_file = "header line\nconst label_text = \"alpha_one_beta\";\nfooter line\n";
+    const plain_msg = try notFoundMessage(arena, plain_file, "const label_text = \"alpha_two_beta\";");
+    try std.testing.expect(std.mem.find(u8, plain_msg, "U+") == null);
+
+    const shared_file = "header line\nconst label_text = \"\xef\xbf\xbd_alpha_one\";\nfooter line\n";
+    const shared_msg = try notFoundMessage(arena, shared_file, "const label_text = \"\xef\xbf\xbd_alpha_two\";");
+    try std.testing.expect(std.mem.find(u8, shared_msg, "U+FFFD") == null);
+
+    const extra_file = "const sample_prefix = \"\x7f\xc2\x85_\xff\";\n";
+    const extra_msg = try notFoundMessage(arena, extra_file, "const sample_prefix = \"__\x07_\";");
+    try std.testing.expect(std.mem.find(u8, extra_msg, "U+007F") != null);
+    try std.testing.expect(std.mem.find(u8, extra_msg, "U+0085") != null);
+    try std.testing.expect(std.mem.find(u8, extra_msg, "0xFF") != null);
+    try std.testing.expect(std.mem.find(u8, extra_msg, "U+0007") != null);
+}
+
+test "a not-unique edit includes two lines after each occurrence" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const content =
+        "b3\nb2\nb1\ntarget_line\na1\na2\na3\n" ++
+        "mid\n" ++
+        "d3\nd2\nd1\ntarget_line\nc1\nc2\nc3\n";
+    const msg = try notUniqueMessage(arena, content, "target_line", 2);
+    try std.testing.expectEqualStrings(
+        "edit_file failed: old_string is not unique (found 2 occurrences, on lines 4, 12), provide more context\n" ++
+            "Lines 2-6 read:\nb2\nb1\ntarget_line\na1\na2\n" ++
+            "Lines 10-14 read:\nd2\nd1\ntarget_line\nc1\nc2",
+        msg,
+    );
 }

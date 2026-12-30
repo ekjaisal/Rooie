@@ -51,6 +51,7 @@ const workspace_access = @import("../workspace/workspace_access.zig");
 const terminal_client_runtime = @import("../terminal/client.zig");
 const terminal_contracts = @import("../terminal/contracts.zig");
 const tool_args = @import("tool_args.zig");
+const tool_repair = @import("../tool_repair/tool_repair.zig");
 const result_commit = @import("result_commit.zig");
 
 const Allocator = std.mem.Allocator;
@@ -64,6 +65,7 @@ pub const default_ignored_list_entries = [_][]const u8{
     "dist",
     "build",
     "coverage",
+    "target",
 };
 pub const default_max_list_entries: usize = 100;
 pub const default_max_read_file_bytes: usize = 50 * 1024;
@@ -452,6 +454,7 @@ pub const Tool = struct {
     permission_target_kind: PermissionTargetKind = .none,
     decode: DecodeFn,
     validate: ?ValidateFn = null,
+    input_rules: tool_repair.ToolRules = .{},
     call: CallFn,
     runtime_provider: RuntimeProviderKind = .none,
     captured_command_host: command_environment.Host = .native,
@@ -467,6 +470,33 @@ pub const Tool = struct {
 };
 
 pub const Registry = mod_registry.ToolRegistry(Tool);
+
+fn isShellAlias(name: []const u8) bool {
+    return std.mem.eql(u8, name, "bash") or
+        std.mem.eql(u8, name, "interact") or
+        std.mem.eql(u8, name, "stop");
+}
+
+fn registeredShellToolName(registry: Registry) ?[]const u8 {
+    for (registry.tools) |tool| {
+        if (!tool.model_visible) continue;
+        if (tool.executor_kind == .terminal or tool.executor_kind == .run_command) return tool.name;
+    }
+    return null;
+}
+
+pub fn unsupportedToolOutputText(
+    alloc: Allocator,
+    registry: Registry,
+    name: []const u8,
+) Allocator.Error![]u8 {
+    if (isShellAlias(name) and registry.lookup(name) == null) {
+        if (registeredShellToolName(registry)) |shell_name| {
+            return std.fmt.allocPrint(alloc, "Unsupported tool: {s}. Use {s} instead.", .{ name, shell_name });
+        }
+    }
+    return std.fmt.allocPrint(alloc, "Unsupported tool: {s}", .{name});
+}
 
 pub const ProgressLabelKind = enum {
     none,
@@ -1117,4 +1147,59 @@ fn expectPermissionDeniedBody(body: []const u8, tool_name: []const u8, reason: c
     try std.testing.expectEqualStrings(tool_name, error_obj.get("tool_name").?.string);
     try std.testing.expectEqualStrings(@tagName(reason), error_obj.get("reason").?.string);
     try std.testing.expect(error_obj.get("denied").?.bool);
+}
+
+test "unsupportedToolOutputText hints bash using the visible shell tool name" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var shell_tool = mock_tool;
+    shell_tool.name = "shell";
+    shell_tool.executor_kind = .terminal;
+    var renamed_shell = mock_tool;
+    renamed_shell.name = "terminal";
+    renamed_shell.executor_kind = .run_command;
+    var hidden_shell = shell_tool;
+    hidden_shell.model_visible = false;
+
+    const with_shell = Registry{ .tools = &.{ mock_tool, shell_tool } };
+    const with_renamed_shell = Registry{ .tools = &.{renamed_shell} };
+    const without_shell = Registry{ .tools = &.{ mock_tool, hidden_shell } };
+
+    try std.testing.expectEqualStrings("Unsupported tool: bash. Use shell instead.", try unsupportedToolOutputText(arena, with_shell, "bash"));
+    try std.testing.expectEqualStrings("Unsupported tool: bash. Use terminal instead.", try unsupportedToolOutputText(arena, with_renamed_shell, "bash"));
+    try std.testing.expectEqualStrings("Unsupported tool: bash", try unsupportedToolOutputText(arena, without_shell, "bash"));
+}
+
+test "unsupportedToolOutputText hints the visible shell tool for interact and stop aliases" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var shell_tool = mock_tool;
+    shell_tool.name = "shell";
+    shell_tool.executor_kind = .terminal;
+    var renamed_shell = mock_tool;
+    renamed_shell.name = "terminal";
+    renamed_shell.executor_kind = .run_command;
+    var hidden_shell = shell_tool;
+    hidden_shell.model_visible = false;
+    var interact_tool = mock_tool;
+    interact_tool.name = "interact";
+    var stop_tool = mock_tool;
+    stop_tool.name = "stop";
+
+    const with_shell = Registry{ .tools = &.{ mock_tool, shell_tool } };
+    const with_renamed_shell = Registry{ .tools = &.{renamed_shell} };
+    const without_shell = Registry{ .tools = &.{ mock_tool, hidden_shell } };
+    const with_actions = Registry{ .tools = &.{ shell_tool, interact_tool, stop_tool } };
+
+    for ([_][]const u8{ "interact", "stop" }) |alias| {
+        const expected_shell = try std.fmt.allocPrint(arena, "Unsupported tool: {s}. Use shell instead.", .{alias});
+        const expected_renamed = try std.fmt.allocPrint(arena, "Unsupported tool: {s}. Use terminal instead.", .{alias});
+        const expected_plain = try std.fmt.allocPrint(arena, "Unsupported tool: {s}", .{alias});
+        try std.testing.expectEqualStrings(expected_shell, try unsupportedToolOutputText(arena, with_shell, alias));
+        try std.testing.expectEqualStrings(expected_renamed, try unsupportedToolOutputText(arena, with_renamed_shell, alias));
+        try std.testing.expectEqualStrings(expected_plain, try unsupportedToolOutputText(arena, without_shell, alias));
+        try std.testing.expectEqualStrings(expected_plain, try unsupportedToolOutputText(arena, with_actions, alias));
+    }
 }

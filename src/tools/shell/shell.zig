@@ -40,6 +40,7 @@ const sort_utils = @import("../../core/shared/sort_utils.zig");
 const terminal_contracts = @import("../../core/terminal/contracts.zig");
 const tool_args = @import("../../core/tooling/tool_args.zig");
 const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
+const tool_repair = @import("../../core/tool_repair/tool_repair.zig");
 const tool_result_limits = @import("../../core/tooling/tool_result_limits.zig");
 const tool_result_errors = @import("../../core/tooling/tool_result_errors.zig");
 const text_utils = @import("../../core/shared/text_utils.zig");
@@ -149,6 +150,7 @@ fn decode_input(
     const action = std.meta.stringToEnum(Action, raw_action.string) orelse
         return null;
     elideKnownNullFields(&raw.object);
+    elideEmptyFieldsOutsideAction(&raw.object, action);
     var correction_scratch: ActionFieldCorrectionScratch = .{};
     defer correction_scratch.deinit(ctx.allocator);
     if (try actionFieldCorrection(
@@ -186,6 +188,124 @@ fn defaultYieldTime(action: Action) u32 {
         .run => managed_contract.default_yield_time_ms,
         .interact => managed_contract.default_wait_ceiling_ms,
         .stop => 0,
+    };
+}
+
+pub const input_rules: tool_repair.ToolRules = .{
+    .accepts_fn = acceptsModelInput,
+    .problems_fn = actionFieldProblems,
+    .repair_fn = repairCommandInAction,
+};
+
+fn acceptsModelInput(_: ?*const anyopaque, scratch: Allocator, args_json: []const u8) Allocator.Error!bool {
+    const decoded = decode_input(.{ .allocator = scratch }, args_json) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    const input = decoded orelse return false;
+    input.deinit(scratch);
+    return true;
+}
+
+fn actionFieldProblems(
+    _: ?*const anyopaque,
+    arena: Allocator,
+    object: std.json.ObjectMap,
+    problems: *std.ArrayList(tool_repair.Problem),
+) Allocator.Error!void {
+    const raw_action = object.get("action") orelse return;
+    if (raw_action != .string) return;
+    const action = std.meta.stringToEnum(Action, raw_action.string) orelse return;
+    var view = try object.clone(arena);
+    elideKnownNullFields(&view);
+    elideEmptyFieldsOutsideAction(&view, action);
+    var scratch: ActionFieldCorrectionScratch = .{};
+    defer scratch.deinit(arena);
+    const correction = try actionFieldCorrection(arena, action, view, &scratch) orelse return;
+    for (correction.invalid_fields) |name| try problems.append(arena, .{ .field = name, .expected = null });
+}
+
+fn repairCommandInAction(_: ?*const anyopaque, arena: Allocator, object: *std.json.ObjectMap) Allocator.Error!?[]const u8 {
+    const action = object.get("action") orelse return null;
+    if (classifyAction(action) != .command_line) return null;
+    for ([_][]const u8{ "command", "session_id", "chars", "force" }) |name| {
+        const value = object.get(name) orelse continue;
+        if (tool_repair.isAbsentPlaceholder(value) or tool_args.isEmptyArgumentValue(value)) continue;
+        return null;
+    }
+    _ = object.orderedRemove("command");
+    try object.put(arena, "command", action);
+    try object.put(arena, "action", .{ .string = "run" });
+    return "action";
+}
+
+const action_preview_max_bytes: usize = 32;
+
+const leaked_action_markup_tokens = [_][]const u8{
+    "<arg_key>",            "</arg_key>",        "<arg_value>",   "</arg_value>",
+    "\u{ff5c}DSML\u{ff5c}", "<|DSML|",           "<parameter",    "</parameter>",
+    "</invoke>",            "</function_calls>", "<tool_call>",   "</tool_call>",
+    "<minimax:tool_call>",  "<|im_end|>",        "<|endoftext|>",
+};
+
+const ActionClassification = union(enum) {
+    valid: Action,
+    non_string: []const u8,
+    empty,
+    too_long,
+    nul_byte,
+    leaked_markup: []const u8,
+    known_prefix: Action,
+    bare_word,
+    command_line,
+};
+
+fn classifyAction(value: std.json.Value) ActionClassification {
+    const text = switch (value) {
+        .string => |s| s,
+        .null => return .{ .non_string = "null" },
+        .bool => return .{ .non_string = "boolean" },
+        .integer, .float, .number_string => return .{ .non_string = "number" },
+        .array => return .{ .non_string = "array" },
+        .object => return .{ .non_string = "object" },
+    };
+    if (std.meta.stringToEnum(Action, text)) |action| return .{ .valid = action };
+    const trimmed = std.mem.trim(u8, text, &std.ascii.whitespace);
+    if (trimmed.len == 0) return .empty;
+    if (trimmed.len > terminal_contracts.max_command_bytes) return .too_long;
+    if (std.mem.findScalar(u8, trimmed, 0) != null) return .nul_byte;
+    for (leaked_action_markup_tokens) |token| {
+        if (std.mem.find(u8, trimmed, token) != null) return .{ .leaked_markup = token };
+    }
+    for (std.enums.values(Action)) |action| {
+        const name = @tagName(action);
+        if (!std.ascii.startsWithIgnoreCase(trimmed, name) or trimmed.len <= name.len) continue;
+        const rest = trimmed[name.len..];
+        if (rest[0] == '<' or rest[0] == '>' or rest[0] == '"') return .{ .known_prefix = action };
+        const after_ws = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
+        if (after_ws.len < rest.len and std.mem.startsWith(u8, after_ws, "\">")) return .{ .known_prefix = action };
+    }
+    for (trimmed) |byte| {
+        if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '-') return .command_line;
+    }
+    return .bare_word;
+}
+
+fn invalidActionProblem(arena: Allocator, value: std.json.Value, classification: ActionClassification) Allocator.Error![]const u8 {
+    var preview_buf: [action_preview_max_bytes]u8 = undefined;
+    const preview = if (value == .string)
+        text_utils.writeTerminalSafePrefix(&preview_buf, std.mem.trim(u8, value.string, &std.ascii.whitespace))
+    else
+        "";
+    return switch (classification) {
+        .valid => unreachable,
+        .non_string => |kind| try std.fmt.allocPrint(arena, "action must be a string (run, interact, or stop), not {s}.", .{kind}),
+        .empty => "action must not be empty; use run, interact, or stop, and put the shell command in command.",
+        .too_long => try std.fmt.allocPrint(arena, "action exceeds {d} bytes; use run, interact, or stop, and put the shell command in command.", .{terminal_contracts.max_command_bytes}),
+        .nul_byte => try std.fmt.allocPrint(arena, "action \"{s}\" contains a NUL byte; use run, interact, or stop, and put the shell command in command.", .{preview}),
+        .leaked_markup => |token| try std.fmt.allocPrint(arena, "action \"{s}\" contains leaked tool-call markup ({s}); put the shell command in command.", .{ preview, token }),
+        .known_prefix => |prefix| try std.fmt.allocPrint(arena, "action \"{s}\" starts with {s} followed by unexpected punctuation; use {s} and put the shell command in command.", .{ preview, @tagName(prefix), @tagName(prefix) }),
+        .bare_word, .command_line => try std.fmt.allocPrint(arena, "action \"{s}\" is not run, interact, or stop; put the shell command in command.", .{preview}),
     };
 }
 
@@ -246,11 +366,14 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
     elideKnownNullFields(&object);
     const action_value = object.get("action");
     const action: Action = if (action_value) |value| blk: {
-        if (value == .string) {
-            if (std.meta.stringToEnum(Action, value.string)) |action| break :blk action;
+        const classification = classifyAction(value);
+        switch (classification) {
+            .valid => |action| break :blk action,
+            else => {
+                try problems.append(arena, try invalidActionProblem(arena, value, classification));
+                return correction_json(alloc, problems.items, null);
+            },
         }
-        try problems.append(arena, "request.action must be run, interact, or stop.");
-        return correction_json(alloc, problems.items, null);
     } else blk: {
         try problems.append(arena, "request.action is required.");
         const command = object.get("command") orelse return correction_json(alloc, problems.items, null);
@@ -260,6 +383,7 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
         try object.put(arena, "action", .{ .string = "run" });
         break :blk .run;
     };
+    elideEmptyFieldsOutsideAction(&object, action);
     var scratch: ActionFieldCorrectionScratch = .{};
     if (try actionFieldCorrection(arena, action, object, &scratch)) |correction| {
         for (correction.invalid_fields) |name| {
@@ -330,7 +454,7 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
         else => return correction_json(alloc, problems.items, null),
     };
     if (argument_problem(candidate)) |problem| {
-        try problems.append(arena, problem);
+        if (!containsFieldName(problems.items, problem)) try problems.append(arena, problem);
         repairable = false;
     }
     if (!supports_tty and (canonical.contains("tty") or canonical.contains("shell") or canonical.contains("chars"))) {
@@ -404,7 +528,28 @@ fn inputDeinit(ptr: *anyopaque, alloc: Allocator) void {
     alloc.destroy(input);
 }
 
+fn isDroppableOutsideAction(name: []const u8, value: std.json.Value) bool {
+    return containsFieldName(public_field_names[1..], name) and tool_args.isEmptyArgumentValue(value);
+}
+
+fn elideEmptyFieldsOutsideAction(object: *std.json.ObjectMap, action: Action) void {
+    const allowed = actionFieldContract(action).allowed;
+    for (public_field_names[1..]) |field_name| {
+        if (containsFieldName(allowed, field_name)) continue;
+        const value = object.get(field_name) orelse continue;
+        if (isDroppableOutsideAction(field_name, value)) _ = object.orderedRemove(field_name);
+    }
+}
+
+fn containsFieldName(names: []const []const u8, name: []const u8) bool {
+    for (names) |candidate| {
+        if (std.mem.eql(u8, candidate, name)) return true;
+    }
+    return false;
+}
+
 fn elideKnownNullFields(object: *std.json.ObjectMap) void {
+    comptime std.debug.assert(std.mem.eql(u8, public_field_names[0], "action"));
     for (public_field_names[1..]) |field_name| {
         const value = object.get(field_name) orelse continue;
         if (value == .null or
@@ -1997,6 +2142,132 @@ fn check_request_correction_allocations(alloc: Allocator, args_json: []const u8)
 
 fn timedOutSnapshotCapture(_: shell_snapshot.CaptureRequest) shell_snapshot.CaptureOutcome {
     return .{ .failed = .timed_out };
+}
+
+fn expectShellRepair(arguments: []const u8, expected: ?[]const u8) !void {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const contract: tool_repair.Contract = .{ .fields = &.{
+        .{ .name = "action", .expected = .string, .required = true },
+        .{ .name = "command", .expected = .string },
+        .{ .name = "session_id", .expected = .string },
+        .{ .name = "chars", .expected = .string },
+        .{ .name = "cwd", .expected = .path },
+    } };
+    const outcome = try tool_repair.validateThenRepair(arena_state.allocator(), contract, input_rules, arguments);
+    const wanted = expected orelse return std.testing.expect(outcome == .invalid);
+    if (std.mem.eql(u8, wanted, arguments)) return std.testing.expect(outcome == .valid);
+    try std.testing.expect(outcome == .repaired);
+    try std.testing.expectEqualStrings(wanted, outcome.repaired.arguments_json);
+}
+
+test "shell intake runs a command line written as the action only when it is a command line" {
+    try expectShellRepair(
+        "{\"action\": \"cd /w && which uv python3; uv --version 2>&1 | head -2\"}",
+        "{\"action\":\"run\",\"command\":\"cd /w && which uv python3; uv --version 2>&1 | head -2\"}",
+    );
+    try expectShellRepair("{\"action\":\"git status\",\"session_id\":\"none\",\"chars\":\"\"}", "{\"action\":\"run\",\"chars\":\"\",\"command\":\"git status\"}");
+    try expectShellRepair("{\"action\": \"run\", \"command\": \"ls\"}", "{\"action\": \"run\", \"command\": \"ls\"}");
+    try expectShellRepair("{\"action\":\"execute\"}", null);
+    try expectShellRepair("{\"action\":\"ls\"}", null);
+    try expectShellRepair("{\"action\":\"cd src && make\",\"session_id\":\"shell-1\"}", null);
+    try expectShellRepair("{\"action\":\"cd src && make\",\"command\":\"make\"}", null);
+}
+
+fn actionProblemFor(alloc: Allocator, args_json: []const u8) ![]u8 {
+    const corr = try request_correction(alloc, args_json, true);
+    defer alloc.free(corr);
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, corr, .{});
+    defer parsed.deinit();
+    const err = parsed.value.object.get("error").?.object;
+    try std.testing.expectEqualStrings("invalid_shell_request", err.get("code").?.string);
+    try std.testing.expect(!err.get("executed").?.bool);
+    try std.testing.expect(err.get("retry_with") == null);
+    try std.testing.expect((try tool_result_errors.inspectTerminalActionFieldCorrection(alloc, corr)) != null);
+    const problem = err.get("problems").?.array.items[0].string;
+    try std.testing.expect(text_utils.isTerminalSafe(problem));
+    return try alloc.dupe(u8, problem);
+}
+
+test "shell action correction names malformed action problems" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try std.testing.expect(std.mem.find(u8, try actionProblemFor(a, "{\"action\":7}"), "number") != null);
+    try std.testing.expect(std.mem.find(u8, try actionProblemFor(a, "{\"action\":true}"), "boolean") != null);
+    try std.testing.expect(std.mem.find(u8, try actionProblemFor(a, "{\"action\":{}}"), "object") != null);
+    try std.testing.expect(std.mem.find(u8, try actionProblemFor(a, "{\"action\":[]}"), "array") != null);
+    try std.testing.expect(std.mem.find(u8, try actionProblemFor(a, "{\"action\":null}"), "null") != null);
+    const p_empty = try actionProblemFor(a, "{\"action\":\"\"}");
+    try std.testing.expect(std.mem.find(u8, p_empty, "empty") != null);
+    const p_order = try actionProblemFor(a, "{\"action\":\"" ++ text_utils.repeat("a", 32) ++ "</arg_value><arg_key>\"}");
+    try std.testing.expect(std.mem.find(u8, p_order, "<arg_key>") != null and std.mem.find(u8, p_order, "</arg_value>") == null);
+    const p_nul = try actionProblemFor(a, "{\"action\":\"echo\\u0000hi\"}");
+    try std.testing.expect(std.mem.findScalar(u8, p_nul, 0) == null and std.mem.find(u8, p_nul, "NUL") != null);
+    const p_gt = try actionProblemFor(a, "{\"action\":\"run>out\"}");
+    const p_qt = try actionProblemFor(a, "{\"action\":\"run\\\"x\"}");
+    try std.testing.expect(!std.mem.eql(u8, p_gt, p_qt) and std.mem.find(u8, p_gt, "run>out") != null and std.mem.find(u8, p_qt, "run\"x") != null);
+    const p_runn = try actionProblemFor(a, "{\"action\":\"runn\"}");
+    try std.testing.expect(std.mem.find(u8, p_runn, "runn") != null and !std.mem.eql(u8, p_runn, p_empty));
+    const p_cmd = try actionProblemFor(a, "{\"action\":\"cd src && make\",\"session_id\":\"s1\"}");
+    try std.testing.expect(std.mem.find(u8, p_cmd, "cd src && make") != null);
+}
+
+test "shell action repair rejects leaked markup, bad prefixes, NUL, and oversize values" {
+    const tokens = [_][]const u8{
+        "<arg_key>",            "</arg_key>",        "<arg_value>",   "</arg_value>",
+        "\u{ff5c}DSML\u{ff5c}", "<|DSML|",           "<parameter",    "</parameter>",
+        "</invoke>",            "</function_calls>", "<tool_call>",   "</tool_call>",
+        "<minimax:tool_call>",  "<|im_end|>",        "<|endoftext|>",
+    };
+    const alloc = std.testing.allocator;
+    for (tokens) |tok| {
+        const js = try std.fmt.allocPrint(alloc, "{{\"action\":\"echo '{s}'\"}}", .{tok});
+        defer alloc.free(js);
+        try expectShellRepair(js, null);
+    }
+    const bad = [_][]const u8{
+        "run>out",      "RUN<in",         "run\"x",      "interact<in",   "stop>x",     "STOP\"x",
+        "run \">",      "run\t\">",       "run\n\">\n",  "run\r\">",      "run\x0b\">", "run\x0c\">",
+        "  RUN  \">  ", "interact\t\">x", "stop\x0b\">", "echo hi\x00ok", "",           "  \t\n ",
+        "runn",         "RUN",            "run-tests",   "pwd",           " run ",
+    };
+    for (bad) |action| {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try out.writer.writeAll("{\"action\":");
+        try text_utils.writeJsonCompact(action, &out.writer);
+        try out.writer.writeByte('}');
+        try expectShellRepair(out.written(), null);
+    }
+    try expectShellRepair("{\"action\":\"run>out\",\"command\":\"echo ok\"}", null);
+    try expectShellRepair("{\"action\":\"echo ok\",\"command\":\"echo ok\"}", null);
+    try expectShellRepair("{\"action\":\"run\",\"command\":\"echo '<arg_key>'\"}", "{\"action\":\"run\",\"command\":\"echo '<arg_key>'\"}");
+    try expectShellRepair("{\"action\":\"run\",\"command\":\"run>out\"}", "{\"action\":\"run\",\"command\":\"run>out\"}");
+    const good = [_][]const u8{
+        "cd src && make", "ls -la",        "cat < in.txt", "./script.sh",   "run --help",
+        "run_tests.sh",   "run=1 echo ok", "run; echo ok", "<in.txt wc -l", "  echo hi  ",
+    };
+    for (good) |action| {
+        const in_js = try std.fmt.allocPrint(alloc, "{{\"action\":\"{s}\"}}", .{action});
+        defer alloc.free(in_js);
+        const exp_js = try std.fmt.allocPrint(alloc, "{{\"action\":\"run\",\"command\":\"{s}\"}}", .{action});
+        defer alloc.free(exp_js);
+        try expectShellRepair(in_js, exp_js);
+    }
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const over = try arena.alloc(u8, terminal_contracts.max_command_bytes + 1);
+    @memset(over, 'a');
+    over[1] = ' ';
+    var obj: std.json.ObjectMap = .empty;
+    try obj.put(arena, "action", .{ .string = over });
+    try std.testing.expect((try repairCommandInAction(null, arena, &obj)) == null);
+    try std.testing.expectEqual(ActionClassification.too_long, classifyAction(.{ .string = over }));
+    try std.testing.expect(std.mem.find(u8, try invalidActionProblem(arena, .{ .string = over }, .too_long), "65536") != null);
+    try obj.put(arena, "action", .{ .string = over[0..terminal_contracts.max_command_bytes] });
+    try std.testing.expectEqualStrings("action", (try repairCommandInAction(null, arena, &obj)).?);
 }
 
 fn testShellSnapshot(
