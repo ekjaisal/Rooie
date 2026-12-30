@@ -373,7 +373,7 @@ fn resolve_literal_path(
     const resolved = switch (mode) {
         .existing => try io_mod.realpathAlloc(arena, input.absolute),
         .create => if (scope == .workspace_or_external_create and input.external_intent)
-            try resolveAbsoluteCreateTargetPath(arena, input.absolute, 0)
+            try resolveAbsoluteCreateTargetPath(arena, input.absolute)
         else
             try resolveCreateTargetPath(arena, workspace_root, input.absolute),
     };
@@ -1017,7 +1017,14 @@ pub fn resolveCreateTargetFromNearestExisting(
     }
 }
 
-fn resolveAbsoluteCreateTargetPath(
+pub fn resolveAbsoluteCreateTargetPath(
+    arena: std.mem.Allocator,
+    absolute: []const u8,
+) anyerror![]const u8 {
+    return resolveAbsoluteCreateTargetPathDepth(arena, absolute, 0);
+}
+
+fn resolveAbsoluteCreateTargetPathDepth(
     arena: std.mem.Allocator,
     absolute: []const u8,
     depth: usize,
@@ -1059,7 +1066,7 @@ fn resolveAbsoluteCreateTargetFromNearestExisting(
                         i -= 1;
                         resolved_target = try std.fs.path.join(arena, &.{ resolved_target, missing_components.items[i] });
                     }
-                    return resolveAbsoluteCreateTargetPath(arena, resolved_target, depth + 1);
+                    return resolveAbsoluteCreateTargetPathDepth(arena, resolved_target, depth + 1);
                 }
                 const basename = std.fs.path.basename(current);
                 if (basename.len == 0) return err;

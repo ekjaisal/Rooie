@@ -41,6 +41,7 @@ const terminal_managed_observer = @import("../terminal/managed_observer.zig");
 const permission_prompter = @import("../permissions/permission_prompter.zig");
 const permission_request = @import("../permissions/permission_request.zig");
 const permissions = @import("../permissions/permissions.zig");
+const control_file_targets = @import("../permissions/control_file_targets.zig");
 const shell_resolver = @import("../terminal/shell_resolver.zig");
 const tool_args = @import("tool_args.zig");
 const tool_dispatch = @import("tool_dispatch.zig");
@@ -665,19 +666,41 @@ fn fileMutationAuthorizationMayUseAutoReview(
 }
 
 fn fileMutationAuthorizationMayBypassAutoReview(
+    arena: Allocator,
     input: Input,
     authorization: file_mutation_contract.FileExecutionAuthorization,
-) bool {
+) !bool {
     const prepared = authorization.prepared orelse return false;
     const intent = authorization.approval_intent orelse return false;
     const target_path = authorization.policy_targets.canonical_target_path;
     const target_is_reversible = accessScope(input).contains(target_path) or
         std.meta.activeTag(prepared.preimage) == .absent;
-    return intent == .mutation and
-        !authorization.read_disclosure_required and
-        target_is_reversible and
-        !sensitiveAutoWriteTarget(target_path) and
-        !fileMutationTargetsContainConfiguredAsk(authorization.policy_targets);
+    const written = try writtenMutationPath(arena, input.workspace_root, authorization.input.path());
+    if (intent != .mutation or
+        authorization.read_disclosure_required or
+        !target_is_reversible or
+        sensitiveAutoWriteTarget(target_path) or
+        (if (written) |path| sensitiveAutoWriteTarget(path) else false) or
+        fileMutationTargetsContainConfiguredAsk(authorization.policy_targets))
+    {
+        return false;
+    }
+    return !try control_file_targets.inRooieFolderOrGuidesAgent(arena, written, target_path);
+}
+
+fn writtenMutationPath(arena: Allocator, workspace_root: []const u8, raw: []const u8) !?[]const u8 {
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    if (std.fs.path.isAbsolute(trimmed)) return try std.fs.path.resolve(arena, &.{trimmed});
+    if (std.mem.eql(u8, trimmed, "~") or std.mem.startsWith(u8, trimmed, "~/")) {
+        const home = io_mod.getenv("HOME") orelse io_mod.getenv("USERPROFILE") orelse return null;
+        if (home.len == 0 or !std.fs.path.isAbsolute(home)) return null;
+        if (trimmed.len == 1) return try std.fs.path.resolve(arena, &.{home});
+        const expanded = try std.mem.concat(arena, u8, &.{ home, trimmed[1..] });
+        return try std.fs.path.resolve(arena, &.{expanded});
+    }
+    if (workspace_root.len == 0) return null;
+    return try std.fs.path.resolve(arena, &.{ workspace_root, trimmed });
 }
 
 fn sensitiveAutoWriteTarget(path: []const u8) bool {
@@ -1197,7 +1220,7 @@ fn resolveFileMutationPreflightAdmission(
         } },
         .permission_required, .prompt => |authorization| blk: {
             if (permission_mode == .auto and
-                fileMutationAuthorizationMayBypassAutoReview(input, authorization))
+                try fileMutationAuthorizationMayBypassAutoReview(arena, input, authorization))
             {
                 break :blk .{ .resolved = .{
                     .decision = .once,

@@ -50,6 +50,30 @@ pub fn generateSessionId(alloc: Allocator) ![]u8 {
     return id;
 }
 
+pub fn sessionIdFromFolder(
+    alloc: Allocator,
+    sessions_dir: []const u8,
+    folder: []const u8,
+) error{ NotSessionFolder, OutOfMemory }![]u8 {
+    const root = io_mod.realpathAlloc(alloc, sessions_dir) catch |err| return mapSessionFolderError(err);
+    defer alloc.free(root);
+    const named = std.fs.path.resolve(alloc, &.{folder}) catch |err| return mapSessionFolderError(err);
+    defer alloc.free(named);
+    const above = std.fs.path.dirname(named) orelse return error.NotSessionFolder;
+    const parent = io_mod.realpathAlloc(alloc, above) catch |err| return mapSessionFolderError(err);
+    defer alloc.free(parent);
+    if (!std.mem.eql(u8, parent, root)) return error.NotSessionFolder;
+    const id = std.fs.path.basename(named);
+    validateSessionId(id) catch return error.NotSessionFolder;
+    const stat = std.Io.Dir.cwd().statFile(io_mod.getIo(), named, .{ .follow_symlinks = false }) catch return error.NotSessionFolder;
+    if (stat.kind != .directory) return error.NotSessionFolder;
+    return alloc.dupe(u8, id);
+}
+
+fn mapSessionFolderError(err: anyerror) error{ NotSessionFolder, OutOfMemory } {
+    return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSessionFolder;
+}
+
 fn encodeCrockfordBase32(out: []u8, bytes: *const [session_id_random_bytes]u8) void {
     std.debug.assert(out.len == session_id_encoded_bytes);
     for (0..session_id_encoded_bytes) |index| {
@@ -108,4 +132,32 @@ test "crockford encoding preserves bits and pads the final character" {
     bytes[0] = 0x80;
     encodeCrockfordBase32(&out, &bytes);
     try testing.expectEqual(@as(u8, 'G'), out[0]);
+}
+
+test "a linked session folder is refused instead of naming another session" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const good_id = "00000000000000000000000001";
+    const alias_id = "00000000000000000000000002";
+    try tmp.dir.createDirPath(io_mod.getIo(), "sessions/" ++ good_id);
+    try tmp.dir.createDirPath(io_mod.getIo(), "sessions/" ++ alias_id);
+    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "sessions");
+    defer alloc.free(root);
+    const good = try std.fs.path.join(alloc, &.{ root, good_id });
+    defer alloc.free(good);
+    const alias = try std.fs.path.join(alloc, &.{ root, alias_id });
+    defer alloc.free(alias);
+    const parsed = try sessionIdFromFolder(alloc, root, good);
+    defer alloc.free(parsed);
+    try std.testing.expectEqualStrings(good_id, parsed);
+    tmp.dir.deleteDir(io_mod.getIo(), "sessions/" ++ alias_id) catch {};
+    tmp.dir.symLink(io_mod.getIo(), good_id, "sessions/" ++ alias_id, .{ .is_directory = true }) catch |err| switch (err) {
+        error.AccessDenied => return error.SkipZigTest,
+        else => return err,
+    };
+    try std.testing.expectError(error.NotSessionFolder, sessionIdFromFolder(alloc, root, alias));
+    const sibling = try std.fs.path.join(alloc, &.{ root, "..", good_id });
+    defer alloc.free(sibling);
+    try std.testing.expectError(error.NotSessionFolder, sessionIdFromFolder(alloc, root, sibling));
 }

@@ -70,6 +70,7 @@ const max_usage_recovery_marker_bytes =
 const max_usage_recovery_sessions: usize = 512;
 const normalizeWorkspaceRoot = paths.normalizeWorkspaceRoot;
 pub const sessionDirPath = paths.sessionDirPath;
+pub const sessionIdFromFolder = paths.sessionIdFromFolder;
 pub const validateSessionId = paths.validateSessionId;
 const validateWorkspaceRoot = paths.validateWorkspaceRoot;
 pub const generateSessionId = paths.generateSessionId;

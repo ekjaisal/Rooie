@@ -24,6 +24,7 @@ const command_environment = @import("../execution/command_environment.zig");
 
 const io_mod = @import("../shared/io.zig");
 const pathing = @import("../workspace/pathing.zig");
+const context_contract = @import("../workspace/context_contract.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
@@ -896,6 +897,40 @@ fn boundedResolutionValid(resolution: pathing.BoundedFileTargetResolution) bool 
     }
     return resolution.relative_components[resolution.relative_components.len - 1].end == resolution.canonical_target_path.len;
 }
+
+pub const InstructionReadRules = struct {
+    mode: PermissionMode,
+    rules: types.PermissionRuleSet,
+    workspace_root: []const u8,
+
+    pub fn allowsPath(self: *const InstructionReadRules, path: []const u8) bool {
+        if (self.mode == .yolo) return true;
+        if (rulesDenyAllTargetsForTool(self.rules, "read_file")) return false;
+        if (!self.allowsLiteral(path)) return false;
+        if (path.len <= std.Io.Dir.max_path_bytes) {
+            var folded: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            for (path, 0..) |byte, index| folded[index] = std.ascii.toLower(byte);
+            if (!self.allowsLiteral(folded[0..path.len])) return false;
+        }
+        return true;
+    }
+
+    fn allowsLiteral(self: *const InstructionReadRules, path: []const u8) bool {
+        return switch (fileTargetRuleDecision(self.rules, self.workspace_root, "read_file", path)) {
+            .allow, .none => true,
+            .deny, .ask => false,
+        };
+    }
+
+    fn allows(raw: *anyopaque, path: []const u8) bool {
+        const self: *const InstructionReadRules = @ptrCast(@alignCast(raw));
+        return self.allowsPath(path);
+    }
+
+    pub fn policy(self: *const InstructionReadRules) context_contract.InstructionReadPolicy {
+        return .{ .context = @constCast(self), .allows = allows };
+    }
+};
 
 fn fileTargetRuleDecision(
     rules: types.PermissionRuleSet,
@@ -2077,6 +2112,40 @@ fn checkFileTargetPreparationAllocationFailures(alloc: std.mem.Allocator, worksp
         .prepared => |value| value,
     };
     defer prepared.deinit(alloc);
+}
+
+test "InstructionReadRules enforces read permissions and full access" {
+    var rules_buf = [_]types.PermissionRule{
+        .{ .permission = @constCast("read"), .pattern = @constCast(".env"), .action = .deny },
+        .{ .permission = @constCast("read"), .pattern = @constCast("private/**"), .action = .ask },
+        .{ .permission = @constCast("read"), .pattern = @constCast("/tmp/ext/**"), .action = .deny },
+    };
+    const auto_rules: InstructionReadRules = .{
+        .mode = .auto,
+        .rules = .{ .rules = &rules_buf },
+        .workspace_root = "/tmp/ws",
+    };
+    try std.testing.expect(!auto_rules.allowsPath("/tmp/ws/.env"));
+    try std.testing.expect(!auto_rules.allowsPath("/tmp/ws/.ENV"));
+    try std.testing.expect(!auto_rules.allowsPath("/tmp/ws/private/note.md"));
+    try std.testing.expect(!auto_rules.allowsPath("/tmp/ext/key.txt"));
+    try std.testing.expect(auto_rules.allowsPath("/tmp/ws/AGENTS.md"));
+    try std.testing.expect(auto_rules.allowsPath("/tmp/other/guide.md"));
+    const yolo_rules: InstructionReadRules = .{
+        .mode = .yolo,
+        .rules = .{ .rules = &rules_buf },
+        .workspace_root = "/tmp/ws",
+    };
+    try std.testing.expect(yolo_rules.allowsPath("/tmp/ws/.env"));
+    var hidden_buf = [_]types.PermissionRule{
+        .{ .permission = @constCast("read_file"), .pattern = @constCast("*"), .action = .deny },
+    };
+    const hidden: InstructionReadRules = .{
+        .mode = .ask,
+        .rules = .{ .rules = &hidden_buf },
+        .workspace_root = "/tmp/ws",
+    };
+    try std.testing.expect(!hidden.allowsPath("/tmp/ws/AGENTS.md"));
 }
 
 const TestRule = struct {

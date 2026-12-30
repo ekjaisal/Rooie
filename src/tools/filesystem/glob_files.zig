@@ -119,11 +119,23 @@ fn callWithWorkspaceOptions(ctx: tool_dispatch.DispatchContext, erased: tool_dis
         extractStaticGlobBase(input.pattern)
     else
         StaticGlobBase{ .base = "", .pattern = input.pattern };
+    var normalized_static_base: ?[]const u8 = null;
     const maybe_root = if (requested_root.is_directory)
-        resolveStaticBaseRoot(arena, requested_root.absolute, static_base.base) catch |err| {
+        resolveStaticBaseRoot(
+            arena,
+            ctx.workspace_root,
+            input.path,
+            requested_root.absolute,
+            static_base.base,
+            &normalized_static_base,
+        ) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             if (tool_result_errors.isFilesystemAccessDenied(err)) {
-                return .{ .failure = try tool_result_errors.filesystemAccessDeniedJson(ctx.allocator, "glob_files", requested_root.absolute, err) };
+                const denied_path = if (normalized_static_base) |normalized|
+                    try pathing.workspaceRelativePath(arena, ctx.workspace_root, normalized)
+                else
+                    static_base.base;
+                return .{ .failure = try tool_result_errors.filesystemAccessDeniedJson(ctx.allocator, "glob_files", denied_path, err) };
             }
             return .{ .failure = try std.fmt.allocPrint(ctx.allocator, "Unable to resolve glob search root: {s} ({s})", .{ input.path, @errorName(err) }) };
         }
@@ -270,20 +282,67 @@ fn resolveSearchRoot(arena: Allocator, workspace_root: []const u8, requested: []
     return .{ .absolute = absolute, .is_directory = true };
 }
 
-fn resolveStaticBaseRoot(arena: Allocator, requested_root: []const u8, static_base: []const u8) !?SearchRoot {
+const path_entry_whitespace = " \t\r\n";
+
+fn resolveStaticBaseRoot(
+    arena: Allocator,
+    workspace_root: []const u8,
+    requested_path: []const u8,
+    requested_root: []const u8,
+    static_base: []const u8,
+    normalized_base_out: *?[]const u8,
+) !?SearchRoot {
     if (static_base.len == 0 or std.mem.eql(u8, static_base, ".")) {
         return .{ .absolute = requested_root, .is_directory = true };
     }
-    const absolute = pathing.resolveWorkspacePath(arena, requested_root, static_base, .existing) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
+    const cleaned = std.mem.trim(u8, static_base, path_entry_whitespace);
+    if (cleaned.len == 0) return error.InvalidPath;
+    const lexical = if (std.fs.path.isAbsolute(cleaned))
+        try std.fs.path.resolve(arena, &.{cleaned})
+    else
+        try std.fs.path.resolve(arena, &.{ requested_root, cleaned });
+    const inside_requested = pathing.pathInside(requested_root, lexical) or
+        if (try normalizeLexicalRequestedRoot(arena, workspace_root, requested_path)) |lexical_root|
+            pathing.pathInside(lexical_root, lexical)
+        else
+            false;
+    if (inside_requested) normalized_base_out.* = lexical;
+    const absolute = pathing.resolveWorkspacePath(arena, requested_root, cleaned, .existing) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (!inside_requested) return error.PathOutsideWorkspace;
+        if (err == error.FileNotFound) return null;
+        return err;
     };
+    normalized_base_out.* = absolute;
     var dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), absolute, .{ .iterate = true }) catch |err| switch (err) {
         error.NotDir => return null,
         else => return err,
     };
     dir.close(io_mod.getIo());
     return .{ .absolute = absolute, .is_directory = true };
+}
+
+fn normalizeLexicalRequestedRoot(
+    arena: Allocator,
+    workspace_root: []const u8,
+    requested_path: []const u8,
+) Allocator.Error!?[]const u8 {
+    const cleaned = std.mem.trim(u8, requested_path, path_entry_whitespace);
+    if (cleaned.len == 0) return null;
+    if (std.fs.path.isAbsolute(cleaned)) {
+        return try std.fs.path.resolve(arena, &.{cleaned});
+    }
+    if (std.mem.eql(u8, cleaned, "~") or std.mem.startsWith(u8, cleaned, "~/")) {
+        const home = io_mod.getenv("HOME") orelse io_mod.getenv("USERPROFILE") orelse return null;
+        if (home.len == 0 or !std.fs.path.isAbsolute(home)) return null;
+        const expanded = if (cleaned.len == 1)
+            home
+        else
+            try std.mem.concat(arena, u8, &.{ home, cleaned[1..] });
+        return try std.fs.path.resolve(arena, &.{expanded});
+    }
+    if (cleaned[0] == '~' or workspace_root.len == 0) return null;
+    return try std.fs.path.resolve(arena, &.{ workspace_root, cleaned });
 }
 
 const StaticGlobBase = struct {
@@ -588,4 +647,58 @@ fn createNumberedFiles(tmp: *std.testing.TmpDir, count: usize) !void {
             try file.writeStreamingAll(io_mod.getIo(), "x\n");
         }
     }
+}
+
+test "glob_files resolves symlinked lexical bases and closes outside-base oracle" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(root);
+    const real_ws = try std.fs.path.join(alloc, &.{ root, "real_ws" });
+    defer alloc.free(real_ws);
+    const link_ws = try std.fs.path.join(alloc, &.{ root, "link_ws" });
+    defer alloc.free(link_ws);
+    try tmp.dir.createDirPath(io_mod.getIo(), "real_ws");
+    try tmp.dir.createDirPath(io_mod.getIo(), "outside");
+    const a_path = try writeTempFile(alloc, &tmp, "real_ws/a.txt", "a\n");
+    defer alloc.free(a_path);
+    try tmp.dir.symLink(io_mod.getIo(), "real_ws", "link_ws", .{ .is_directory = true });
+    try tmp.dir.symLink(io_mod.getIo(), "../outside", "real_ws/escape", .{ .is_directory = true });
+    const inside_pattern = try std.fmt.allocPrint(alloc, "{s}/*.txt", .{link_ws});
+    defer alloc.free(inside_pattern);
+    const expected = try std.fmt.allocPrint(alloc, "[glob] 1 matches for {s}\n - a.txt\n", .{inside_pattern});
+    defer alloc.free(expected);
+    for ([_]struct { path: ?[]const u8 }{
+        .{ .path = link_ws },
+        .{ .path = "." },
+        .{ .path = null },
+    }) |case| {
+        var result = try dispatchGlobFiles(alloc, real_ws, inside_pattern, case.path);
+        defer result.deinit(alloc);
+        try std.testing.expectEqual(.success, result.status);
+        try std.testing.expectEqualStrings(expected, result.body);
+    }
+    var missing_inside = try dispatchGlobFiles(alloc, real_ws, "missing/*.txt", ".");
+    defer missing_inside.deinit(alloc);
+    try std.testing.expectEqual(.success, missing_inside.status);
+    try std.testing.expectEqualStrings("[glob] no matches for missing/*.txt\n", missing_inside.body);
+    const missing_escape = try std.fmt.allocPrint(alloc, "{s}/../missing/*.txt", .{link_ws});
+    defer alloc.free(missing_escape);
+    for ([_]struct { pattern: []const u8, path: []const u8 }{
+        .{ .pattern = missing_escape, .path = link_ws },
+        .{ .pattern = "../missing/*.txt", .path = link_ws },
+    }) |case| {
+        var result = try dispatchGlobFiles(alloc, real_ws, case.pattern, case.path);
+        defer result.deinit(alloc);
+        try std.testing.expectEqual(.failure, result.status);
+        try std.testing.expect(std.mem.find(u8, result.body, "PathOutsideWorkspace") != null);
+    }
+    const escape_pattern = try std.fmt.allocPrint(alloc, "{s}/escape/*.txt", .{link_ws});
+    defer alloc.free(escape_pattern);
+    var escaped = try dispatchGlobFiles(alloc, real_ws, escape_pattern, ".");
+    defer escaped.deinit(alloc);
+    try std.testing.expectEqual(.failure, escaped.status);
+    try std.testing.expect(std.mem.find(u8, escaped.body, "PathOutsideWorkspace") != null);
 }

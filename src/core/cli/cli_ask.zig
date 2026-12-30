@@ -1764,11 +1764,17 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         try ctx.checkCancellation();
         const context_targets = try context_contract.applicableTargetsForImages(alloc, current_images);
         defer if (context_targets.len > 0) alloc.free(context_targets);
+        const read_rules: permissions.InstructionReadRules = .{
+            .mode = ctx.permission_mode,
+            .rules = ctx.permission_rules,
+            .workspace_root = startup.workspace_root,
+        };
         ctx.context_snapshot = try ctx.deps.context_registry.gatherDefaultSnapshot(alloc, .{
             .workspace_root = startup.workspace_root,
             .access_scope = ctx.workspace_access.scope(ctx.workspace_root),
             .targets = context_targets,
             .context_limits = ctx.context_limits,
+            .read_policy = read_rules.policy(),
         });
         try ctx.checkCancellation();
         for (ctx.context_snapshot.notices) |notice| try pushContextNotice(@ptrCast(&ctx), notice);
@@ -3105,7 +3111,6 @@ fn setRecoveryCheckpoint(
     ctx.prompt_snapshot_committed = true;
 }
 
-
 fn clearRecoveryCheckpoint(raw_ctx: *anyopaque) !void {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     ctx.session_write_mutex.lockUncancelable(io_mod.getIo());
@@ -3133,7 +3138,6 @@ fn flushAskSessionUsage(
     );
     ctx.session.usage.markClean(usage);
 }
-
 
 fn propagateGrant(_: *anyopaque, _: []const u8, _: []const u8) !void {}
 

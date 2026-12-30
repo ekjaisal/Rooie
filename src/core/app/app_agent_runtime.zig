@@ -833,11 +833,17 @@ pub fn Runtime(comptime App: type) type {
         pub fn refreshProjectContext(app: *App, targets: []const context_contract.ApplicableTarget) context_contract.ProviderError!void {
             app.context_snapshot.deinit(app.alloc);
             if (!app.context_enabled) return;
+            const read_rules: permissions.InstructionReadRules = .{
+                .mode = if (comptime @hasField(App, "permission_engine")) app.permission_engine.mode else .auto,
+                .rules = if (comptime @hasField(App, "permission_engine")) app.permission_engine.rules else .{},
+                .workspace_root = app.workspace_root,
+            };
             app.context_snapshot = app.contextRegistry().gatherDefaultSnapshot(app.alloc, .{
                 .workspace_root = app.workspace_root,
                 .access_scope = appAccessScope(app),
                 .targets = targets,
                 .context_limits = if (comptime @hasField(App, "context_limits")) app.context_limits else .{},
+                .read_policy = read_rules.policy(),
             }) catch |err| {
                 debug_trace.logf("context", "gather failed err={s}", .{@errorName(err)});
                 return err;

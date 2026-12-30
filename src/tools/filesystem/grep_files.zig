@@ -255,7 +255,7 @@ fn callWithOps(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInp
         .failure => |body| .{ .failure = body },
         .count => |count_result| .{ .success = try formatCount(ctx.allocator, input.pattern, count_result) },
         .matches => |search_result| switch (input.mode) {
-            .matches => .{ .success = try formatMatches(ctx.allocator, arena, ctx.workspace_root, input.pattern, search_result, input.head_limit, input.offset, input.context_lines, ctx.max_list_entries, ctx.max_read_file_line_len) },
+            .matches => .{ .success = try formatMatches(ctx.allocator, arena, ctx.workspace_root, absolute_root, input.pattern, search_result, input.head_limit, input.offset, input.context_lines, ctx.max_list_entries, ctx.max_read_file_line_len) },
             .files_with_matches => .{ .success = try formatFilesWithMatches(ctx.allocator, arena, ctx.workspace_root, input.pattern, search_result, input.head_limit, input.offset, ctx.max_list_entries) },
             .count => unreachable,
         },
@@ -313,6 +313,7 @@ fn formatMatches(
     alloc: Allocator,
     arena: Allocator,
     workspace_root: []const u8,
+    search_root: []const u8,
     pattern: []const u8,
     result: grep_search.Result,
     head_limit: usize,
@@ -343,7 +344,7 @@ fn formatMatches(
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 break :fallback match.absolute_path;
             };
-            writeMatchWithContext(arena, &out.writer, match, display_path, context_lines, max_read_file_line_len) catch return error.OutOfMemory;
+            writeMatchWithContext(arena, &out.writer, workspace_root, search_root, match, display_path, context_lines, max_read_file_line_len) catch return error.OutOfMemory;
         }
     }
     if (end < matches.len) {
@@ -356,12 +357,14 @@ fn formatMatches(
 fn writeMatchWithContext(
     arena: Allocator,
     writer: *std.Io.Writer,
+    workspace_root: []const u8,
+    search_root: []const u8,
     match: grep_search.Match,
     display_path: []const u8,
     context_lines: usize,
     max_read_file_line_len: usize,
 ) !void {
-    const content = if (context_lines > 0) try readContextContent(arena, match.absolute_path) else null;
+    const content = if (context_lines > 0) try readContextContent(arena, workspace_root, search_root, match.absolute_path) else null;
     if (content) |text| {
         const first_line = if (match.line_number > context_lines) match.line_number - context_lines else 1;
         try writeContextRange(writer, display_path, text, first_line, match.line_number, max_read_file_line_len);
@@ -372,10 +375,32 @@ fn writeMatchWithContext(
     }
 }
 
-fn readContextContent(arena: Allocator, absolute_path: []const u8) !?[]const u8 {
-    var file = std.Io.Dir.openFileAbsolute(io_mod.getIo(), absolute_path, .{}) catch return null;
-    defer file.close(io_mod.getIo());
-    const content = io_mod.readFileToEnd(arena, &file, context_file_byte_cap + 1) catch return null;
+fn readContextContent(
+    arena: Allocator,
+    workspace_root: []const u8,
+    search_root: []const u8,
+    absolute_path: []const u8,
+) !?[]const u8 {
+    if (workspace_root.len == 0 and search_root.len == 0) return null;
+    const resolved = io_mod.realpathAlloc(arena, absolute_path) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const allowed = (workspace_root.len > 0 and pathing.pathInside(workspace_root, resolved)) or
+        (search_root.len > 0 and pathing.pathInside(search_root, resolved));
+    if (!allowed) return null;
+    const parent_path = std.Io.Dir.path.dirname(resolved) orelse return null;
+    const base_name = std.Io.Dir.path.basename(resolved);
+    if (base_name.len == 0 or std.mem.eql(u8, base_name, ".") or std.mem.eql(u8, base_name, "..")) return null;
+    const io = io_mod.getIo();
+    var parent_dir = io_mod.openDirAbsoluteNoFollow(parent_path, .{}) catch return null;
+    defer parent_dir.close(io);
+    var file = io_mod.openExistingReadOnlyRegularFile(parent_dir, base_name, .no_follow) catch return null;
+    defer file.close(io);
+    const content = io_mod.readFileToEnd(arena, &file, context_file_byte_cap + 1) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
     if (content.len > context_file_byte_cap) return null;
     if (!text_utils.isModelSafeText(content)) return null;
     return content;
@@ -792,4 +817,42 @@ fn failingCollectFile(
     _: ?glob_pattern.Pattern,
 ) anyerror!grep_search.Result {
     return error.InjectedScanFailure;
+}
+
+test "grep_files context reads stay inside allowed roots without following escaping links" {
+    const builtin = @import("builtin");
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var ws_tmp = std.testing.tmpDir(.{});
+    defer ws_tmp.cleanup();
+    const workspace = try workspaceRoot(alloc, ws_tmp);
+    defer alloc.free(workspace);
+    var ext_tmp = std.testing.tmpDir(.{});
+    defer ext_tmp.cleanup();
+    const external = try workspaceRoot(alloc, ext_tmp);
+    defer alloc.free(external);
+    const external_file = try writeTempFile(alloc, &ext_tmp, "secret.txt", "before\nmatch\nafter\n");
+    defer alloc.free(external_file);
+    const inside_file = try writeTempFile(alloc, &ws_tmp, "inside.txt", "inside-before\nmatch\ninside-after\n");
+    defer alloc.free(inside_file);
+    ws_tmp.dir.symLink(io_mod.getIo(), external_file, "escape.txt", .{}) catch |err| switch (err) {
+        error.AccessDenied => return error.SkipZigTest,
+        else => return err,
+    };
+    ws_tmp.dir.symLink(io_mod.getIo(), "inside.txt", "inside-link.txt", .{}) catch |err| switch (err) {
+        error.AccessDenied => return error.SkipZigTest,
+        else => return err,
+    };
+    const escape_path = try std.fs.path.join(alloc, &.{ workspace, "escape.txt" });
+    defer alloc.free(escape_path);
+    const inside_link = try std.fs.path.join(alloc, &.{ workspace, "inside-link.txt" });
+    defer alloc.free(inside_link);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expect((try readContextContent(arena, workspace, workspace, escape_path)) == null);
+    const external_content = (try readContextContent(arena, workspace, external, escape_path)) orelse return error.TestExpectedEqual;
+    try std.testing.expectEqualStrings("before\nmatch\nafter\n", external_content);
+    const inside_content = (try readContextContent(arena, workspace, workspace, inside_link)) orelse return error.TestExpectedEqual;
+    try std.testing.expectEqualStrings("inside-before\nmatch\ninside-after\n", inside_content);
 }

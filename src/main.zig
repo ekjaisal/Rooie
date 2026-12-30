@@ -3207,8 +3207,13 @@ test {
     _ = @import("core/session/session_codec.zig");
     _ = @import("core/app/model_cache_runtime.zig");
     _ = @import("core/permissions/permissions.zig");
+    _ = @import("core/permissions/control_file_targets.zig");
     _ = @import("core/config/settings_store.zig");
     _ = @import("core/config/config_runtime.zig");
     _ = @import("core/session/session_commands.zig");
+    _ = @import("core/session/session_layout.zig");
     _ = @import("core/tooling/tool_admission.zig");
+    _ = @import("tools/filesystem/grep_files.zig");
+    _ = @import("tools/filesystem/glob_files.zig");
+    _ = @import("builtins/context.zig");
 }

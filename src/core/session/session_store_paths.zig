@@ -31,6 +31,14 @@ pub fn sessionDirPath(alloc: Allocator, sessions_dir: []const u8, session_id: []
     return session_layout.sessionDirPath(alloc, sessions_dir, session_id);
 }
 
+pub fn sessionIdFromFolder(
+    alloc: Allocator,
+    sessions_dir: []const u8,
+    folder: []const u8,
+) error{ NotSessionFolder, OutOfMemory }![]u8 {
+    return session_layout.sessionIdFromFolder(alloc, sessions_dir, folder);
+}
+
 pub fn generateSessionId(alloc: Allocator) ![]u8 {
     return session_layout.generateSessionId(alloc);
 }

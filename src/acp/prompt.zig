@@ -49,6 +49,7 @@ const mrtr = @import("../core/mcp/mrtr.zig");
 const permission_auto_classifier = @import("../core/permissions/auto_classifier.zig");
 const auto_classifier_context = @import("../core/permissions/auto_classifier_context.zig");
 const permission_gate = @import("../core/permissions/permission_gate.zig");
+const permissions = @import("../core/permissions/permissions.zig");
 const permission_request = @import("../core/permissions/permission_request.zig");
 const session_codec = @import("../core/session/session_codec.zig");
 const session_log = @import("../core/session/session_log.zig");
@@ -1083,6 +1084,14 @@ fn refreshProjectContext(
 ) context_contract.ProviderError!void {
     state.context_snapshot.deinit(alloc);
     if (!state.context_enabled) return;
+    var read_rules: ?permissions.InstructionReadRules = null;
+    if (state.active_session) |active| {
+        read_rules = .{
+            .mode = active.permission_mode,
+            .rules = active.permission_rules,
+            .workspace_root = state.workspace_root,
+        };
+    }
     state.context_snapshot = state.cfg.context_registry.gatherDefaultSnapshot(alloc, .{
         .workspace_root = state.workspace_root,
         .access_scope = state.workspace_access.scope(state.workspace_root),
@@ -1090,6 +1099,7 @@ fn refreshProjectContext(
         .omissions = omissions,
         .omission_summary = omission_summary,
         .context_limits = state.context_limits,
+        .read_policy = if (read_rules) |*rules| rules.policy() else null,
     }) catch |err| {
         debug_trace.logf("context", "acp gather failed err={s}", .{@errorName(err)});
         return err;

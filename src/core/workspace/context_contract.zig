@@ -139,6 +139,11 @@ fn hashUsize(hasher: *std.crypto.hash.sha2.Sha256, value: usize) void {
     hasher.update(&bytes);
 }
 
+pub const InstructionReadPolicy = struct {
+    context: *anyopaque,
+    allows: *const fn (context: *anyopaque, path: []const u8) bool,
+};
+
 pub const InitialContextInput = struct {
     workspace_root: []const u8,
     access_scope: ?workspace_access.AccessScope = null,
@@ -147,6 +152,7 @@ pub const InitialContextInput = struct {
     omission_summary: ?ContextOmissionSummary = null,
     bounded_reconstruction: bool = false,
     context_limits: context_limits.Values = .{},
+    read_policy: ?InstructionReadPolicy = null,
 };
 
 pub const LaterContextInput = struct {
@@ -156,6 +162,7 @@ pub const LaterContextInput = struct {
     delivered_sources: []const []const u8,
     evaluated_endpoints: []const []const u8,
     context_limits: context_limits.Values = .{},
+    read_policy: ?InstructionReadPolicy = null,
 };
 
 pub const ProviderContext = struct {
