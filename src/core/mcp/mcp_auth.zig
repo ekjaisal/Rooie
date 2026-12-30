@@ -472,52 +472,152 @@ fn stripHostBrackets(host: []const u8) []const u8 {
     return host;
 }
 
-fn ipv4Parts(host: []const u8) ?[4]u8 {
-    var out: [4]u8 = undefined;
-    var parts = std.mem.splitScalar(u8, host, '.');
-    var count: usize = 0;
-    while (parts.next()) |part| : (count += 1) {
-        if (count == 4 or part.len == 0 or part.len > 3) return null;
-        for (part) |c| if (!std.ascii.isDigit(c)) return null;
-        out[count] = std.fmt.parseInt(u8, part, 10) catch return null;
+const Ipv4Cidr = struct {
+    prefix: [4]u8,
+    bits: u6,
+};
+
+const internal_ipv4_ranges = [_]Ipv4Cidr{
+    .{ .prefix = .{ 0, 0, 0, 0 }, .bits = 8 },
+    .{ .prefix = .{ 10, 0, 0, 0 }, .bits = 8 },
+    .{ .prefix = .{ 100, 64, 0, 0 }, .bits = 10 },
+    .{ .prefix = .{ 127, 0, 0, 0 }, .bits = 8 },
+    .{ .prefix = .{ 169, 254, 0, 0 }, .bits = 16 },
+    .{ .prefix = .{ 172, 16, 0, 0 }, .bits = 12 },
+    .{ .prefix = .{ 192, 0, 0, 0 }, .bits = 24 },
+    .{ .prefix = .{ 192, 0, 2, 0 }, .bits = 24 },
+    .{ .prefix = .{ 192, 88, 99, 0 }, .bits = 24 },
+    .{ .prefix = .{ 192, 168, 0, 0 }, .bits = 16 },
+    .{ .prefix = .{ 198, 18, 0, 0 }, .bits = 15 },
+    .{ .prefix = .{ 198, 51, 100, 0 }, .bits = 24 },
+    .{ .prefix = .{ 203, 0, 113, 0 }, .bits = 24 },
+    .{ .prefix = .{ 224, 0, 0, 0 }, .bits = 4 },
+    .{ .prefix = .{ 240, 0, 0, 0 }, .bits = 4 },
+};
+
+fn ipv4InCidr(bytes: [4]u8, prefix: [4]u8, bits: u6) bool {
+    const value = std.mem.readInt(u32, &bytes, .big);
+    const prefix_value = std.mem.readInt(u32, &prefix, .big);
+    const mask: u32 = if (bits == 0) 0 else blk: {
+        const shift: u8 = @intCast(32 - bits);
+        break :blk std.math.shl(u32, std.math.maxInt(u32), shift);
+    };
+    return (value & mask) == (prefix_value & mask);
+}
+
+fn isLoopbackIp4(bytes: [4]u8) bool {
+    return bytes[0] == 127;
+}
+
+fn isInternalIp4(bytes: [4]u8) bool {
+    for (internal_ipv4_ranges) |range| {
+        if (ipv4InCidr(bytes, range.prefix, range.bits)) return true;
     }
-    return if (count == 4) out else null;
+    return false;
+}
+
+fn embeddedIpv4(bytes: [16]u8) ?[4]u8 {
+    for (bytes[0..10]) |byte| if (byte != 0) return null;
+    if (bytes[10] == 0xff and bytes[11] == 0xff) {
+        return .{ bytes[12], bytes[13], bytes[14], bytes[15] };
+    }
+    if (bytes[10] == 0 and bytes[11] == 0) {
+        return .{ bytes[12], bytes[13], bytes[14], bytes[15] };
+    }
+    return null;
+}
+
+fn isLoopbackIp6(bytes: [16]u8) bool {
+    const loopback = [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+    if (std.mem.eql(u8, &bytes, &loopback)) return true;
+    if (embeddedIpv4(bytes)) |ip4| return isLoopbackIp4(ip4);
+    return false;
+}
+
+fn isInternalIp6(bytes: [16]u8) bool {
+    if (isLoopbackIp6(bytes)) return true;
+    if (embeddedIpv4(bytes)) |ip4| return isInternalIp4(ip4);
+    if ((bytes[0] & 0xe0) != 0x20) return true;
+    if (bytes[0] == 0x20 and bytes[1] == 0x01) {
+        if ((bytes[2] & 0xfe) == 0x00) return true;
+        if (bytes[2] == 0x0d and bytes[3] == 0xb8) return true;
+    }
+    if (bytes[0] == 0x20 and bytes[1] == 0x02) return true;
+    if (bytes[0] == 0x3f and bytes[1] == 0xff and (bytes[2] & 0xf0) == 0) return true;
+    return false;
+}
+
+fn parseDottedIpv6(host: []const u8) ?std.Io.net.Ip6Address {
+    const colon = std.mem.lastIndexOfScalar(u8, host, ':') orelse return null;
+    const ipv4_text = host[colon + 1 ..];
+    if (std.mem.findScalar(u8, ipv4_text, '.') == null) return null;
+    const ip4 = std.Io.net.Ip4Address.parse(ipv4_text, 0) catch return null;
+    const high: u16 = (@as(u16, ip4.bytes[0]) << 8) | ip4.bytes[1];
+    const low: u16 = (@as(u16, ip4.bytes[2]) << 8) | ip4.bytes[3];
+    var buffer: [std.Io.net.HostName.max_len]u8 = undefined;
+    const converted = std.fmt.bufPrint(&buffer, "{s}:{x}:{x}", .{ host[0..colon], high, low }) catch return null;
+    return std.Io.net.Ip6Address.parse(converted, 0) catch null;
+}
+
+fn parseHostAddress(host: []const u8) ?std.Io.net.IpAddress {
+    if (host.len == 0) return null;
+    const bare = if (std.mem.findScalar(u8, host, '%')) |index| host[0..index] else host;
+    if (bare.len == 0) return null;
+    if (std.Io.net.IpAddress.parse(bare, 0)) |address| return address else |_| {}
+    if (std.ascii.startsWithIgnoreCase(bare, "::ffff:")) {
+        var buffer: [std.Io.net.HostName.max_len]u8 = undefined;
+        const converted = std.fmt.bufPrint(&buffer, "0{s}", .{bare}) catch return null;
+        if (std.Io.net.Ip6Address.parse(converted, 0)) |ip6| return .{ .ip6 = ip6 } else |_| {}
+    }
+    const ip6 = parseDottedIpv6(bare) orelse return null;
+    return .{ .ip6 = ip6 };
+}
+
+fn normalizedHost(raw_host: []const u8) []const u8 {
+    return std.mem.trimEnd(u8, stripHostBrackets(raw_host), ".");
+}
+
+fn isAmbiguousNumericHost(host: []const u8) bool {
+    if (host.len == 0) return false;
+    if (std.ascii.startsWithIgnoreCase(host, "0x")) {
+        if (host.len == 2) return false;
+        for (host[2..]) |byte| if (!std.ascii.isHex(byte)) return false;
+        return true;
+    }
+    var has_digit = false;
+    for (host) |byte| {
+        if (std.ascii.isDigit(byte)) {
+            has_digit = true;
+        } else if (byte != '.') {
+            return false;
+        }
+    }
+    return has_digit;
 }
 
 pub fn isLoopbackHostName(raw_host: []const u8) bool {
-    const host = std.mem.trimEnd(u8, stripHostBrackets(raw_host), ".");
+    const host = normalizedHost(raw_host);
     if (std.ascii.eqlIgnoreCase(host, "localhost") or
         std.ascii.endsWithIgnoreCase(host, ".localhost")) return true;
-    if (std.mem.eql(u8, host, "::1")) return true;
-    const ip = ipv4Parts(host) orelse return false;
-    return ip[0] == 127;
+    const address = parseHostAddress(host) orelse return false;
+    return switch (address) {
+        .ip4 => |ip4| isLoopbackIp4(ip4.bytes),
+        .ip6 => |ip6| isLoopbackIp6(ip6.bytes),
+    };
 }
 
 fn isInternalHostName(raw_host: []const u8) bool {
-    const host = stripHostBrackets(raw_host);
+    const host = normalizedHost(raw_host);
     if (isLoopbackHostName(host)) return true;
-    const trimmed = std.mem.trimEnd(u8, host, ".");
     for ([_][]const u8{ "metadata", "metadata.google.internal", "metadata.azure.internal" }) |name| {
-        if (std.ascii.eqlIgnoreCase(trimmed, name)) return true;
+        if (std.ascii.eqlIgnoreCase(host, name)) return true;
     }
-    var v4 = ipv4Parts(trimmed);
-    if (v4 == null and std.ascii.startsWithIgnoreCase(trimmed, "::ffff:")) {
-        v4 = ipv4Parts(trimmed[7..]);
-    }
-    if (v4) |ip| {
-        return ip[0] == 0 or ip[0] == 10 or ip[0] == 127 or
-            (ip[0] == 100 and ip[1] >= 64 and ip[1] <= 127) or
-            (ip[0] == 169 and ip[1] == 254) or
-            (ip[0] == 172 and ip[1] >= 16 and ip[1] <= 31) or
-            (ip[0] == 192 and ip[1] == 168) or
-            (ip[0] == 198 and (ip[1] == 18 or ip[1] == 19)) or ip[0] >= 224;
-    }
-    if (std.mem.findScalar(u8, trimmed, ':') == null) return false;
-    if (std.mem.eql(u8, trimmed, "::")) return true;
-    if (trimmed.len >= 2 and std.ascii.toLower(trimmed[0]) == 'f' and
-        (std.ascii.toLower(trimmed[1]) == 'c' or std.ascii.toLower(trimmed[1]) == 'd')) return true;
-    return trimmed.len >= 3 and std.ascii.startsWithIgnoreCase(trimmed, "fe") and
-        std.mem.findScalar(u8, "89abAB", trimmed[2]) != null;
+    const address = parseHostAddress(host) orelse return isAmbiguousNumericHost(host) or
+        std.mem.findScalar(u8, host, ':') != null;
+    return switch (address) {
+        .ip4 => |ip4| isInternalIp4(ip4.bytes),
+        .ip6 => |ip6| isInternalIp6(ip6.bytes),
+    };
 }
 
 /// Whether every byte is printable ASCII, 0x20..0x7E, as an access token
@@ -2529,6 +2629,143 @@ test "authorization metadata cannot point contacted requests at internal address
     try std.testing.expectError(error.InternalMcpAuthEndpoint, validateOAuthUrlForResource("https://10.0.0.5/t", "http://127.0.0.1:8000/mcp"));
     try validateOAuthUrlForResource("https://auth.example.com/t", "https://mcp.example.com/mcp");
     try std.testing.expectError(error.InsecureMcpAuthEndpoint, validateOAuthUrlForResource("http://auth.example.com/t", "https://mcp.example.com/mcp"));
+}
+
+test "loopback host names include non-canonical ipv6 forms" {
+    const loopback = [_][]const u8{
+        "localhost",
+        "LOCALHOST.",
+        "api.localhost",
+        "api.LOCALHOST.",
+        "127.0.0.1",
+        "127.255.255.254",
+        "[127.0.0.1]",
+        "::1",
+        "[::1]",
+        "0:0:0:0:0:0:0:1",
+        "[0:0:0:0:0:0:0:1]",
+        "::ffff:127.0.0.1",
+        "::FFFF:7F00:1",
+        "[::ffff:7f00:1]",
+        "0:0:0:0:0:ffff:7f00:1",
+        "::7f00:1",
+        "::127.0.0.1",
+    };
+    for (loopback) |host| try std.testing.expect(isLoopbackHostName(host));
+    const not_loopback = [_][]const u8{
+        "::",
+        "0:0:0:0:0:0:0:0",
+        "::ffff:0a00:1",
+        "::ffff:10.0.0.1",
+        "10.0.0.1",
+        "8.8.8.8",
+        "2606:4700:4700::1111",
+        "metadata",
+        "localhost.example.com",
+    };
+    for (not_loopback) |host| try std.testing.expect(!isLoopbackHostName(host));
+}
+
+test "internal host names include non-canonical ipv6 forms" {
+    const internal = [_][]const u8{
+        "metadata",
+        "METADATA.",
+        "metadata.google.internal",
+        "metadata.azure.internal",
+        "0.0.0.0",
+        "0.1.2.3",
+        "10.0.0.1",
+        "10.255.255.255",
+        "100.64.0.1",
+        "100.127.255.254",
+        "127.0.0.1",
+        "169.254.169.254",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.0.0.1",
+        "192.0.2.1",
+        "192.88.99.1",
+        "192.168.1.1",
+        "198.18.0.1",
+        "198.19.255.255",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "239.255.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
+        "::",
+        "[::]",
+        "0:0:0:0:0:0:0:0",
+        "::1",
+        "[0:0:0:0:0:0:0:1]",
+        "fd00::1",
+        "[FD00::1]",
+        "fd00:0:0:0:0:0:0:1",
+        "fe80::1",
+        "[FE80::1]",
+        "fe80:0:0:0:0:0:0:1",
+        "febf::1",
+        "fec0::1",
+        "ff02::1",
+        "[FF02::1]",
+        "::ffff:0a00:1",
+        "::FFFF:0A00:1",
+        "0:0:0:0:0:ffff:0a00:1",
+        "::ffff:127.0.0.1",
+        "::ffff:127.0.0.01",
+        "::ffff:10.0.0.1",
+        "::7f00:1",
+        "::10.0.0.1",
+        "::127.0.0.1",
+        "2001:db8::1",
+        "[2001:db8::1]",
+        "2001::1",
+        "2002::1",
+        "3fff::1",
+        "100::1",
+        "64:ff9b::1",
+        "127.0.0.01",
+    };
+    for (internal) |host| try std.testing.expect(isInternalHostName(host));
+    const public = [_][]const u8{
+        "8.8.8.8",
+        "1.1.1.1",
+        "93.184.216.34",
+        "100.63.255.255",
+        "100.128.0.1",
+        "172.15.255.255",
+        "172.32.0.1",
+        "192.169.0.1",
+        "198.17.0.1",
+        "198.20.0.1",
+        "203.0.114.1",
+        "2606:4700:4700::1111",
+        "[2606:4700:4700::1111]",
+        "2001:4860:4860::8888",
+        "2a00:1450:4001:81e::200e",
+        "::ffff:8.8.8.8",
+        "::ffff:808:808",
+        "::808:808",
+        "example.com",
+    };
+    for (public) |host| try std.testing.expect(!isInternalHostName(host));
+}
+
+test "endpoint refusal and metadata checks reject non-canonical internal ipv6 addresses" {
+    try std.testing.expectEqual(null, endpointRefusal("https://8.8.8.8/t", "https://mcp.example.com/mcp"));
+    try std.testing.expectEqual(null, endpointRefusal("https://[2606:4700:4700::1111]/t", "https://mcp.example.com/mcp"));
+    try std.testing.expectEqual(.internal, endpointRefusal("https://[::ffff:0a00:1]/t", "https://mcp.example.com/mcp"));
+    try std.testing.expectEqual(.internal, endpointRefusal("https://[0:0:0:0:0:0:0:1]/t", "https://mcp.example.com/mcp"));
+    try std.testing.expectEqual(null, endpointRefusal("https://[::ffff:7f00:1]/t", "http://127.0.0.1:8000/mcp"));
+    try std.testing.expectEqual(null, endpointRefusal("https://[0:0:0:0:0:0:0:1]/t", "http://localhost:8000/mcp"));
+    try std.testing.expectEqual(.internal, endpointRefusal("https://[::ffff:0a00:1]/t", "http://127.0.0.1:8000/mcp"));
+    try std.testing.expect(!isContactedMetadataEndpoint("https://[::ffff:0a00:1]/t"));
+    try std.testing.expect(!isContactedMetadataEndpoint("https://[0:0:0:0:0:0:0:0]/t"));
+    try std.testing.expect(!isContactedMetadataEndpoint("https://[fd00:0:0:0:0:0:0:1]/t"));
+    try std.testing.expect(isContactedMetadataEndpoint("https://8.8.8.8/t"));
+    try std.testing.expect(isContactedMetadataEndpoint("https://[2001:4860:4860::8888]/t"));
+    try std.testing.expect(isContactedMetadataEndpoint("https://[::ffff:7f00:1]/t"));
 }
 
 test "access tokens must be printable ascii without control bytes" {
