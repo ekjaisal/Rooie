@@ -241,8 +241,8 @@ fn formatFallbackBounded(
 }
 
 fn sanitizeExternalText(alloc: Allocator, raw: []const u8, max_bytes: usize) ![]u8 {
-    const masked = try text_utils.maskSecrets(alloc, raw);
-    defer if (masked.ptr != raw.ptr) alloc.free(masked);
+    const masked = try text_utils.maskForDisplayOwned(alloc, raw);
+    defer alloc.free(masked);
     const encoded = try text_utils.encodeTerminalSafe(alloc, masked, max_bytes);
     return encoded.bytes;
 }

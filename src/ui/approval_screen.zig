@@ -803,9 +803,12 @@ fn walkReviewRowsRange(
         for (viewport.lines) |line| {
             var elision_text: [64]u8 = undefined;
             const text = try reviewLineText(line, &elision_text);
+            var mask_scratch: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(alloc);
+            defer mask_scratch.deinit();
+            const masked_text = try text_utils.maskForDisplay(mask_scratch.allocator(), text);
             var encoded = try text_utils.encodeTerminalSafe(
                 alloc,
-                text,
+                masked_text,
                 std.math.maxInt(usize),
             );
             defer encoded.deinit(alloc);
@@ -1504,4 +1507,36 @@ fn testFileRequest() permission_request.PermissionRequest {
             .scope = .workspace_files,
         },
     };
+}
+
+test "approval review rows mask secrets while canonical review stays intact" {
+    const alloc = std.testing.allocator;
+    const token = "ghp_" ++ text_utils.repeat("G", 36);
+    const before = try std.fmt.allocPrint(alloc, "password: hunter2\nDATABASE_URL=postgres://admin:urlPass@db/app\n", .{});
+    defer alloc.free(before);
+    const after = try std.fmt.allocPrint(alloc, "password: hunter3\nDATABASE_URL=postgres://admin:addedPass@db/app\n{s}\n", .{token});
+    defer alloc.free(after);
+    var review = try diff_mod.FileReview.init(alloc, before, after);
+    defer review.deinit(alloc);
+    const Collector = struct {
+        alloc: Allocator,
+        bytes: std.ArrayList(u8) = .empty,
+        fn visitRow(self: *@This(), _: diff_mod.ReviewLine, segment: []const u8, _: bool, _: usize) !void {
+            try self.bytes.appendSlice(self.alloc, segment);
+        }
+    };
+    var collector = Collector{ .alloc = alloc };
+    defer collector.bytes.deinit(alloc);
+    _ = try walkReviewRowsRange(alloc, .{ .full = &review }, 0, review.rowCount(), 200, &collector);
+    for ([_][]const u8{ "hunter2", "hunter3", "urlPass", "addedPass", "GGGGGG" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, collector.bytes.items, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, collector.bytes.items, "[redacted]") != null);
+    var viewport = try review.viewport(alloc, 0, review.rowCount());
+    defer viewport.deinit(alloc);
+    var canonical_has_secret = false;
+    for (viewport.lines) |line| {
+        if (std.mem.find(u8, line.text, "addedPass") != null) canonical_has_secret = true;
+    }
+    try std.testing.expect(canonical_has_secret);
 }

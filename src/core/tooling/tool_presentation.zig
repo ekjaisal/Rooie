@@ -124,7 +124,10 @@ fn subagentPreview(alloc: Allocator, raw: []const u8) Allocator.Error![]u8 {
     var buffer: [124]u8 = undefined;
     var len: usize = 0;
     var pending_space = false;
-    const source = raw[0..text_utils.utf8BackwardBoundary(raw, @min(raw.len, 16 * 1024))];
+    const bounded = raw[0..text_utils.utf8BackwardBoundary(raw, @min(raw.len, 16 * 1024))];
+    const masked_owned = try text_utils.maskForDisplayOwned(alloc, bounded);
+    defer alloc.free(masked_owned);
+    const source = masked_owned[0..text_utils.utf8BackwardBoundary(masked_owned, @min(masked_owned.len, 16 * 1024))];
     for (source) |byte| {
         if (std.ascii.isWhitespace(byte)) {
             pending_space = len > 0;
@@ -297,9 +300,10 @@ pub fn formatRunCommandPermissionLabel(
     var scratch_state = std.heap.ArenaAllocator.init(alloc);
     defer mem_utils.deinit_arena(scratch_state);
     const scratch = scratch_state.allocator();
+    const masked = try text_utils.maskForDisplay(scratch, command);
     const encoded = try text_utils.encodeTerminalSafe(
         scratch,
-        command,
+        masked,
         max_run_command_activity_bytes,
     );
     const suffix = try commandApprovalLabelSuffix(scratch, "shell", command);
@@ -368,11 +372,14 @@ pub fn formatRunCommandDetailBounded(
     max_encoded_bytes: usize,
 ) !?[]u8 {
     if (max_encoded_bytes == 0) return try alloc.dupe(u8, "");
-    if (workspace_root.len == 0 and containsUnresolvedAbsolutePath(command)) return null;
+    var scratch_state = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(scratch_state);
+    const masked_command = try text_utils.maskForDisplay(scratch_state.allocator(), command);
+    if (workspace_root.len == 0 and containsUnresolvedAbsolutePath(masked_command)) return null;
     const effective_max = @min(max_encoded_bytes, max_run_command_activity_source_bytes - 1);
     const projected_storage = try alloc.alloc(u8, effective_max + 1);
     defer alloc.free(projected_storage);
-    const projected = projectRunCommandActivitySource(command, workspace_root, projected_storage);
+    const projected = projectRunCommandActivitySource(masked_command, workspace_root, projected_storage);
     const encoded = try text_utils.encodeTerminalSafe(alloc, projected, effective_max);
     return encoded.bytes;
 }
@@ -554,10 +561,14 @@ pub fn formatPlainAction(alloc: Allocator, input: ToolActionInput) ![]const u8 {
     if (file_mutation_contract.isToolName(call.name)) {
         const spec = input.tool_registry.lookup(call.name) orelse
             return std.fmt.allocPrint(alloc, "Working: {s}", .{call.name});
+        var label_scratch: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(alloc);
+        defer mem_utils.deinit_arena(label_scratch);
+        const target = input.display_target orelse spec.label_arg_default;
+        const shown = try text_utils.maskForDisplay(label_scratch.allocator(), target);
         return std.fmt.allocPrint(
             alloc,
             "{s} {s}",
-            .{ spec.action_label, input.display_target orelse spec.label_arg_default },
+            .{ spec.action_label, shown },
         );
     }
     if (try formatRunCommandActivity(alloc, input.tool_registry, input.workspace_root, call)) |activity| {
@@ -585,10 +596,11 @@ pub fn formatPlainAction(alloc: Allocator, input: ToolActionInput) ![]const u8 {
     if (spec.executor_kind == .web_search) {
         return std.fmt.allocPrint(alloc, "{s} {s}", .{ presentation.action_label, try formatWebSearchActionDetail(scratch, args) });
     }
-    const value = input.display_target orelse
+    const raw_value = input.display_target orelse
         resolvedSkillName(call, presentation) orelse
         tool_dispatch.presentationLabelValue(presentation, args) orelse
         presentation.label_arg_default;
+    const value = try text_utils.maskForDisplay(scratch, raw_value);
     return std.fmt.allocPrint(alloc, "{s} {s}", .{ presentation.action_label, value });
 }
 
@@ -597,7 +609,8 @@ pub fn formatPermissionLabel(alloc: Allocator, registry: tool_dispatch.Registry,
     defer mem_utils.deinit_arena(scratch_state);
     const scratch = scratch_state.allocator();
     if (try runCommandCompatibilitySource(scratch, registry, call)) |source| {
-        return std.fmt.allocPrint(alloc, "{s} {s}", .{ source.tool.name, source.command });
+        const command = try text_utils.maskForDisplay(scratch, source.command);
+        return std.fmt.allocPrint(alloc, "{s} {s}", .{ source.tool.name, command });
     }
     const args = tool_args.parseToolArgsObject(scratch, call.arguments_json) catch {
         return try alloc.dupe(u8, call.name);
@@ -615,10 +628,12 @@ pub fn formatPermissionLabel(alloc: Allocator, registry: tool_dispatch.Registry,
             .{ call.name, spec.label_arg_default },
         );
     }
-    const value = tool_dispatch.toolLabelValue(spec.*, args) orelse return try alloc.dupe(u8, call.name);
+    const raw_value = tool_dispatch.toolLabelValue(spec.*, args) orelse return try alloc.dupe(u8, call.name);
+    const value = try text_utils.maskForDisplay(scratch, raw_value);
     if (spec.label_arg_kind == .command) {
-        const suffix = try commandApprovalLabelSuffix(scratch, call.name, value);
-        if (tool_args.optionalStringArg(args, "cwd")) |cwd| {
+        const suffix = try commandApprovalLabelSuffix(scratch, call.name, raw_value);
+        if (tool_args.optionalStringArg(args, "cwd")) |raw_cwd| {
+            const cwd = try text_utils.maskForDisplay(scratch, raw_cwd);
             return std.fmt.allocPrint(alloc, "{s} {s} @ {s}{s}", .{ call.name, value, cwd, suffix });
         }
         return std.fmt.allocPrint(alloc, "{s} {s}{s}", .{ call.name, value, suffix });
@@ -630,38 +645,56 @@ pub fn formatWebSearchActionDetail(alloc: Allocator, args: std.json.ObjectMap) !
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     var label_buf: [160]u8 = undefined;
-    const query = tool_args.optionalStringArg(args, "query") orelse "web";
+    const raw_query = tool_args.optionalStringArg(args, "query") orelse "web";
+    const query = try text_utils.maskForDisplayOwned(alloc, raw_query);
+    defer alloc.free(query);
     try out.writer.writeAll(text_utils.clippedLabel(&label_buf, query, 120));
-    try appendWebSearchDomains(&out.writer, "allowed", args.get("allowed_domains"));
-    try appendWebSearchDomains(&out.writer, "blocked", args.get("blocked_domains"));
+    try appendWebSearchDomains(&out.writer, alloc, "allowed", args.get("allowed_domains"));
+    try appendWebSearchDomains(&out.writer, alloc, "blocked", args.get("blocked_domains"));
     return try out.toOwnedSlice();
 }
 
 pub fn formatWebSearchProgressPlain(alloc: Allocator, progress: types.WebSearchProgress) ![]u8 {
     var query_buf: [160]u8 = undefined;
     return switch (progress) {
-        .query_started => |query| std.fmt.allocPrint(
-            alloc,
-            "Searching {s}",
-            .{text_utils.clippedLabel(&query_buf, query, 120)},
-        ),
-        .results_received => |entry| std.fmt.allocPrint(
-            alloc,
-            "Found {d} result{s} for {s}",
-            .{ entry.result_count, if (entry.result_count == 1) "" else "s", text_utils.clippedLabel(&query_buf, entry.query, 120) },
-        ),
+        .query_started => |raw_query| blk: {
+            const query = try text_utils.maskForDisplayOwned(alloc, raw_query);
+            defer alloc.free(query);
+            break :blk std.fmt.allocPrint(
+                alloc,
+                "Searching {s}",
+                .{text_utils.clippedLabel(&query_buf, query, 120)},
+            );
+        },
+        .results_received => |entry| blk: {
+            const query = try text_utils.maskForDisplayOwned(alloc, entry.query);
+            defer alloc.free(query);
+            break :blk std.fmt.allocPrint(
+                alloc,
+                "Found {d} result{s} for {s}",
+                .{ entry.result_count, if (entry.result_count == 1) "" else "s", text_utils.clippedLabel(&query_buf, query, 120) },
+            );
+        },
     };
 }
 
 pub fn formatWebFetchProgressPlain(alloc: Allocator, progress: types.WebFetchProgress) ![]u8 {
     var url_buf: [types.WebFetchCompletion.max_url_len]u8 = undefined;
     return switch (progress) {
-        .fetching => |url| std.fmt.allocPrint(alloc, "Fetching {s}", .{text_utils.clippedLabel(&url_buf, url, 96)}),
-        .converting => |url| std.fmt.allocPrint(alloc, "Converting {s}", .{text_utils.clippedLabel(&url_buf, url, 96)}),
+        .fetching => |url| blk: {
+            const shown = try text_utils.redactUrlForDisplay(alloc, url);
+            defer alloc.free(shown);
+            break :blk std.fmt.allocPrint(alloc, "Fetching {s}", .{text_utils.clippedLabel(&url_buf, shown, 96)});
+        },
+        .converting => |url| blk: {
+            const shown = try text_utils.redactUrlForDisplay(alloc, url);
+            defer alloc.free(shown);
+            break :blk std.fmt.allocPrint(alloc, "Converting {s}", .{text_utils.clippedLabel(&url_buf, shown, 96)});
+        },
     };
 }
 
-fn appendWebSearchDomains(writer: *std.Io.Writer, label: []const u8, value: ?std.json.Value) !void {
+fn appendWebSearchDomains(writer: *std.Io.Writer, alloc: Allocator, label: []const u8, value: ?std.json.Value) !void {
     const array = value orelse return;
     if (array != .array or array.array.items.len == 0) return;
     try writer.print(" | {s}: ", .{label});
@@ -673,9 +706,34 @@ fn appendWebSearchDomains(writer: *std.Io.Writer, label: []const u8, value: ?std
             try writer.writeAll("?");
             continue;
         }
-        try writer.writeAll(text_utils.clippedLabel(&domain_buf, item.string, 48));
+        const domain = try text_utils.maskForDisplayOwned(alloc, item.string);
+        defer alloc.free(domain);
+        try writer.writeAll(text_utils.clippedLabel(&domain_buf, domain, 48));
     }
     if (array.array.items.len > shown) try writer.print(" +{d}", .{array.array.items.len - shown});
+}
+
+test "command permission and activity previews mask secrets and control characters" {
+    const alloc = std.testing.allocator;
+    const command =
+        "curl -H 'Authorization: Bearer BearerSecret1234567890' " ++
+        "https://user:urlPass@example.com/?token=querySecret and token=ghp_" ++ text_utils.repeat("A", 36) ++
+        " echo \x1b[31mcontrol\x1b[0m";
+    const label = try formatRunCommandPermissionLabel(alloc, command);
+    defer alloc.free(label);
+    try std.testing.expect(std.mem.startsWith(u8, label, "shell.run "));
+    for ([_][]const u8{ "BearerSecret1234567890", "urlPass", "querySecret", "ghp_", "AAAAAA", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, label, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, label, "[redacted]") != null);
+    try std.testing.expect(std.mem.find(u8, label, "\\x1b") != null);
+
+    const detail = try formatRunCommandDetailBounded(alloc, command, "/workspace", 120);
+    defer alloc.free(detail.?);
+    for ([_][]const u8{ "BearerSecret1234567890", "urlPass", "querySecret", "ghp_", "AAAAAA", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, detail.?, secret) == null);
+    }
+    try std.testing.expect(detail.?.len <= 120);
 }
 
 fn commandApprovalLabelSuffix(alloc: Allocator, tool_name: []const u8, command: []const u8) ![]const u8 {

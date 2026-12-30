@@ -21,6 +21,7 @@
 const std = @import("std");
 const command_admission = @import("../../permissions/command_admission.zig");
 const managed_execution = @import("../../execution/managed_execution.zig");
+const execution_memory = @import("../execution_memory.zig");
 const permission_auto_classifier = @import("../../permissions/auto_classifier.zig");
 const types = @import("../../shared/types.zig");
 const shared_theme = @import("../../shared/theme.zig");
@@ -765,7 +766,11 @@ pub noinline fn startToolVisibleLifecycle(
 ) !bool {
     const activity_kind = activityKindForCall(arena, hooks.tool_registry, call);
     if (activity_kind == .ask) return false;
-    const redacted_arguments = try text_utils.maskSecrets(arena, call.arguments_json);
+    const redacted_arguments = try execution_memory.redactToolArgumentsJson(
+        arena,
+        call.name,
+        call.arguments_json,
+    );
     const activity_line = if (call.argument_integrity == .valid) try hooks.describe_tool_action(
         hooks.ctx,
         arena,
@@ -1231,7 +1236,12 @@ fn failureStatusDetail(
         .valid => {},
     }
     if (result.status_detail) |detail| {
-        if (!std.mem.eql(u8, detail, "preflight failed")) return detail;
+        if (!std.mem.eql(u8, detail, "preflight failed")) {
+            const masked = try text_utils.maskForDisplayOwned(arena, detail);
+            defer arena.free(masked);
+            const encoded = try text_utils.encodeTerminalSafeInline(arena, masked, 256);
+            return if (encoded.bytes.len == 0) "failed" else encoded.bytes;
+        }
         if (file_mutation_contract.isToolName(call.name) and
             std.mem.startsWith(u8, safe_result, call.name))
         {
@@ -1243,14 +1253,21 @@ fn failureStatusDetail(
                     std.mem.findScalar(u8, actionable, '\n') == null and
                     std.mem.findScalar(u8, actionable, '\r') == null)
                 {
-                    const masked = try text_utils.maskSecrets(arena, actionable);
+                    const masked = try text_utils.maskForDisplayOwned(arena, actionable);
+                    defer arena.free(masked);
                     const encoded = try text_utils.encodeTerminalSafeInline(arena, masked, 256);
                     return if (encoded.bytes.len == 0) detail else encoded.bytes;
                 }
             }
         }
-        if (safe_result.len == 0) return detail;
-        const masked = try text_utils.maskSecrets(arena, safe_result);
+        if (safe_result.len == 0) {
+            const masked = try text_utils.maskForDisplayOwned(arena, detail);
+            defer arena.free(masked);
+            const encoded = try text_utils.encodeTerminalSafeInline(arena, masked, 256);
+            return if (encoded.bytes.len == 0) "failed" else encoded.bytes;
+        }
+        const masked = try text_utils.maskForDisplayOwned(arena, safe_result);
+        defer arena.free(masked);
         const encoded = try text_utils.encodeTerminalSafeInline(arena, masked, 256);
         return if (encoded.bytes.len == 0) detail else encoded.bytes;
     }
@@ -1260,7 +1277,8 @@ fn failureStatusDetail(
         return null;
     }
     const detail = try mcpFailureEnvelopeText(arena, safe_result) orelse safe_result;
-    const masked_detail = try text_utils.maskSecrets(arena, detail);
+    const masked_detail = try text_utils.maskForDisplayOwned(arena, detail);
+    defer arena.free(masked_detail);
     const encoded = try text_utils.encodeTerminalSafeInline(arena, masked_detail, 256);
     return if (encoded.bytes.len == 0) null else encoded.bytes;
 }

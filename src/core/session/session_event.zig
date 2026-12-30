@@ -26,6 +26,7 @@ const types = @import("../shared/types.zig");
 const model_provider = @import("../config/model_provider.zig");
 const context_limits = @import("../config/context_limits.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
+const text_utils = @import("../shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -446,12 +447,44 @@ pub fn encodeConversationFrame(
         return rejectInvalidConversationEvent("envelope-header");
     }
     try validateConversationEventShape(envelope.event);
+    var work_state: std.heap.ArenaAllocator = .init(alloc);
+    defer work_state.deinit();
+    const work = work_state.allocator();
+    var encoded: std.Io.Writer.Allocating = .init(work);
+    try std.json.Stringify.value(envelope, .{}, &encoded.writer);
+    var parsed = std.json.parseFromSlice(std.json.Value, work, encoded.written(), .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidConversationFrame,
+    };
+    try maskJsonStrings(work, &parsed.value);
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-    try std.json.Stringify.value(envelope, .{}, &out.writer);
+    try std.json.Stringify.value(parsed.value, .{}, &out.writer);
     try out.writer.writeByte('\n');
     if (out.written().len > event_frame_max_bytes) return error.EventFrameTooLarge;
     return out.toOwnedSlice() catch return error.OutOfMemory;
+}
+
+fn maskJsonStrings(arena: Allocator, value: *std.json.Value) Allocator.Error!void {
+    switch (value.*) {
+        .string => |text| {
+            const masked = try text_utils.maskForDisplayOwned(arena, text);
+            value.* = .{ .string = masked };
+        },
+        .array => |*items| for (items.items) |*item| try maskJsonStrings(arena, item),
+        .object => |*fields| {
+            var masked_map: std.json.ObjectMap = .empty;
+            var iterator = fields.iterator();
+            while (iterator.next()) |entry| {
+                var field_value = entry.value_ptr.*;
+                try maskJsonStrings(arena, &field_value);
+                const masked_key = try text_utils.maskForDisplayOwned(arena, entry.key_ptr.*);
+                try masked_map.put(arena, masked_key, field_value);
+            }
+            value.* = .{ .object = masked_map };
+        },
+        else => {},
+    }
 }
 
 pub fn decodeConversationFrame(
@@ -738,6 +771,31 @@ pub const RecoveryCheckpointSet = struct {
 };
 
 pub const RecoveryCheckpointCleared = struct {};
+
+test "conversation frames mask secrets and remain valid JSON" {
+    const alloc = std.testing.allocator;
+    const token = "ghp_" ++ text_utils.repeat("D", 36);
+    const text = try std.fmt.allocPrint(
+        alloc,
+        "\x1b\npassword: \"hunter2\"\nhttps://user:urlPass@example.com/x {s} Cookie: sid=\"cookieSecret\"",
+        .{token},
+    );
+    defer alloc.free(text);
+    const frame = try encodeConversationFrame(alloc, .{
+        .seq = 1,
+        .timestamp_ms = 1,
+        .event = .{ .user = .{ .text = text } },
+    });
+    defer alloc.free(frame);
+    for ([_][]const u8{ "hunter2", "cookieSecret", "urlPass", "DDDDDD", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, frame, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, frame, "[redacted]") != null);
+    var decoded = try decodeConversationFrame(alloc, frame);
+    defer decoded.deinit();
+    try std.testing.expect(decoded.value.event == .user);
+    try std.testing.expect(std.mem.find(u8, decoded.value.event.user.text, "hunter2") == null);
+}
 
 fn fuzzConversationFrame(_: void, smith: *std.testing.Smith) !void {
     var buffer: [4096]u8 = undefined;

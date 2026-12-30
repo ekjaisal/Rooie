@@ -24,6 +24,7 @@ const display_width = @import("../core/shared/display_width.zig");
 const io_mod = @import("../core/shared/io.zig");
 const text_utils = @import("../core/shared/text_utils.zig");
 const tool_result_display = @import("../core/tooling/tool_result_display.zig");
+const execution_memory = @import("../core/agent/execution_memory.zig");
 const command_output_content = @import("../core/tooling/command_output_content.zig");
 const command_replay_store = @import("../core/session/command_replay_store.zig");
 const result_store = @import("../core/session/result_store.zig");
@@ -1989,9 +1990,12 @@ fn storedResultFallbackBytes(
         .prefix = styled_prefix,
         .line_suffix = styles.reset_style,
     };
+    const raw_preview = tool_result_display.contentForDisplay(stored.preview orelse "");
+    const masked_preview = try text_utils.maskForDisplayOwned(alloc, raw_preview);
+    defer alloc.free(masked_preview);
     try terminal_safe.append(
         &out.writer,
-        tool_result_display.contentForDisplay(stored.preview orelse ""),
+        masked_preview,
     );
     try terminal_safe.finish(&out.writer);
     if (!terminal_safe.line_start) try out.writer.writeByte('\n');
@@ -3035,10 +3039,12 @@ fn appendTerminalSafeToolOutputInterruptible(
     checkpoint: ?*BuildCheckpoint,
 ) !void {
     if (raw.len == 0) return;
+    const masked = try text_utils.maskForDisplayOwned(alloc, raw);
+    defer alloc.free(masked);
     var encoded: std.Io.Writer.Allocating = .init(alloc);
     defer encoded.deinit();
     var encoder = TerminalSafeIndentedWriter{ .prefix = "" };
-    try encoder.append(&encoded.writer, raw);
+    try encoder.append(&encoded.writer, masked);
     try encoder.finish(&encoded.writer);
     const bytes = encoded.written();
     const ends_with_newline = std.mem.endsWith(u8, bytes, "\n");
@@ -3117,7 +3123,14 @@ fn appendFullSemanticArguments(
     cols: u16,
     checkpoint: ?*BuildCheckpoint,
 ) !bool {
-    const arguments_json = detail.arguments_json orelse return false;
+    const raw_arguments_json = detail.arguments_json orelse return false;
+    const masked_arguments = try execution_memory.redactToolArgumentsJson(
+        alloc,
+        detail.tool_name,
+        raw_arguments_json,
+    );
+    defer alloc.free(masked_arguments);
+    const arguments_json = masked_arguments;
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, arguments_json, .{}) catch {
         var fallback: std.Io.Writer.Allocating = .init(alloc);
         defer fallback.deinit();
@@ -3499,9 +3512,10 @@ fn appendPermanentCommandUnavailableToWriter(
 }
 
 fn appendTerminalSafeIndented(writer: *std.Io.Writer, alloc: Allocator, raw: []const u8) !void {
-    _ = alloc;
+    const masked = try text_utils.maskForDisplayOwned(alloc, raw);
+    defer alloc.free(masked);
     var stream = TerminalSafeIndentedWriter{};
-    try stream.append(writer, raw);
+    try stream.append(writer, masked);
     try stream.finish(writer);
     if (!stream.line_start) try writer.writeByte('\n');
 }

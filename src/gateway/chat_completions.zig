@@ -102,6 +102,16 @@ fn stream(raw: ?*anyopaque, alloc: Allocator, request: streams.ModelRequest) !st
         result.deinit(alloc);
         return err;
     };
+    if (result == .completed) {
+        if (result.completed.completion.provider_failure_detail) |detail| {
+            const redacted = codec.redact_error_detail(alloc, detail, token orelse "") catch |err| {
+                result.deinit(alloc);
+                return err;
+            };
+            alloc.free(@constCast(detail));
+            result.completed.completion.provider_failure_detail = redacted;
+        }
+    }
     return result;
 }
 
@@ -231,8 +241,8 @@ fn post(alloc: Allocator, definition: *const definitions.Definition, request: st
             else => return err,
         };
         errdefer alloc.free(detail);
-        if (token) |value| {
-            const redacted = try codec.redact_error_detail(alloc, detail, value);
+        {
+            const redacted = try codec.redact_error_detail(alloc, detail, token orelse "");
             alloc.free(detail);
             detail = redacted;
         }

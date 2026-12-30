@@ -21,6 +21,7 @@
 const std = @import("std");
 const io_mod = @import("io.zig");
 const profile_paths = @import("profile_paths.zig");
+const text_utils = @import("text_utils.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -138,9 +139,15 @@ const TraceLine = struct {
     noinline fn end(line: *TraceLine) void {
         defer line.out.deinit();
         if (line.failed) return;
+        var mask_arena_state: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+        defer mask_arena_state.deinit();
+        const masked = text_utils.maskForDisplay(
+            mask_arena_state.allocator(),
+            line.out.written(),
+        ) catch line.out.written();
         var safe: std.Io.Writer.Allocating = .init(std.heap.c_allocator);
         defer safe.deinit();
-        writeTerminalSafeTraceLine(&safe.writer, line.out.written()) catch return;
+        writeTerminalSafeTraceLine(&safe.writer, masked) catch return;
         safe.writer.writeByte('\n') catch return;
         writeLine(safe.written());
     }
@@ -508,4 +515,34 @@ fn readFileForTest(alloc: Allocator, path: []const u8) ![]u8 {
     var file = try std.Io.Dir.openFileAbsolute(zio, path, .{});
     defer file.close(zio);
     return io_mod.readFileToEnd(alloc, &file, 8192);
+}
+
+test "trace events mask secrets, cookie values, urls and control characters" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpRoot(alloc, tmp);
+    defer alloc.free(root);
+    const path = try tmpPath(alloc, root, "trace.log");
+    defer alloc.free(path);
+    try configureForTest(alloc, path);
+    defer resetForTest();
+    const token = "ghp_" ++ text_utils.repeat("B", 36);
+    const line = try std.fmt.allocPrint(
+        alloc,
+        "password: \"hunter2\" url=https://user:urlPass@example.com/x token={s} esc=\x1b[31mred\x1b[0m Cookie: access_token=\"cookieSecret\"",
+        .{token},
+    );
+    defer alloc.free(line);
+    logf("test", "{s}", .{line});
+    eventf("agent", "route_failure", .{}, "detail={s}", .{"{\"password\":\"opaquePassword\",\"max_tokens\":4096}"});
+    const content = try readFileForTest(alloc, path);
+    defer alloc.free(content);
+    for ([_][]const u8{ "hunter2", "cookieSecret", "urlPass", "BBBBBB", "opaquePassword", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, content, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, content, "[redacted]") != null);
+    try std.testing.expect(std.mem.find(u8, content, "\\x1b") != null);
+    try std.testing.expect(std.mem.find(u8, content, "event=route_failure") != null);
+    try std.testing.expect(std.mem.find(u8, content, "4096") != null);
 }

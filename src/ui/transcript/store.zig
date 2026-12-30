@@ -22,6 +22,7 @@ const std = @import("std");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const shared_theme = @import("../../core/shared/theme.zig");
 const io_mod = @import("../../core/shared/io.zig");
+const text_utils = @import("../../core/shared/text_utils.zig");
 const types = @import("../../core/shared/types.zig");
 const command_output_content = @import("../../core/tooling/command_output_content.zig");
 const command_output_runtime = @import("command_output_runtime.zig");
@@ -1111,7 +1112,9 @@ pub fn appendPinnedToolStatusAtomic(
         shadow.retention_prefix_trims = self.retention_prefix_trims orelse &rewrite_trims;
     }
     defer shadow.deinit(alloc);
-    const owned = try alloc.dupe(u8, text);
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    const owned = try alloc.dupe(u8, masked);
     var handed_off = false;
     errdefer if (!handed_off) alloc.free(owned);
     const entry_id = try appendRawBytesEntryClassified(
@@ -1153,7 +1156,14 @@ fn appendSemanticNoticeEntry(
     pending_replacement: bool,
 ) !u32 {
     std.debug.assert(notice.body.len > 0);
-    const owned = try types.dupeSemanticNotice(alloc, notice);
+    const masked_body = try text_utils.maskForDisplayOwned(alloc, notice.body);
+    defer alloc.free(masked_body);
+    const masked_topic = try text_utils.maskForDisplayOwned(alloc, notice.topic);
+    defer alloc.free(masked_topic);
+    var safe_notice = notice;
+    safe_notice.body = masked_body;
+    safe_notice.topic = masked_topic;
+    const owned = try types.dupeSemanticNotice(alloc, safe_notice);
     errdefer types.freeSemanticNotice(alloc, owned);
     const entry_id = self.next_entry_id;
     try self.entries.append(alloc, .{ .semantic_notice = .{
@@ -1301,6 +1311,9 @@ pub fn writeRecordedTranscriptClassifiedAtomic(
     class: RawEntryClass,
 ) !u32 {
     std.debug.assert(text.len > 0);
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    if (masked.len == 0) return 0;
     try self.assertCanMutateTranscript();
     var shadow = try cloneRecordedMutationState(self, alloc);
     var rewrite_trims: std.ArrayList(RetentionPrefixTrim) = .empty;
@@ -1309,8 +1322,8 @@ pub fn writeRecordedTranscriptClassifiedAtomic(
         shadow.retention_prefix_trims = self.retention_prefix_trims orelse &rewrite_trims;
     }
     defer shadow.deinit(alloc);
-    try shadow.writeTranscriptBytes(alloc, metrics, text, true);
-    const owned = try alloc.dupe(u8, text);
+    try shadow.writeTranscriptBytes(alloc, metrics, masked, true);
+    const owned = try alloc.dupe(u8, masked);
     var handed_off = false;
     errdefer if (!handed_off) alloc.free(owned);
     const entry_id = try appendRawBytesEntryClassified(
@@ -1345,13 +1358,15 @@ pub fn writeRecordedCommandOutputChunkAtomic(
     text: []const u8,
 ) !?u32 {
     std.debug.assert(text.len > 0);
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
     try self.assertCanMutateTranscript();
     var mutation = try command_output_runtime.prepareCommandOutputMutation(
         self,
         alloc,
         lifecycle_id,
         stream,
-        text,
+        masked,
         true,
     );
     defer mutation.deinit(alloc);
@@ -1363,7 +1378,7 @@ pub fn writeRecordedCommandOutputChunkAtomic(
             styles,
             lifecycle_id,
             stream,
-            text,
+            masked,
             true,
             &mutation,
         );
@@ -1380,7 +1395,7 @@ pub fn writeRecordedCommandOutputChunkAtomic(
         retention_changed = try reserveNewCommandOutputAdmission(
             &shadow,
             alloc,
-            command_output_runtime.commandOutputAdmissionBytes(text),
+            command_output_runtime.commandOutputAdmissionBytes(masked),
         );
     }
     const entry_id = try command_output_runtime.applyPreparedCommandOutputMutation(
@@ -1390,7 +1405,7 @@ pub fn writeRecordedCommandOutputChunkAtomic(
         styles,
         lifecycle_id,
         stream,
-        text,
+        masked,
         true,
         &mutation,
     );
@@ -2455,17 +2470,20 @@ pub fn appendRawTranscriptEntryClassified(
     class: RawEntryClass,
 ) !u32 {
     std.debug.assert(text.len > 0);
-    if (hasCommittedRetentionSource(self) and retainedStructuredBytes(self) +| text.len > self.max_retained_transcript_bytes) {
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    if (masked.len == 0) return 0;
+    if (hasCommittedRetentionSource(self) and retainedStructuredBytes(self) +| masked.len > self.max_retained_transcript_bytes) {
         var shadow = try cloneRecordedMutationState(self, alloc);
         defer shadow.deinit(alloc);
         var trims: std.ArrayList(RetentionPrefixTrim) = .empty;
         defer trims.deinit(alloc);
         if (comptime @hasField(@TypeOf(shadow), "retention_prefix_trims")) shadow.retention_prefix_trims = &trims;
-        const id = try appendRawTranscriptEntryClassified(&shadow, alloc, text, class);
+        const id = try appendRawTranscriptEntryClassified(&shadow, alloc, masked, class);
         try commitAuthoritativeRecordedMutationState(self, &shadow, alloc, "raw_transcript_retention", .preserve_same_epoch);
         return id;
     }
-    const dup = try alloc.dupe(u8, text);
+    const dup = try alloc.dupe(u8, masked);
     var entry_owns_dup = false;
     errdefer if (!entry_owns_dup) alloc.free(dup);
     const entry_id = self.next_entry_id;
@@ -2482,13 +2500,13 @@ pub fn appendRawTranscriptEntryClassified(
     _ = try appendCappedWithinCapacity(
         &self.transcript,
         alloc,
-        text,
+        masked,
         self.max_transcript_bytes,
         &self.replaceable_last_line,
         &self.replaceable_start,
     );
     self.replaceable_last_line = false;
-    _ = self.advanceCursor(text);
+    _ = self.advanceCursor(masked);
     requestTranscriptPaintFrom(self, entry_id);
     rollback_entry = false;
     try enforceStructuredRetention(self, alloc, entry_id);
@@ -2510,7 +2528,9 @@ pub fn updateRawBytesEntry(
     }
     const idx = match_idx orelse return false;
     try self.assertCanMutateTranscript();
-    const new_dup = try alloc.dupe(u8, new_bytes);
+    const masked = try text_utils.maskForDisplayOwned(alloc, new_bytes);
+    defer alloc.free(masked);
+    const new_dup = try alloc.dupe(u8, masked);
     var committed = false;
     errdefer if (!committed) alloc.free(new_dup);
     const old_bytes = self.entries.items[idx].raw_bytes.bytes;
@@ -2530,7 +2550,7 @@ pub fn updateRawBytesEntry(
     alloc.free(old_bytes);
     committed = true;
     if (idx == self.entries.items.len - 1) {
-        self.replaceable_start = self.transcript.items.len - new_bytes.len;
+        self.replaceable_start = self.transcript.items.len - masked.len;
         self.replaceable_last_line = true;
     } else {
         self.replaceable_last_line = false;
@@ -2829,9 +2849,12 @@ fn commitAssistantStreamChunkFast(
     metrics: *Metrics,
     text: []const u8,
 ) !?AssistantStreamAdmission {
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    const safe_text = masked;
     const retained = retainedStructuredBytes(self);
     if (retained > self.max_retained_transcript_bytes or
-        text.len > self.max_retained_transcript_bytes - retained)
+        safe_text.len > self.max_retained_transcript_bytes - retained)
     {
         return null;
     }
@@ -2843,19 +2866,19 @@ fn commitAssistantStreamChunkFast(
     var pending_segments: AssistantTurnSegments = .{};
     defer pending_segments.deinit(alloc);
     if (tail_segments) |segments| {
-        try segments.text.ensureUnusedCapacity(alloc, text.len);
+        try segments.text.ensureUnusedCapacity(alloc, safe_text.len);
     } else {
-        try pending_segments.text.appendSlice(alloc, text);
+        try pending_segments.text.appendSlice(alloc, safe_text);
         try self.entries.ensureUnusedCapacity(alloc, 1);
     }
     const transcript_capacity = @min(
         self.max_transcript_bytes,
-        self.transcript.items.len +| text.len,
+        self.transcript.items.len +| safe_text.len,
     );
     try self.transcript.ensureTotalCapacity(alloc, transcript_capacity);
-    try self.writeTranscriptBytesFrom(alloc, metrics, text, true, entry_id);
+    try self.writeTranscriptBytesFrom(alloc, metrics, safe_text, true, entry_id);
     if (tail_segments) |segments| {
-        segments.text.appendSliceAssumeCapacity(text);
+        segments.text.appendSliceAssumeCapacity(safe_text);
     } else {
         self.entries.appendAssumeCapacity(.{ .assistant_turn = .{
             .id = entry_id,
@@ -2878,13 +2901,16 @@ fn streamAssistantChunkUncommitted(
     text: []const u8,
     prefix_trims: *std.ArrayList(RetentionPrefixTrim),
 ) !AssistantStreamAdmission {
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    const safe_text = masked;
     const entry_id = if (tailAssistantSegments(self) != null)
         self.entries.items[self.entries.items.len - 1].id()
     else
         self.next_entry_id;
-    try self.writeTranscriptBytesFrom(alloc, metrics, text, true, entry_id);
+    try self.writeTranscriptBytesFrom(alloc, metrics, safe_text, true, entry_id);
     if (tailAssistantSegments(self)) |segments| {
-        try segments.text.appendSlice(alloc, text);
+        try segments.text.appendSlice(alloc, safe_text);
         const retention_changed = try enforceStructuredRetentionWithTrims(
             self,
             alloc,
@@ -2899,7 +2925,7 @@ fn streamAssistantChunkUncommitted(
     }
     var segments: AssistantTurnSegments = .{};
     errdefer segments.deinit(alloc);
-    try segments.text.appendSlice(alloc, text);
+    try segments.text.appendSlice(alloc, safe_text);
     try self.entries.append(alloc, .{ .assistant_turn = .{
         .id = entry_id,
         .created_at_ms = io_mod.milliTimestamp(),
@@ -3501,19 +3527,22 @@ pub fn replaceTrailingTranscriptLine(self: anytype, alloc: Allocator, metrics: *
 
 pub fn appendReplaceableTranscriptLineSilent(self: anytype, alloc: Allocator, text: []const u8) !u32 {
     if (text.len == 0) return 0;
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    if (masked.len == 0) return 0;
     try self.assertCanMutateTranscript();
     self.transcript_cache_origin_untrimmed = false;
     const appended = try appendCappedWithinCapacity(
         &self.transcript,
         alloc,
-        text,
+        masked,
         self.max_transcript_bytes,
         &self.replaceable_last_line,
         &self.replaceable_start,
     );
     self.replaceable_start = self.transcript.items.len - appended;
     self.replaceable_last_line = true;
-    const dup = try alloc.dupe(u8, text);
+    const dup = try alloc.dupe(u8, masked);
     var handed_off = false;
     errdefer if (!handed_off) alloc.free(dup);
     const entry_id = try appendRawBytesEntry(self, alloc, dup);
@@ -3531,13 +3560,15 @@ pub fn appendReplaceableTranscriptLineSilentClassified(self: anytype, alloc: All
 pub fn replaceTrailingTranscriptLineSilent(self: anytype, alloc: Allocator, text: []const u8) !bool {
     if (!self.replaceable_last_line or text.len == 0) return false;
     if (self.replaceable_start > self.transcript.items.len) return false;
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
     try self.assertCanMutateTranscript();
     self.transcript_cache_origin_untrimmed = false;
     self.transcript.items.len = self.replaceable_start;
     _ = try appendCappedWithinCapacity(
         &self.transcript,
         alloc,
-        text,
+        masked,
         self.max_transcript_bytes,
         &self.replaceable_last_line,
         &self.replaceable_start,
@@ -3546,7 +3577,7 @@ pub fn replaceTrailingTranscriptLineSilent(self: anytype, alloc: Allocator, text
         const tail = &self.entries.items[self.entries.items.len - 1];
         if (tail.* == .raw_bytes) {
             const old = tail.raw_bytes.bytes;
-            const new_bytes = try alloc.dupe(u8, text);
+            const new_bytes = try alloc.dupe(u8, masked);
             alloc.free(old);
             tail.raw_bytes.bytes = new_bytes;
             try enforceStructuredRetention(self, alloc, tail.raw_bytes.id);

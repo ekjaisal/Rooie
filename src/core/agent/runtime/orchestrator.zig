@@ -3239,8 +3239,10 @@ fn disableFastRouteAfterFailure(
     return true;
 }
 
-fn routeFailureDetail(completion: types.ModelCompletion) []const u8 {
-    return if (completion.provider_failure_detail) |detail| debug_trace.preview(detail, 240) else "";
+fn routeFailureDetail(completion: types.ModelCompletion, buf: *[512]u8) []const u8 {
+    const detail = completion.provider_failure_detail orelse return "";
+    const masked = text_utils.maskSecretsInto(buf, detail);
+    return debug_trace.preview(masked, 240);
 }
 
 fn isTerminalProviderExecutedCompletion(completion: types.ModelCompletion) bool {
@@ -3671,8 +3673,8 @@ fn prepareExternalFailureDiagnostic(
         null;
     defer if (owned_source) |source| alloc.free(source);
     const source = owned_source orelse if (trimmed.len > 0) trimmed else fallback;
-    const masked = try text_utils.maskSecrets(alloc, source);
-    defer if (masked.ptr != source.ptr) alloc.free(masked);
+    const masked = try text_utils.maskForDisplayOwned(alloc, source);
+    defer alloc.free(masked);
     var encoded = try text_utils.encodeTerminalSafe(
         alloc,
         masked,
@@ -3733,6 +3735,7 @@ fn traceRouteFailure(
         "error"
     else
         return;
+    var detail_buf: [512]u8 = undefined;
     debug_trace.eventf(
         "agent",
         "route_failure",
@@ -3748,7 +3751,7 @@ fn traceRouteFailure(
             if (stream_ctx.saw_visible_text or completionContentBytes(completion) > 0) "true" else "false",
             if (stream_ctx.saw_tool_start) "true" else "false",
             if (retry) "true" else "false",
-            routeFailureDetail(completion),
+            routeFailureDetail(completion, &detail_buf),
         },
     );
 }

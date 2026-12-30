@@ -2580,11 +2580,19 @@ fn promptCliPermissionApproval(
     label: []const u8,
 ) !PermissionApprovalPromptResult {
     if (!cliContextPermissionPromptAllowed(ctx)) return .unavailable;
+    const masked = try text_utils.maskForDisplayOwned(ctx.alloc, label);
+    defer ctx.alloc.free(masked);
+    var encoded = try text_utils.encodeTerminalSafe(
+        ctx.alloc,
+        masked,
+        diff_mod.max_encoded_label_bytes,
+    );
+    defer encoded.deinit(ctx.alloc);
     return try ctx.deps.permission_approval_prompt(
         ctx.deps.permission_approval_prompt_ctx,
         ctx.deps.stderr_ctx,
         ctx.deps.write_stderr,
-        label,
+        encoded.bytes,
         ctx,
         notifyAskPermissionAttention,
     );
@@ -3451,7 +3459,9 @@ fn pushDiffBlock(raw_ctx: *anyopaque, payload: agent_runtime.DiffEntryPayload) !
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     if (ctx.presenter) |presenter| return presenter.pushDiffBlock(payload);
     defer diff_mod.freeDiffEntryPayload(std.heap.c_allocator, payload);
-    try ctx.writeStderr(payload.preview);
+    const masked = try text_utils.maskForDisplayOwned(ctx.alloc, payload.preview);
+    defer ctx.alloc.free(masked);
+    try ctx.writeStderr(masked);
 }
 
 fn pushCommandOutputComplete(raw_ctx: *anyopaque, _: ?types.ToolLifecycleId) !void {

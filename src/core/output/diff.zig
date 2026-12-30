@@ -1016,6 +1016,11 @@ fn appendDiffRenderLine(
     const line_style = previewLineStyle(line.op, styles);
     const marker_style = previewMarkerStyle(line.op, styles);
     const accent = marker_style.len != 0;
+    var mask_arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer mask_arena_state.deinit();
+    const masked = try text_utils.maskForDisplay(mask_arena_state.allocator(), line.text);
+    var encoded = try text_utils.encodeTerminalSafe(alloc, masked, std.math.maxInt(usize));
+    defer encoded.deinit(alloc);
     try out.appendSlice(alloc, line_style);
     try out.appendSlice(alloc, "  │ ");
     if (accent) try out.appendSlice(alloc, marker_style);
@@ -1024,7 +1029,7 @@ fn appendDiffRenderLine(
     try out.append(alloc, previewLineSign(line.op));
     if (accent) try out.appendSlice(alloc, line_style);
     try out.append(alloc, ' ');
-    try out.appendSlice(alloc, line.text);
+    try out.appendSlice(alloc, encoded.bytes);
     try out.appendSlice(alloc, styles.reset);
     try out.append(alloc, '\n');
 }
@@ -1749,4 +1754,36 @@ fn appendTrailingNewlineMarker(
     } else {
         try new_lines.append(alloc, trailing_newline_added_marker);
     }
+}
+
+test "formatted file diff previews mask secrets and escape controls" {
+    const alloc = std.testing.allocator;
+    const token = "ghp_" ++ text_utils.repeat("H", 36);
+    const text = try std.fmt.allocPrint(
+        alloc,
+        "password: \"hunter2\" token={s} https://user:urlPass@example.com/x \x1b[31m",
+        .{token},
+    );
+    defer alloc.free(text);
+    const lines = [_]PreviewLine{.{ .op = .addition, .new_line = 1, .text = text }};
+    const preview = FileChangePreview{
+        .path = "config.yml",
+        .lines = &lines,
+        .additions = 1,
+        .deletions = 0,
+        .truncated = false,
+    };
+    const styles = FormatStyles{
+        .added_fg = "",
+        .removed_fg = "",
+        .context_fg = "",
+        .reset = "",
+    };
+    const out = try formatFileChangePreview(alloc, preview, styles);
+    defer alloc.free(out);
+    for ([_][]const u8{ "hunter2", "HHHHHH", "urlPass", "\x1b" }) |needle| {
+        try std.testing.expect(std.mem.find(u8, out, needle) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, out, "[redacted]") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\\x1b") != null);
 }

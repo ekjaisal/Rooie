@@ -27,9 +27,11 @@ const debug_trace = @import("../core/shared/debug_trace.zig");
 const http_pool = @import("../core/shared/http_pool.zig");
 const io_mod = @import("../core/shared/io.zig");
 const mem_utils = @import("../core/shared/mem_utils.zig");
+const text_utils = @import("../core/shared/text_utils.zig");
 const types = @import("../core/shared/types.zig");
 const atomic_value = @import("../core/mcp/atomic_value.zig");
 const json_comparison = @import("../core/shared/json_comparison.zig");
+const protocol = @import("chat_completions_protocol.zig");
 const sse = @import("sse.zig");
 
 pub fn isRetryableGatewayError(err: anyerror) bool {
@@ -1405,6 +1407,7 @@ fn streamGatewayCompletionCoreWithOptions(
             expected_provider_tool_name,
             request.content_capture_limit,
             active_connected_watch,
+            request.api_key,
         ) catch |err| {
             debug_trace.eventf("gateway", "sse_consume_error", trace_ctx, "attempt={d} err={s}", .{ attempt + 1, @errorName(err) });
             return @as(anyerror!StreamResult, connectedIoFailureWithWatch(
@@ -2454,9 +2457,16 @@ fn clippedDupe(alloc: std.mem.Allocator, text: []const u8, max_bytes: usize) ![]
     return try alloc.dupe(u8, clipped);
 }
 
-fn replaceProviderFailureDetail(alloc: std.mem.Allocator, current: *?[]u8, text: []const u8) !void {
+fn replaceProviderFailureDetail(
+    alloc: std.mem.Allocator,
+    current: *?[]u8,
+    text: []const u8,
+    credential: ?[]const u8,
+) !void {
     if (text.len == 0) return;
-    const owned = try clippedDupe(alloc, text, provider_failure_detail_max_bytes);
+    const redacted = try protocol.redact_error_detail(alloc, text, credential orelse "");
+    defer alloc.free(redacted);
+    const owned = try clippedDupe(alloc, redacted, provider_failure_detail_max_bytes);
     if (owned.len == 0) {
         alloc.free(owned);
         return;
@@ -2469,10 +2479,11 @@ fn replaceProviderFailureMessage(
     alloc: std.mem.Allocator,
     current: *?[]u8,
     text: []const u8,
+    credential: ?[]const u8,
 ) !void {
     const combined = try std.fmt.allocPrint(alloc, "provider_error: {s}", .{text});
     defer alloc.free(combined);
-    try replaceProviderFailureDetail(alloc, current, combined);
+    try replaceProviderFailureDetail(alloc, current, combined, credential);
 }
 
 fn jsonValueString(value: std.json.Value) ?[]const u8 {
@@ -2520,6 +2531,7 @@ fn captureProviderFailureObject(
     current: *?[]u8,
     object: std.json.ObjectMap,
     include_type: bool,
+    credential: ?[]const u8,
 ) !bool {
     const code = if (object.get("code")) |value|
         jsonValueString(value)
@@ -2532,7 +2544,7 @@ fn captureProviderFailureObject(
         if (message) |message_text| {
             const combined = try std.fmt.allocPrint(alloc, "{s}: {s}", .{ code_text, message_text });
             defer alloc.free(combined);
-            try replaceProviderFailureDetail(alloc, current, combined);
+            try replaceProviderFailureDetail(alloc, current, combined, credential);
             return true;
         }
     }
@@ -2540,45 +2552,50 @@ fn captureProviderFailureObject(
     for (&message_keys) |key| {
         if (object.get(key)) |value| {
             if (jsonValueString(value)) |text| {
-                try replaceProviderFailureMessage(alloc, current, text);
+                try replaceProviderFailureMessage(alloc, current, text, credential);
                 return true;
             }
         }
     }
     if (code) |code_text| {
-        try replaceProviderFailureDetail(alloc, current, code_text);
+        try replaceProviderFailureDetail(alloc, current, code_text, credential);
         return true;
     }
     return false;
 }
 
-fn captureProviderFailureDetail(alloc: std.mem.Allocator, current: *?[]u8, root: std.json.Value) !void {
+fn captureProviderFailureDetail(
+    alloc: std.mem.Allocator,
+    current: *?[]u8,
+    root: std.json.Value,
+    credential: ?[]const u8,
+) !void {
     if (root != .object or current.* != null) return;
-    if (try captureProviderFailureObject(alloc, current, root.object, false)) return;
+    if (try captureProviderFailureObject(alloc, current, root.object, false, credential)) return;
     if (root.object.get("error")) |value| {
         if (jsonValueString(value)) |text| {
-            try replaceProviderFailureMessage(alloc, current, text);
+            try replaceProviderFailureMessage(alloc, current, text, credential);
             return;
         }
         if (value == .object) {
-            if (try captureProviderFailureObject(alloc, current, value.object, true)) return;
+            if (try captureProviderFailureObject(alloc, current, value.object, true, credential)) return;
             const rendered = try stringifyJsonValueOwned(alloc, value);
             defer alloc.free(rendered);
-            try replaceProviderFailureDetail(alloc, current, rendered);
+            try replaceProviderFailureDetail(alloc, current, rendered, credential);
             return;
         }
     }
     if (root.object.get("providerError")) |value| {
         if (jsonValueString(value)) |text| {
-            try replaceProviderFailureMessage(alloc, current, text);
+            try replaceProviderFailureMessage(alloc, current, text, credential);
             return;
         }
         if (value == .object) {
-            if (try captureProviderFailureObject(alloc, current, value.object, true)) return;
+            if (try captureProviderFailureObject(alloc, current, value.object, true, credential)) return;
         }
         const rendered = try stringifyJsonValueOwned(alloc, value);
         defer alloc.free(rendered);
-        try replaceProviderFailureDetail(alloc, current, rendered);
+        try replaceProviderFailureDetail(alloc, current, rendered, credential);
     }
 }
 
@@ -2680,10 +2697,11 @@ fn parseSseFinishEvent(
     alloc: std.mem.Allocator,
     root: std.json.Value,
     provider_failure_detail: *?[]u8,
+    credential: ?[]const u8,
 ) !SseFinishEvent {
     const finish_reason = try parseSseFinishReason(root);
     if (finish_reason == .provider_error) {
-        try captureProviderFailureDetail(alloc, provider_failure_detail, root);
+        try captureProviderFailureDetail(alloc, provider_failure_detail, root, credential);
     }
     return .{
         .finish_reason = finish_reason,
@@ -2914,7 +2932,7 @@ fn consumeSseStream(
     on_tool_start: ?ToolStartCallback,
     cancel_flag: *std.atomic.Value(bool),
 ) !types.ModelCompletion {
-    return consumeSseStreamTraced(alloc, reader, callback_ctx, on_content_chunk, on_tool_start, null, null, cancel_flag, null, null, null, null);
+    return consumeSseStreamTraced(alloc, reader, callback_ctx, on_content_chunk, on_tool_start, null, null, cancel_flag, null, null, null, null, null);
 }
 
 pub fn consumeGatewaySseStream(
@@ -2940,6 +2958,7 @@ pub fn consumeGatewaySseStream(
         null,
         content_capture_limit,
         null,
+        null,
     );
 }
 
@@ -2956,8 +2975,9 @@ fn consumeSseStreamTraced(
     expected_provider_tool_name: ?[]const u8,
     content_capture_limit: ?usize,
     progress_watch: ?*ConnectedRequestWatch,
+    credential: ?[]const u8,
 ) !types.ModelCompletion {
-    return consumeSseStreamTracedBounded(alloc, reader, callback_ctx, on_content_chunk, on_tool_start, on_reasoning_chunk, on_tool_input_chunk, cancel_flag, resolved_model_trace, expected_provider_tool_name, content_capture_limit, progress_watch, max_sse_aggregate_bytes);
+    return consumeSseStreamTracedBounded(alloc, reader, callback_ctx, on_content_chunk, on_tool_start, on_reasoning_chunk, on_tool_input_chunk, cancel_flag, resolved_model_trace, expected_provider_tool_name, content_capture_limit, progress_watch, credential, max_sse_aggregate_bytes);
 }
 
 fn consumeSseStreamTracedBounded(
@@ -2973,6 +2993,7 @@ fn consumeSseStreamTracedBounded(
     expected_provider_tool_name: ?[]const u8,
     content_capture_limit: ?usize,
     progress_watch: ?*ConnectedRequestWatch,
+    credential: ?[]const u8,
     max_total_bytes: ?usize,
 ) !types.ModelCompletion {
     var content_buf: std.ArrayList(u8) = .empty;
@@ -3112,7 +3133,7 @@ fn consumeSseStreamTracedBounded(
             }
         } else if (std.mem.eql(u8, event_type, "error")) {
             provider_failure_cause = provider_failure_cause orelse providerFailureCause(root);
-            try captureProviderFailureDetail(alloc, &provider_failure_detail, root);
+            try captureProviderFailureDetail(alloc, &provider_failure_detail, root, credential);
         } else if (std.mem.eql(u8, event_type, "text-delta")) {
             if (root.object.get("delta")) |delta_val| {
                 if (delta_val == .string and delta_val.string.len > 0) {
@@ -3410,7 +3431,7 @@ fn consumeSseStreamTracedBounded(
             acc.provider_result_state = if (preliminary) .preliminary else .final;
         } else if (std.mem.eql(u8, event_type, "finish")) {
             provider_failure_cause = provider_failure_cause orelse providerFailureCause(root);
-            const finish_event = parseSseFinishEvent(alloc, root, &provider_failure_detail) catch |err| {
+            const finish_event = parseSseFinishEvent(alloc, root, &provider_failure_detail, credential) catch |err| {
                 switch (err) {
                     error.UnknownProviderFinishReason => {
                         traceSseTermination(resolved_model_trace, "invalid_finish", null);
@@ -4448,6 +4469,39 @@ test "TLS certificate key usage errors are not retryable" {
     try std.testing.expect(!isRetryableConnectionSetupError(error.TlsCertificateKeyUsageNotAllowed));
 }
 
+test "gateway failure details mask credentials, tokens and secret fields before clipping" {
+    const alloc = std.testing.allocator;
+    const credential = "sent-gateway-key-93Qm";
+    const token = "ghp_" ++ text_utils.repeat("E", 36);
+    const message_json = try std.fmt.allocPrint(
+        alloc,
+        "{{\"type\":\"error\",\"error\":{{\"code\":\"invalid_api_key\",\"message\":\"refused {s} Bearer {s} Cookie: sid=\\\"cookieSecret\\\" https://user:urlPass@example.com/x\"}}}}",
+        .{ credential, token },
+    );
+    defer alloc.free(message_json);
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, message_json, .{});
+    defer parsed.deinit();
+    var detail: ?[]u8 = null;
+    try captureProviderFailureDetail(alloc, &detail, parsed.value, credential);
+    defer if (detail) |value| alloc.free(value);
+    const shown = detail orelse return error.TestExpectedFailureDetail;
+    for ([_][]const u8{ credential, "EEEEEE", "cookieSecret", "urlPass" }) |needle| {
+        try std.testing.expect(std.mem.find(u8, shown, needle) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, shown, "invalid_api_key") != null);
+    try std.testing.expect(std.mem.find(u8, shown, "[redacted]") != null);
+
+    const field_json = "{\"type\":\"error\",\"error\":{\"password\":\"opaquePassField\",\"max_tokens\":4096}}";
+    var field_parsed = try std.json.parseFromSlice(std.json.Value, alloc, field_json, .{});
+    defer field_parsed.deinit();
+    var field_detail: ?[]u8 = null;
+    try captureProviderFailureDetail(alloc, &field_detail, field_parsed.value, credential);
+    defer if (field_detail) |value| alloc.free(value);
+    const field_shown = field_detail orelse return error.TestExpectedFailureDetail;
+    try std.testing.expect(std.mem.find(u8, field_shown, "opaquePassField") == null);
+    try std.testing.expect(std.mem.find(u8, field_shown, "4096") != null);
+}
+
 test "streaming repetition breaker: gateway SSE channels abort repeated output" {
     const alloc = std.testing.allocator;
     const unit = "REPEAT_UNIT_32_BYTES_0123456789!";
@@ -4484,7 +4538,7 @@ test "streaming repetition breaker: gateway SSE channels abort repeated output" 
         var reader = std.Io.Reader.fixed(buf.written());
         var cancelled = std.atomic.Value(bool).init(false);
         var ctx: u8 = 0;
-        const res = consumeSseStreamTraced(alloc, &reader, &ctx, Noop.chunk, Noop.tool, Noop.chunk, Noop.chunk, &cancelled, null, null, null, null);
+        const res = consumeSseStreamTraced(alloc, &reader, &ctx, Noop.chunk, Noop.tool, Noop.chunk, Noop.chunk, &cancelled, null, null, null, null, null);
         if (res) |completion| {
             var owned = completion;
             deinitGatewayCompletion(alloc, &owned);
@@ -4509,10 +4563,10 @@ test "streaming repetition breaker: gateway SSE aggregate cap maps to stream too
     var under = std.Io.Reader.fixed(wire);
     var cancelled = std.atomic.Value(bool).init(false);
     var ctx: u8 = 0;
-    var under_completion = try consumeSseStreamTracedBounded(alloc, &under, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, wire.len);
+    var under_completion = try consumeSseStreamTracedBounded(alloc, &under, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, null, wire.len);
     deinitGatewayCompletion(alloc, &under_completion);
     var over = std.Io.Reader.fixed(wire);
-    try std.testing.expectError(error.GatewayStreamTooLarge, consumeSseStreamTracedBounded(alloc, &over, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, wire.len - 1));
+    try std.testing.expectError(error.GatewayStreamTooLarge, consumeSseStreamTracedBounded(alloc, &over, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, null, wire.len - 1));
 
     var buf: std.Io.Writer.Allocating = .init(alloc);
     defer buf.deinit();
@@ -4522,6 +4576,6 @@ test "streaming repetition breaker: gateway SSE aggregate cap maps to stream too
     }
     try buf.writer.writeAll("data: {\"type\":\"finish\",\"finishReason\":{\"unified\":\"stop\"}}\n\n");
     var reader = std.Io.Reader.fixed(buf.written());
-    var completion = try consumeSseStreamTraced(alloc, &reader, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null);
+    var completion = try consumeSseStreamTraced(alloc, &reader, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, null);
     deinitGatewayCompletion(alloc, &completion);
 }

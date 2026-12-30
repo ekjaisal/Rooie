@@ -29,6 +29,7 @@ const sse = @import("sse.zig");
 const configured_provider = @import("../core/config/configured_provider.zig");
 const model_provider = @import("../core/config/model_provider.zig");
 const io_mod = @import("../core/shared/io.zig");
+const text_utils = @import("../core/shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -219,36 +220,80 @@ fn check_json_depth(text: []const u8) Error!void {
     }
 }
 
+const max_error_detail_bytes: usize = 64 * 1024;
+const max_masked_secret_bytes: usize = 16 * 1024;
+
 pub fn redact_error_detail(alloc: Allocator, raw: []const u8, credential: []const u8) Allocator.Error![]u8 {
-    if (raw.len > 64 * 1024 or credential.len > 16 * 1024) return alloc.dupe(u8, "Provider error details exceeded the local limit");
+    if (raw.len > max_error_detail_bytes or credential.len > max_masked_secret_bytes) {
+        return alloc.dupe(u8, "Provider error details exceeded the local limit");
+    }
     check_json_depth(raw) catch return alloc.dupe(u8, "Provider error details exceeded the nesting limit");
+    var work_state = std.heap.ArenaAllocator.init(alloc);
+    defer work_state.deinit();
+    const work = work_state.allocator();
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     const json_shaped = trimmed.len != 0 and (trimmed[0] == '{' or trimmed[0] == '[' or trimmed[0] == '"');
-    var parsed: ?std.json.Parsed(std.json.Value) = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch |err| switch (err) {
+    var parsed: ?std.json.Parsed(std.json.Value) = std.json.parseFromSlice(std.json.Value, work, raw, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => if (json_shaped) return alloc.dupe(u8, "Provider error details could not be decoded") else null,
     };
     defer if (parsed) |*value| value.deinit();
-    const detail = if (parsed) |value| try std.json.Stringify.valueAlloc(alloc, value.value, .{}) else try alloc.dupe(u8, raw);
-    if (detail.len > 64 * 1024) {
-        defer alloc.free(detail);
+    const detail = if (parsed) |*value| detail: {
+        try maskJsonSecrets(work, &value.value, credential);
+        break :detail try std.json.Stringify.valueAlloc(work, value.value, .{});
+    } else try maskSecretText(work, raw, credential);
+    if (detail.len > max_error_detail_bytes) {
         return alloc.dupe(u8, "Provider error details exceeded the local limit");
     }
-    errdefer alloc.free(detail);
-    const encoded = try std.json.Stringify.valueAlloc(alloc, credential, .{});
-    defer alloc.free(encoded);
-    mask_error_bytes(detail, encoded[1 .. encoded.len - 1]);
-    mask_error_bytes(detail, credential);
-    return detail;
+    return alloc.dupe(u8, detail);
 }
 
-fn mask_error_bytes(detail: []u8, value: []const u8) void {
-    if (value.len == 0) return;
-    var remaining = detail;
-    while (std.mem.find(u8, remaining, value)) |index| {
-        @memset(remaining[index..][0..value.len], '*');
-        remaining = remaining[index + value.len ..];
+fn maskJsonSecrets(arena: Allocator, value: *std.json.Value, credential: []const u8) Allocator.Error!void {
+    switch (value.*) {
+        .string => |text| value.* = .{ .string = try maskSecretText(arena, text, credential) },
+        .array => |*items| for (items.items) |*item| try maskJsonSecrets(arena, item, credential),
+        .object => |*fields| {
+            var masked: std.json.ObjectMap = .empty;
+            for (fields.keys(), fields.values()) |key, *field| {
+                if (isSecretField(key, field.*)) {
+                    field.* = .{ .string = text_utils.redaction_marker };
+                } else try maskJsonSecrets(arena, field, credential);
+                try masked.put(
+                    arena,
+                    try maskSecretText(arena, key, credential),
+                    field.*,
+                );
+            }
+            value.* = .{ .object = masked };
+        },
+        else => {},
     }
+}
+
+fn isSecretField(key: []const u8, value: std.json.Value) bool {
+    switch (value) {
+        .string, .number_string, .integer, .float => {},
+        else => return false,
+    }
+    if (text_utils.isCountKey(key)) return false;
+    return text_utils.isSecretKey(key) or
+        text_utils.hasSecretKeyPart(key) or
+        std.ascii.eqlIgnoreCase(key, "authorization") or
+        std.ascii.eqlIgnoreCase(key, "cookie") or
+        std.ascii.eqlIgnoreCase(key, "set-cookie") or
+        std.ascii.eqlIgnoreCase(key, "set_cookie") or
+        std.ascii.eqlIgnoreCase(key, "credential") or
+        std.ascii.eqlIgnoreCase(key, "credentials");
+}
+
+fn maskSecretText(arena: Allocator, text: []const u8, credential: []const u8) Allocator.Error![]const u8 {
+    const copy = try arena.dupe(u8, text);
+    text_utils.maskLiteral(copy, credential);
+    if (credential.len > 0) {
+        const escaped = try std.json.Stringify.valueAlloc(arena, credential, .{});
+        if (escaped.len >= 2) text_utils.maskLiteral(copy, escaped[1 .. escaped.len - 1]);
+    }
+    return text_utils.maskForDisplay(arena, copy);
 }
 
 fn classify_arguments(
@@ -1136,6 +1181,43 @@ test "malformed tool arguments remain recoverable" {
         .{ .role = .tool, .tool_call_id = "call-1", .tool_name = "read_file", .content = "failed" },
     };
     try validate_history(alloc, &history);
+}
+
+test "redact_error_detail masks secret fields, quoted values, cookies, nested urls and counts" {
+    const alloc = std.testing.allocator;
+    const credential = "opaque-credential-value-9Qm2";
+    const token = "ghp_" ++ text_utils.repeat("A", 36);
+    const raw = try std.fmt.allocPrint(
+        alloc,
+        "{{\"error\":{{\"type\":\"upstream_auth\",\"message\":\"refused {s} and Bearer {s} and Cookie: sid=\\\"cookieSecret\\\" and https://user:urlpass@example.com/x\",\"password\":\"opaquePass\",\"token\":\"opaqueToken\",\"max_tokens\":4096}}}}",
+        .{ credential, token },
+    );
+    defer alloc.free(raw);
+    const detail = try redact_error_detail(alloc, raw, credential);
+    defer alloc.free(detail);
+    for ([_][]const u8{ credential, token, "cookieSecret", "urlpass", "opaquePass", "opaqueToken" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, detail, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, detail, "upstream_auth") != null);
+    try std.testing.expect(std.mem.find(u8, detail, "4096") != null);
+    try std.testing.expect(std.mem.find(u8, detail, text_utils.redaction_marker) != null);
+    try std.testing.expect(std.mem.find(u8, detail, text_utils.repeat("*", credential.len)) != null);
+    try std.testing.expect(try std.json.validate(alloc, detail));
+}
+
+test "redact_error_detail masks plain tokens and preserves bounded diagnostics" {
+    const alloc = std.testing.allocator;
+    const plain = try redact_error_detail(alloc, "refused AIzaSyFakeTokenValue0123456789 and ghp_" ++ text_utils.repeat("B", 36), "");
+    defer alloc.free(plain);
+    try std.testing.expect(std.mem.find(u8, plain, "AIza") == null);
+    try std.testing.expect(std.mem.find(u8, plain, "refused") != null);
+    try std.testing.expect(std.mem.find(u8, plain, "BBBBBB") == null);
+    const huge = try alloc.alloc(u8, max_error_detail_bytes + 1);
+    defer alloc.free(huge);
+    @memset(huge, 'x');
+    const limited = try redact_error_detail(alloc, huge, "");
+    defer alloc.free(limited);
+    try std.testing.expectEqualStrings("Provider error details exceeded the local limit", limited);
 }
 
 fn test_allocation_paths(alloc: Allocator) !void {

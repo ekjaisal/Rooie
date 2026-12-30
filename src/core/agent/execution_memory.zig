@@ -134,10 +134,7 @@ pub fn dupeCompletedPersistedToolCalls(
 }
 
 pub fn maskTextForDisplay(alloc: Allocator, text: []const u8) ![]u8 {
-    const masked = text_utils.maskSecrets(alloc, text) catch
-        return error.OutOfMemory;
-    if (masked.ptr == text.ptr) return alloc.dupe(u8, text);
-    return @constCast(masked);
+    return text_utils.maskForDisplayOwned(alloc, text) catch return error.OutOfMemory;
 }
 
 fn dupeCommittedFilePresentation(
@@ -625,23 +622,22 @@ fn writeRedactedJsonValue(
                 first = false;
                 try std.json.Stringify.value(entry.key_ptr.*, .{}, writer);
                 try writer.writeByte(':');
-                if (policy.web_fetch and
-                    std.mem.eql(u8, entry.key_ptr.*, "url") and
-                    entry.value_ptr.* == .string)
-                {
-                    const display_url = try text_utils.redactUrlForDisplay(
-                        alloc,
-                        entry.value_ptr.string,
-                    );
-                    defer alloc.free(display_url);
-                    try writeMaskedJsonString(alloc, writer, display_url);
+                if (policy.web_fetch and std.mem.eql(u8, entry.key_ptr.*, "url")) {
+                    switch (entry.value_ptr.*) {
+                        .string => |url| {
+                            const display_url = try text_utils.redactUrlForDisplay(alloc, url);
+                            defer alloc.free(display_url);
+                            try std.json.Stringify.value(display_url, .{}, writer);
+                        },
+                        else => try std.json.Stringify.value("[redacted URL]", .{}, writer),
+                    }
                 } else {
                     try writeRedactedJsonValue(
                         alloc,
                         writer,
                         entry.value_ptr.*,
                         policy,
-                        shouldRedactArgumentValue(entry.key_ptr.*),
+                        shouldRedactArgumentValue(entry.key_ptr.*, entry.value_ptr.*),
                     );
                 }
             }
@@ -665,14 +661,19 @@ fn writeMaskedJsonString(
     writer: *std.Io.Writer,
     text: []const u8,
 ) !void {
-    const masked = text_utils.maskSecrets(alloc, text) catch return error.OutOfMemory;
-    defer if (masked.ptr != text.ptr) alloc.free(@constCast(masked));
+    const masked = text_utils.maskForDisplayOwned(alloc, text) catch return error.OutOfMemory;
+    defer alloc.free(masked);
     try std.json.Stringify.value(masked, .{}, writer);
 }
 
-fn shouldRedactArgumentValue(key: []const u8) bool {
+fn shouldRedactArgumentValue(key: []const u8, value: std.json.Value) bool {
     if (isCredentialArgumentKey(key)) return true;
-    return false;
+    if (!text_utils.hasSecretKeyPart(key)) return false;
+    return switch (value) {
+        .bool, .null => false,
+        .integer, .float, .number_string => !text_utils.isCountKey(key),
+        .string, .array, .object => true,
+    };
 }
 
 fn isCredentialArgumentKey(key: []const u8) bool {
@@ -767,9 +768,7 @@ fn isMutationFileAction(action: types.FileEvidenceAction) bool {
 }
 
 fn durableIdentifier(alloc: Allocator, value: []const u8) ![]u8 {
-    const masked = text_utils.maskSecrets(alloc, value) catch |err| switch (err) {
-        error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
-    };
+    const masked = text_utils.maskSecrets(alloc, value) catch return error.OutOfMemory;
     if (masked.ptr == value.ptr) return alloc.dupe(u8, value);
     defer alloc.free(@constCast(masked));
     var digest: [32]u8 = undefined;
@@ -868,6 +867,40 @@ fn expectEquivalentNormalExecutionMemory(
         );
         try std.testing.expectEqual(expected_file.stale, actual_file.stale);
     }
+}
+
+test "redactToolArgumentsJson masks secret fields, tokens and fetch urls" {
+    const alloc = std.testing.allocator;
+    const raw =
+        "{\"password\":\"opaquePass\",\"max_tokens\":4096," ++
+        "\"note\":\"API_KEY=sk-proj-ContextSecret1234567890 https://user:urlpass@host/x\"," ++
+        "\"url\":\"https://example.com/p?token=urlquerysecret\"," ++
+        "\"nested\":{\"url\":[\"https://user:nestedpass@host/x\"]}}";
+    const redacted = try redactToolArgumentsJson(alloc, "web_fetch", raw);
+    defer alloc.free(redacted);
+    for ([_][]const u8{
+        "opaquePass",
+        "ContextSecret1234567890",
+        "urlpass",
+        "urlquerysecret",
+        "nestedpass",
+    }) |secret| {
+        try std.testing.expect(std.mem.find(u8, redacted, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, redacted, "\"max_tokens\":4096") != null);
+    try std.testing.expect(std.mem.find(u8, redacted, "[redacted URL]") != null);
+    try std.testing.expect(try std.json.validate(alloc, redacted));
+}
+
+test "redactToolArgumentsJson keeps valid JSON for a malformed cut boundary" {
+    const alloc = std.testing.allocator;
+    const redacted = try redactToolArgumentsJson(
+        alloc,
+        "shell",
+        "{\"command\":\"API_KEY=SuperSecretCutValue",
+    );
+    defer alloc.free(redacted);
+    try std.testing.expect(std.mem.find(u8, redacted, "SuperSecretCutValue") == null);
 }
 
 fn expectOptionalStringEqual(

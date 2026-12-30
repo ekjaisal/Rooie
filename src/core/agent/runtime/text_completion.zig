@@ -132,8 +132,8 @@ pub fn complete(alloc: Allocator, request: Request) Error!Outcome {
     const completion = switch (streamed) {
         .failed => |failure| {
             const raw_detail = failure.detail orelse "";
-            const masked = text_utils.maskSecrets(alloc, raw_detail) catch return error.OutOfMemory;
-            defer if (masked.ptr != raw_detail.ptr) alloc.free(masked);
+            const masked = text_utils.maskForDisplayOwned(alloc, raw_detail) catch return error.OutOfMemory;
+            defer alloc.free(masked);
             var detail_buf: [512]u8 = undefined;
             const safe_detail = debug_trace.preview(debug_trace.terminalPreview(&detail_buf, masked), 240);
             var outcome = try failed(alloc, .provider, "kind={s} detail={s}", .{ @tagName(failure.kind), safe_detail });

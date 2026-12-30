@@ -19,8 +19,25 @@
 //! Modified in 2026 by Jaisal E. K. for Rooie
 
 const std = @import("std");
-const debug_trace = @import("debug_trace.zig");
 const display_width = @import("display_width.zig");
+const secret_mask = @import("secret_mask.zig");
+const url_reader = @import("url_reader.zig");
+
+pub const redaction_marker = secret_mask.redaction_marker;
+pub const maskLiteral = secret_mask.maskLiteral;
+pub const maskSecretsInto = secret_mask.maskSecretsInto;
+pub const secretValueCovers = secret_mask.secretValueCovers;
+pub const maskSecretsCutShort = secret_mask.maskSecretsCutShort;
+pub const hasSecretToken = secret_mask.hasSecretToken;
+pub const hasSecretTokenCutShort = secret_mask.hasSecretTokenCutShort;
+pub const hostHoldsKey = secret_mask.hostHoldsKey;
+pub const isSecretKey = secret_mask.isSecretKey;
+pub const isCountKey = secret_mask.isCountKey;
+pub const hasSecretKeyPart = secret_mask.hasSecretKeyPart;
+pub const maskForDisplay = url_reader.maskForDisplay;
+pub const maskForDisplayOwned = url_reader.maskForDisplayOwned;
+pub const maskSecretsKeepingShownUrls = url_reader.maskSecretsKeepingShownUrls;
+pub const hideUrlsWithKeyHosts = url_reader.hideUrlsWithKeyHosts;
 
 pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0) return true;
@@ -524,76 +541,11 @@ pub fn sanitizeModelText(arena: std.mem.Allocator, text: []const u8) ![]const u8
 }
 
 pub fn maskSecrets(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(arena);
-    defer out.deinit();
-    var modified = false;
-    var i: usize = 0;
-    while (i < text.len) {
-        if (findSecretSpan(text, i)) |span| {
-            modified = true;
-            try out.writer.writeAll(text[i..span.prefix_end]);
-            try out.writer.writeAll("[redacted]");
-            debug_trace.logf("core", "secret redacted kind={s} bytes={d}", .{ span.kind, span.value_len });
-            i = span.prefix_end + span.value_len;
-        } else {
-            try out.writer.writeByte(text[i]);
-            i += 1;
-        }
-    }
-    if (!modified) return text;
-    return try out.toOwnedSlice();
+    return secret_mask.maskSecrets(arena, text);
 }
 
 pub fn redactUrlForDisplay(alloc: std.mem.Allocator, raw_url: []const u8) error{OutOfMemory}![]u8 {
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    errdefer out.deinit();
-    const scheme_end = std.mem.find(u8, raw_url, "://");
-    var query_search_start: usize = 0;
-    if (scheme_end) |end| {
-        const authority_start = end + "://".len;
-        const authority_end = firstDelimiter(raw_url, authority_start, "/?#");
-        if (std.mem.findScalar(u8, raw_url[authority_start..authority_end], '@')) |at| {
-            out.writer.writeAll(raw_url[0..authority_start]) catch return error.OutOfMemory;
-            out.writer.writeAll("[redacted]@") catch return error.OutOfMemory;
-            out.writer.writeAll(raw_url[authority_start + at + 1 .. authority_end]) catch return error.OutOfMemory;
-        } else {
-            out.writer.writeAll(raw_url[0..authority_end]) catch return error.OutOfMemory;
-        }
-        query_search_start = authority_end;
-    }
-    if (scheme_end == null) query_search_start = 0;
-    const query_marker = std.mem.findScalarPos(u8, raw_url, query_search_start, '?') orelse {
-        if (scheme_end == null) {
-            out.writer.writeAll(raw_url) catch return error.OutOfMemory;
-        } else {
-            out.writer.writeAll(raw_url[query_search_start..]) catch return error.OutOfMemory;
-        }
-        return out.toOwnedSlice() catch return error.OutOfMemory;
-    };
-    if (scheme_end == null) {
-        out.writer.writeAll(raw_url[0 .. query_marker + 1]) catch return error.OutOfMemory;
-    } else {
-        out.writer.writeAll(raw_url[query_search_start .. query_marker + 1]) catch return error.OutOfMemory;
-    }
-    const query_end = std.mem.findScalarPos(u8, raw_url, query_marker + 1, '#') orelse raw_url.len;
-    var segment_start = query_marker + 1;
-    while (segment_start < query_end) {
-        const segment_end = std.mem.findScalarPos(u8, raw_url, segment_start, '&') orelse query_end;
-        const equals = std.mem.findScalarPos(u8, raw_url, segment_start, '=') orelse segment_end;
-        out.writer.writeAll(raw_url[segment_start..equals]) catch return error.OutOfMemory;
-        if (equals < segment_end) {
-            out.writer.writeByte('=') catch return error.OutOfMemory;
-            if (sensitiveUrlQueryKey(raw_url[segment_start..equals])) {
-                out.writer.writeAll("[redacted]") catch return error.OutOfMemory;
-            } else {
-                out.writer.writeAll(raw_url[equals + 1 .. segment_end]) catch return error.OutOfMemory;
-            }
-        }
-        if (segment_end < query_end) out.writer.writeByte('&') catch return error.OutOfMemory;
-        segment_start = segment_end + 1;
-    }
-    out.writer.writeAll(raw_url[query_end..]) catch return error.OutOfMemory;
-    return out.toOwnedSlice() catch return error.OutOfMemory;
+    return url_reader.displayAlloc(alloc, raw_url);
 }
 
 pub fn sanitizeAssistantText(text: []const u8) []const u8 {
@@ -608,12 +560,6 @@ pub fn sanitizeAssistantText(text: []const u8) []const u8 {
     trimmed = std.mem.trimStart(u8, trimmed[first_break + 1 ..], " \r\n\t");
     return trimmed;
 }
-
-const SecretSpan = struct {
-    prefix_end: usize,
-    value_len: usize,
-    kind: []const u8,
-};
 
 const TerminalSafeToken = struct {
     source_len: usize,
@@ -687,316 +633,6 @@ fn isNonPrintingCodepoint(codepoint: u21) bool {
         codepoint == 0xfeff or
         (codepoint >= 0xe0000 and codepoint <= 0xe007f) or
         (codepoint >= 0xe0100 and codepoint <= 0xe01ef);
-}
-
-const secret_prefixes = [_][]const u8{
-    "OPENAI_API_KEY=",
-    "ANTHROPIC_API_KEY=",
-    "GITHUB_TOKEN=",
-    "AWS_SECRET_ACCESS_KEY=",
-    "DATABASE_URL=",
-    "SECRET_KEY=",
-    "API_KEY=",
-    "TOKEN=",
-    "PASSWORD=",
-    "PRIVATE_KEY=",
-};
-
-fn findSecretSpan(text: []const u8, start: usize) ?SecretSpan {
-    if (matchesBasicAuthUrl(text, start)) |span| return span;
-    if (matchesAwsAccessKey(text, start)) |span| return span;
-    if (matchesSensitiveAssignment(text, start)) |span| return span;
-    for (secret_prefixes) |prefix| {
-        if ((start == 0 or !isAssignmentKeyChar(text[start - 1])) and
-            start + prefix.len < text.len and
-            eqlIgnoreCase(text[start .. start + prefix.len], prefix))
-        {
-            const value_start = start + prefix.len;
-            if (secretAssignmentValueSpan(text, start, value_start)) |value| {
-                return .{ .prefix_end = value.prefix_end, .value_len = value.value_len, .kind = "assignment" };
-            }
-        }
-    }
-    if (start + 3 < text.len) {
-        if (matchesInlineKey(text, start)) |span| return span;
-    }
-    return null;
-}
-
-fn matchesInlineKey(text: []const u8, start: usize) ?SecretSpan {
-    if (start > 0 and isTokenChar(text[start - 1])) return null;
-    const prefixes = [_][]const u8{ "sk-", "sk_live_", "pk_live_", "github_pat_", "xoxb-", "xoxp-", "Bearer " };
-    for (prefixes) |prefix| {
-        if (start + prefix.len < text.len and std.mem.startsWith(u8, text[start..], prefix)) {
-            var end = start + prefix.len;
-            while (end < text.len and isTokenChar(text[end])) : (end += 1) {}
-            const total = end - start;
-            if (total >= 16) return .{ .prefix_end = start, .value_len = total, .kind = "token" };
-        }
-    }
-    if (matchesGithubToken(text, start)) |span| return span;
-    return null;
-}
-
-fn matchesGithubToken(text: []const u8, start: usize) ?SecretSpan {
-    if (start + 40 > text.len) return null;
-    if (!(std.mem.startsWith(u8, text[start..], "ghp_") or
-        std.mem.startsWith(u8, text[start..], "gho_") or
-        std.mem.startsWith(u8, text[start..], "ghu_") or
-        std.mem.startsWith(u8, text[start..], "ghs_") or
-        std.mem.startsWith(u8, text[start..], "ghr_"))) return null;
-    var end = start + 4;
-    while (end < text.len and isTokenChar(text[end])) : (end += 1) {}
-    if (end - (start + 4) < 36) return null;
-    return .{ .prefix_end = start, .value_len = end - start, .kind = "github_token" };
-}
-
-fn matchesAwsAccessKey(text: []const u8, start: usize) ?SecretSpan {
-    const prefixes = [_][]const u8{ "AKIA", "ASIA", "AIDA", "AGPA", "AROA", "ANPA" };
-    for (prefixes) |prefix| {
-        if (start + 20 > text.len or !std.mem.startsWith(u8, text[start..], prefix)) continue;
-        const candidate = text[start .. start + 20];
-        for (candidate) |c| {
-            if (!(std.ascii.isUpper(c) or std.ascii.isDigit(c))) return null;
-        }
-        if (start > 0 and isTokenChar(text[start - 1])) return null;
-        if (start + 20 < text.len and isTokenChar(text[start + 20])) return null;
-        return .{ .prefix_end = start, .value_len = 20, .kind = "aws_access_key" };
-    }
-    return null;
-}
-
-fn matchesBasicAuthUrl(text: []const u8, start: usize) ?SecretSpan {
-    const prefix = "https://";
-    if (!std.mem.startsWith(u8, text[start..], prefix)) return null;
-    const credential_start = start + prefix.len;
-    var i = credential_start;
-    var colon: ?usize = null;
-    while (i < text.len and text[i] != '\n' and text[i] != '\r' and !std.ascii.isWhitespace(text[i])) : (i += 1) {
-        if (text[i] == '/' or text[i] == '?' or text[i] == '#') return null;
-        if (text[i] == ':' and colon == null) colon = i;
-        if (text[i] == '@') {
-            if (colon != null and i > credential_start) {
-                return .{ .prefix_end = credential_start, .value_len = i - credential_start, .kind = "url_credentials" };
-            }
-            return null;
-        }
-    }
-    return null;
-}
-
-fn matchesSensitiveAssignment(text: []const u8, start: usize) ?SecretSpan {
-    if (start > 0 and isAssignmentKeyChar(text[start - 1])) return null;
-    if (!isAssignmentKeyChar(text[start])) return null;
-    var eq = start;
-    while (eq < text.len and isAssignmentKeyChar(text[eq])) : (eq += 1) {}
-    if (eq == start or eq >= text.len or text[eq] != '=') return null;
-    const key = text[start..eq];
-    if (!sensitiveAssignmentKey(key)) return null;
-    const value_start = eq + 1;
-    if (secretAssignmentValueSpan(text, start, value_start)) |value| {
-        return .{ .prefix_end = value.prefix_end, .value_len = value.value_len, .kind = "assignment" };
-    }
-    return null;
-}
-
-const AssignmentValueSpan = struct {
-    prefix_end: usize,
-    value_len: usize,
-};
-
-fn secretAssignmentValueSpan(
-    text: []const u8,
-    assignment_start: usize,
-    value_start: usize,
-) ?AssignmentValueSpan {
-    const value = assignmentValueSpan(text, assignment_start, value_start) orelse return null;
-    if (isPureSymbolicAssignment(text, assignment_start, value_start, value)) return null;
-    return value;
-}
-
-fn isPureSymbolicAssignment(
-    text: []const u8,
-    assignment_start: usize,
-    value_start: usize,
-    value: AssignmentValueSpan,
-) bool {
-    if (text[value_start] == '\'') return false;
-    if (!isPureShellVariableReference(
-        text[value.prefix_end .. value.prefix_end + value.value_len],
-    )) return false;
-    const value_end = value.prefix_end + value.value_len;
-    const outer_double_quoted = assignment_start > 0 and
-        text[assignment_start - 1] == '"';
-    if (text[value_start] != '"' and !outer_double_quoted) {
-        return value_end == text.len or isShellWordBoundary(text, value_end);
-    }
-    const closing_quote = value_end;
-    if (closing_quote >= text.len or text[closing_quote] != '"') return false;
-    const next = closing_quote + 1;
-    return next == text.len or isShellWordBoundary(text, next);
-}
-
-fn isShellWordBoundary(text: []const u8, index: usize) bool {
-    return switch (text[index]) {
-        ' ', '\t', '\n', ';', '&', '|', ')' => true,
-        '<', '>' => index + 1 == text.len or text[index + 1] != '(',
-        else => false,
-    };
-}
-
-fn isPureShellVariableReference(value: []const u8) bool {
-    if (value.len < 2 or value[0] != '$') return false;
-    if (value[1] == '{') {
-        if (value.len < 4 or value[value.len - 1] != '}') return false;
-        return isShellVariableName(value[2 .. value.len - 1]);
-    }
-    return isShellVariableName(value[1..]);
-}
-
-fn isShellVariableName(value: []const u8) bool {
-    if (value.len == 0 or !(std.ascii.isAlphabetic(value[0]) or value[0] == '_')) {
-        return false;
-    }
-    for (value[1..]) |byte| {
-        if (!(std.ascii.isAlphanumeric(byte) or byte == '_')) return false;
-    }
-    return true;
-}
-
-fn assignmentValueSpan(
-    text: []const u8,
-    assignment_start: usize,
-    value_start: usize,
-) ?AssignmentValueSpan {
-    if (value_start >= text.len) return null;
-    if (text[value_start] == '"' or text[value_start] == '\'') {
-        const quote = text[value_start];
-        const content_start = value_start + 1;
-        var end = content_start;
-        while (end < text.len and text[end] != '\n' and text[end] != '\r' and text[end] != quote) : (end += 1) {}
-        const value_len = end - content_start;
-        if (value_len >= 1) return .{ .prefix_end = content_start, .value_len = value_len };
-        return null;
-    }
-    if (assignment_start > 0 and text[assignment_start - 1] == '"') {
-        var end = value_start;
-        while (end < text.len and text[end] != '\n' and text[end] != '\r' and
-            text[end] != '"') : (end += 1)
-        {}
-        const value_len = end - value_start;
-        if (value_len >= 1) return .{ .prefix_end = value_start, .value_len = value_len };
-        return null;
-    }
-    var end = value_start;
-    while (end < text.len and text[end] != '\n' and text[end] != '\r' and !std.ascii.isWhitespace(text[end]) and text[end] != '"' and text[end] != '\'') : (end += 1) {}
-    if (end == value_start) return null;
-    return .{ .prefix_end = value_start, .value_len = end - value_start };
-}
-
-fn sensitiveAssignmentKey(key: []const u8) bool {
-    const exact = [_][]const u8{
-        "password",
-        "passwd",
-        "api_key",
-        "apikey",
-        "secret",
-        "token",
-        "private_key",
-        "access_key",
-    };
-    for (exact) |needle| {
-        if (eqlIgnoreCase(key, needle)) return true;
-    }
-    return containsIgnoreCase(key, "password") or
-        containsIgnoreCase(key, "api_key") or
-        containsIgnoreCase(key, "apikey") or
-        containsIgnoreCase(key, "secret") or
-        containsIgnoreCase(key, "token") or
-        containsIgnoreCase(key, "private_key") or
-        containsIgnoreCase(key, "access_key");
-}
-
-fn sensitiveUrlQueryKey(key: []const u8) bool {
-    if (percentDecodedEqlIgnoreCase(key, "sig")) return true;
-    const needles = [_][]const u8{
-        "password",
-        "passwd",
-        "token",
-        "api_key",
-        "apikey",
-        "secret",
-        "authorization",
-        "cookie",
-        "signature",
-        "credential",
-        "access_key",
-        "private_key",
-    };
-    for (needles) |needle| {
-        if (percentDecodedContainsIgnoreCase(key, needle)) return true;
-    }
-    return false;
-}
-
-fn percentDecodedEqlIgnoreCase(text: []const u8, expected: []const u8) bool {
-    var text_index: usize = 0;
-    for (expected) |expected_byte| {
-        const byte = nextPercentDecodedByte(text, &text_index) orelse return false;
-        if (std.ascii.toLower(byte) != std.ascii.toLower(expected_byte)) return false;
-    }
-    return text_index == text.len;
-}
-
-fn percentDecodedContainsIgnoreCase(text: []const u8, needle: []const u8) bool {
-    var start: usize = 0;
-    while (start < text.len) : (start += 1) {
-        var text_index = start;
-        var needle_index: usize = 0;
-        while (needle_index < needle.len) : (needle_index += 1) {
-            const char = nextPercentDecodedByte(text, &text_index) orelse break;
-            if (std.ascii.toLower(char) != std.ascii.toLower(needle[needle_index])) break;
-        } else return true;
-    }
-    return false;
-}
-
-fn nextPercentDecodedByte(text: []const u8, index: *usize) ?u8 {
-    if (index.* >= text.len) return null;
-    if (text[index.*] == '%' and index.* + 2 < text.len) {
-        const high = std.fmt.charToDigit(text[index.* + 1], 16) catch null;
-        const low = std.fmt.charToDigit(text[index.* + 2], 16) catch null;
-        if (high != null and low != null) {
-            index.* += 3;
-            return @intCast(high.? * 16 + low.?);
-        }
-    }
-    defer index.* += 1;
-    return text[index.*];
-}
-
-fn firstDelimiter(text: []const u8, start: usize, delimiters: []const u8) usize {
-    var index = start;
-    while (index < text.len) : (index += 1) {
-        if (std.mem.findScalar(u8, delimiters, text[index]) != null) return index;
-    }
-    return text.len;
-}
-
-fn isAssignmentKeyChar(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '_';
-}
-
-fn isTokenChar(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.';
-}
-
-fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len) return false;
-    for (a, b) |ca, cb| {
-        if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
-    }
-    return true;
 }
 
 test "encodeTerminalSafePreservingWhitespace preserves CR LF TAB and escapes other hazards" {

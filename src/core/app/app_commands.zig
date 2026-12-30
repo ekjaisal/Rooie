@@ -2083,9 +2083,44 @@ fn buildTraceReport(app: anytype) ![]u8 {
 }
 
 noinline fn writeMaskedInline(writer: *std.Io.Writer, alloc: std.mem.Allocator, text: []const u8) !void {
-    const masked = try text_utils.maskSecrets(alloc, text);
-    defer if (masked.ptr != text.ptr) alloc.free(masked);
-    try writer.writeAll(masked);
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    var encoded = try text_utils.encodeTerminalSafe(alloc, masked, std.math.maxInt(usize));
+    defer encoded.deinit(alloc);
+    try writer.writeAll(encoded.bytes);
+}
+
+noinline fn writeMaskedBoundedInline(
+    writer: *std.Io.Writer,
+    alloc: std.mem.Allocator,
+    text: []const u8,
+    max_bytes: usize,
+) !void {
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    var encoded = try text_utils.encodeTerminalSafe(alloc, masked, max_bytes);
+    defer encoded.deinit(alloc);
+    try writer.writeAll(encoded.bytes);
+}
+
+test "trace report masking masks secrets before bounding and escapes controls" {
+    const alloc = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    const token = "ghp_" ++ text_utils.repeat("A", 36);
+    const input = try std.fmt.allocPrint(
+        alloc,
+        "{{\"password\":\"opaquePass\",\"token\":\"{s}\",\"note\":\"\x1b[31m\x1b[0m\"}}",
+        .{token},
+    );
+    defer alloc.free(input);
+    try writeMaskedBoundedInline(&out.writer, alloc, input, 120);
+    const written = out.written();
+    for ([_][]const u8{ "opaquePass", "AAAAAAAA", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, written, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, written, "[redacted]") != null);
+    try std.testing.expect(written.len <= 120);
 }
 
 fn traceToolDisplayName(tool_name: []const u8) []const u8 {
@@ -2683,9 +2718,9 @@ fn writeRendererState(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Alloc
         const trimmed = std.mem.trimEnd(u8, row_text.items, " \t\r");
         if (trimmed.len == 0) continue;
         emitted_any = true;
-        const masked = try text_utils.maskSecrets(alloc, trimmed);
-        defer if (masked.ptr != trimmed.ptr) alloc.free(masked);
-        try writer.print("  {d:0>3}: {s}\n", .{ row, masked });
+        try writer.print("  {d:0>3}: ", .{row});
+        try writeMaskedInline(writer, alloc, trimmed);
+        try writer.writeByte('\n');
     }
     if (!emitted_any) try writer.writeAll("  (empty)\n");
 }
@@ -3045,18 +3080,17 @@ noinline fn writeToolCallsSummary(
 fn writeToolResultPreview(writer: *std.Io.Writer, alloc: std.mem.Allocator, body: []const u8, total_bytes: u32) !void {
     if (total_bytes == 0) return;
     const raw_trimmed = std.mem.trim(u8, body, " \t\r\n");
-    const masked = try text_utils.maskSecrets(alloc, raw_trimmed);
-    defer if (masked.ptr != raw_trimmed.ptr) alloc.free(masked);
-    const trimmed = std.mem.trim(u8, masked, " \t\r\n");
+    const masked = try text_utils.maskForDisplayOwned(alloc, raw_trimmed);
+    defer alloc.free(masked);
+    var encoded = try text_utils.encodeTerminalSafePreservingWhitespace(alloc, masked, std.math.maxInt(usize));
+    defer encoded.deinit(alloc);
+    const trimmed = std.mem.trim(u8, encoded.bytes, " \t\r\n");
     if (trimmed.len == 0) return;
     const preview = firstUsefulPreviewLine(trimmed);
+    const shown = preview[0..@min(preview.len, 180)];
     try writer.writeAll("  result_preview: ");
-    if (preview.len > 180) {
-        try writer.writeAll(preview[0..180]);
-        try writer.writeAll(" ...");
-    } else {
-        try writer.writeAll(preview);
-    }
+    try writer.writeAll(shown);
+    if (preview.len > shown.len) try writer.writeAll(" ...");
     if (total_bytes > preview.len) try writer.print(" ({d} bytes total)", .{total_bytes});
     try writer.writeByte('\n');
 }
@@ -3075,9 +3109,11 @@ fn firstUsefulPreviewLine(text: []const u8) []const u8 {
 fn writeToolFieldBlock(writer: *std.Io.Writer, alloc: std.mem.Allocator, label: []const u8, body: []const u8, body_len: u16, total_bytes: u32) !void {
     if (total_bytes == 0) return;
     const raw_trimmed = std.mem.trim(u8, body, " \t\r\n");
-    const masked = try text_utils.maskSecrets(alloc, raw_trimmed);
-    defer if (masked.ptr != raw_trimmed.ptr) alloc.free(masked);
-    const trimmed = std.mem.trim(u8, masked, " \t\r\n");
+    const masked = try text_utils.maskForDisplayOwned(alloc, raw_trimmed);
+    defer alloc.free(masked);
+    var encoded = try text_utils.encodeTerminalSafePreservingWhitespace(alloc, masked, std.math.maxInt(usize));
+    defer encoded.deinit(alloc);
+    const trimmed = std.mem.trim(u8, encoded.bytes, " \t\r\n");
     if (trimmed.len == 0) return;
     if (std.mem.findScalar(u8, trimmed, '\n') == null) {
         try writer.print("  {s}: {s}", .{ label, trimmed });
@@ -3107,15 +3143,12 @@ fn writeLastInterruptedDetail(writer: *std.Io.Writer, items: []const types.Histo
                 try writer.print("  in_flight_tool: {s}\n", .{traceToolDisplayName(call.name)});
                 if (call.arguments_json.len > 0) {
                     try writer.writeAll("  in_flight_args:\n");
+                    try writer.writeAll("    ");
+                    try writeMaskedBoundedInline(writer, alloc, call.arguments_json, trace_tool_args_max_bytes);
                     if (call.arguments_json.len > trace_tool_args_max_bytes) {
-                        try writer.writeAll("    ");
-                        try writeMaskedInline(writer, alloc, call.arguments_json[0..trace_tool_args_max_bytes]);
-                        try writer.print("\n    ... (truncated, {d} more bytes)\n", .{call.arguments_json.len - trace_tool_args_max_bytes});
-                    } else {
-                        try writer.writeAll("    ");
-                        try writeMaskedInline(writer, alloc, call.arguments_json);
-                        try writer.writeByte('\n');
+                        try writer.print("\n    ... (truncated, {d} more bytes)", .{call.arguments_json.len - trace_tool_args_max_bytes});
                     }
+                    try writer.writeByte('\n');
                 }
             }
             if (t.completed_tool_names.len > 0) {
@@ -3160,14 +3193,12 @@ fn writeTraceLogTail(writer: *std.Io.Writer, alloc: std.mem.Allocator, path: []c
     else
         0;
     for (lines.items[start..]) |line| {
-        const masked = try text_utils.maskSecrets(alloc, line);
-        defer if (masked.ptr != line.ptr) alloc.free(masked);
-        const visible = if (masked.len > trace_transcript_max_line_bytes)
-            masked[0..trace_transcript_max_line_bytes]
-        else
-            masked;
-        try writeTraceTextNeutralized(writer, visible);
-        if (masked.len > trace_transcript_max_line_bytes) {
+        const masked = try text_utils.maskForDisplayOwned(alloc, line);
+        defer alloc.free(masked);
+        var encoded = try text_utils.encodeTerminalSafe(alloc, masked, trace_transcript_max_line_bytes);
+        defer encoded.deinit(alloc);
+        try writeTraceTextNeutralized(writer, encoded.bytes);
+        if (encoded.truncated) {
             try writer.writeAll(" ...\n");
         } else {
             try writer.writeByte('\n');
@@ -3279,10 +3310,12 @@ fn renderTimelineEntryBody(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
         const trimmed = std.mem.trimEnd(u8, line, " \t\r");
         if (trimmed.len == 0) continue;
         if (isBannerNoiseLine(trimmed)) continue;
-        const masked = try text_utils.maskSecrets(alloc, trimmed);
-        defer if (masked.ptr != trimmed.ptr) alloc.free(masked);
+        const masked = try text_utils.maskForDisplayOwned(alloc, trimmed);
+        defer alloc.free(masked);
+        var encoded = try text_utils.encodeTerminalSafe(alloc, masked, std.math.maxInt(usize));
+        defer encoded.deinit(alloc);
         try out.appendSlice(alloc, "  ");
-        try out.appendSlice(alloc, masked);
+        try out.appendSlice(alloc, encoded.bytes);
         try out.append(alloc, '\n');
     }
     return out.toOwnedSlice(alloc);

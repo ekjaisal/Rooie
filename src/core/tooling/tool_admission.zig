@@ -52,6 +52,7 @@ const test_builtin_tools = if (builtin.is_test)
 else
     struct {};
 const types = @import("../shared/types.zig");
+const execution_memory = @import("../agent/execution_memory.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
 const context_limits = @import("../config/context_limits.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
@@ -2504,9 +2505,14 @@ fn interactivePermissionRequest(
         };
     }
     const tool_arguments_preview = if (isAvailableDynamicTool(input, call.name)) blk: {
+        const redacted = try execution_memory.redactToolArgumentsJson(
+            arena,
+            call.name,
+            call.arguments_json,
+        );
         const encoded = try text_utils.encodeTerminalSafe(
             arena,
-            call.arguments_json,
+            redacted,
             permission_request.max_tool_arguments_preview_bytes,
         );
         break :blk encoded.bytes;
@@ -3017,4 +3023,56 @@ test "MCP admission matches rules by identity names and saved allows only throug
 
     input.session_permission_state = &state;
     try std.testing.expectEqual(types.ToolPermissionDecision.permission_required, (try requestPermissionOutcome(input, arena, call, .ask, &.{})).decision);
+}
+
+test "interactive MCP approval preview redacts secrets before truncation" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var worker: WorkerRuntime = .{};
+    defer worker.deinit(alloc);
+    const alias = "mcp_files_read_page";
+    const advertised = [_][]const u8{alias};
+    var catalog = OneMcpTool{ .permission_name = alias };
+    const input = catalog.input(&worker, &advertised);
+
+    const raw =
+        "{\"password\":\"opaquePassAlpha\",\"token\":\"opaqueTokenBeta\"," ++
+        "\"note\":\"Authorization: Bearer BearerSecretGamma555 and key=sk-proj-ContextSecret1234567890\"," ++
+        "\"url\":\"https://alice:urlPassDelta@db.example.com/v1\"}";
+    const request = try interactivePermissionRequest(input, arena, .{
+        .id = "mcp-secret",
+        .name = alias,
+        .arguments_json = raw,
+    }, null);
+    const preview = request.tool_arguments_preview.?;
+    for ([_][]const u8{
+        "opaquePassAlpha",
+        "opaqueTokenBeta",
+        "BearerSecretGamma555",
+        "ContextSecret1234567890",
+        "urlPassDelta",
+    }) |secret| {
+        try std.testing.expect(std.mem.find(u8, preview, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, preview, "[redacted]") != null);
+
+    const pad_len = permission_request.max_tool_arguments_preview_bytes - 40;
+    const prefix = try arena.alloc(u8, pad_len);
+    @memset(prefix, 'a');
+    const boundary_args = try std.fmt.allocPrint(
+        arena,
+        "{{\"note\":\"\xc3\xa9{s} sk-proj-BoundarySecretTail998877665544332211\"}}",
+        .{prefix},
+    );
+    const boundary_request = try interactivePermissionRequest(input, arena, .{
+        .id = "mcp-boundary",
+        .name = alias,
+        .arguments_json = boundary_args,
+    }, null);
+    const boundary_preview = boundary_request.tool_arguments_preview.?;
+    try std.testing.expect(boundary_preview.len <= permission_request.max_tool_arguments_preview_bytes);
+    try std.testing.expect(std.mem.find(u8, boundary_preview, "BoundarySecret") == null);
+    try std.testing.expect(std.mem.find(u8, boundary_preview, "sk-proj-") == null);
 }

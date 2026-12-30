@@ -31,6 +31,7 @@ const captured_command = @import("../tooling/captured_command.zig");
 const model_provider = @import("../config/model_provider.zig");
 const context_limits = @import("../config/context_limits.zig");
 const credential_authority = @import("../auth/credential_authority.zig");
+const text_utils = @import("../shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -2694,7 +2695,10 @@ fn writeOptionalU32(writer: *std.Io.Writer, value: ?u32) !void {
 }
 
 noinline fn writeJsonString(writer: *std.Io.Writer, bytes: []const u8) !void {
-    try std.json.Stringify.value(bytes, .{}, writer);
+    var scratch_state: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer scratch_state.deinit();
+    const masked = text_utils.maskForDisplay(scratch_state.allocator(), bytes) catch bytes;
+    try std.json.Stringify.value(masked, .{}, writer);
 }
 
 noinline fn validateSessionId(value: []const u8) !void {
@@ -3046,6 +3050,27 @@ fn fuzzDurableSessionOptionalFields(_: void, smith: *std.testing.Smith) !void {
         .max_value_bytes = buffer.len,
     }) catch return;
     state.deinit(std.testing.allocator);
+}
+
+test "session durable strings mask secrets and control characters" {
+    const alloc = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    const token = "ghp_" ++ text_utils.repeat("C", 36);
+    const raw = try std.fmt.allocPrint(
+        alloc,
+        "esc \x1b[31mred\npassword: \"hunter2\"\nhttps://user:urlpass@example.com/x {s}",
+        .{token},
+    );
+    defer alloc.free(raw);
+    try writeDurableBytes(&out.writer, raw);
+    const bytes = out.written();
+    for ([_][]const u8{ "hunter2", "urlpass", "CCCCCC", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, bytes, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, bytes, "[redacted]") != null);
+    try std.testing.expect(std.mem.find(u8, bytes, "\\u001b") != null);
+    try std.testing.expect(try std.json.validate(alloc, bytes));
 }
 
 test "session metadata roundtrips learned context window and last accepted request" {

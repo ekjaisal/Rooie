@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
+const text_utils = @import("../../core/shared/text_utils.zig");
 const types = @import("../../core/shared/types.zig");
 const render_engine = @import("../render_engine.zig");
 const transcript_store = @import("store.zig");
@@ -78,6 +79,10 @@ fn writeTranscriptBytesInternal(
     dirty_entry_id: ?u32,
 ) !void {
     if (text.len == 0) return;
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    const safe_text = masked;
+    if (safe_text.len == 0) return;
     _ = metrics;
     self.forgetShimmer();
     if (record) {
@@ -86,19 +91,19 @@ fn writeTranscriptBytesInternal(
         _ = try transcript_store.appendCappedWithinCapacity(
             &self.transcript,
             alloc,
-            text,
+            safe_text,
             self.max_transcript_bytes,
             &self.replaceable_last_line,
             &self.replaceable_start,
         );
         if (self.replaceable_last_line) {
-            debug_trace.logf("transcript.replaceable_flip", "writeTranscriptBytes appended non-replaceable, text_bytes={d}", .{text.len});
+            debug_trace.logf("transcript.replaceable_flip", "writeTranscriptBytes appended non-replaceable, text_bytes={d}", .{safe_text.len});
         }
         self.replaceable_last_line = false;
         self.replaceable_start = 0;
     }
     const cursor_row_before: u32 = @as(u32, self.cursor_row);
-    const walk = self.advanceCursor(text);
+    const walk = self.advanceCursor(safe_text);
     std.debug.assert(walk.end_row >= cursor_row_before);
     const content_bottom_u32: u32 = @as(u32, self.layout.content_bottom);
     if (walk.end_row > content_bottom_u32) {
@@ -156,15 +161,18 @@ pub fn writeTranscriptReturningEntryIdClassified(
     class: RawEntryClass,
 ) !u32 {
     if (text.len == 0) return 0;
+    const masked = try text_utils.maskForDisplayOwned(alloc, text);
+    defer alloc.free(masked);
+    if (masked.len == 0) return 0;
     if (!record) {
-        try self.writeTranscriptBytes(alloc, metrics, text, false);
+        try self.writeTranscriptBytes(alloc, metrics, masked, false);
         return 0;
     }
     const entry_id = try transcript_store.writeRecordedTranscriptClassifiedAtomic(
         self,
         alloc,
         metrics,
-        text,
+        masked,
         class,
     );
     self.forgetShimmer();

@@ -235,18 +235,21 @@ pub fn projectCommandText(
     alloc: Allocator,
     command: []const u8,
 ) !ProjectedCommandText {
+    var mask_arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer mask_arena_state.deinit();
+    const masked = try text_utils.maskForDisplay(mask_arena_state.allocator(), command);
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     var encoder = text_utils.IncrementalTerminalSafeEncoder{};
     var line_start: usize = 0;
-    for (command, 0..) |byte, index| {
+    for (masked, 0..) |byte, index| {
         if (byte != '\n') continue;
-        try encoder.append(&out.writer, command[line_start..index]);
+        try encoder.append(&out.writer, masked[line_start..index]);
         try encoder.finish(&out.writer);
         try out.writer.writeByte('\n');
         line_start = index + 1;
     }
-    try encoder.append(&out.writer, command[line_start..]);
+    try encoder.append(&out.writer, masked[line_start..]);
     try encoder.finish(&out.writer);
     return .{ .bytes = try out.toOwnedSlice() };
 }
@@ -930,10 +933,13 @@ fn composeFileApprovalPreviewRow(
             &remaining,
         );
         try row.appendSlice(alloc, ui_render.statusline_style);
+        var scratch_state: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(alloc);
+        defer scratch_state.deinit();
+        const shown = try text_utils.maskForDisplay(scratch_state.allocator(), line.text);
         _ = try appendTerminalSafeClipped(
             alloc,
             &row,
-            line.text,
+            shown,
             remaining,
         );
         try row.appendSlice(alloc, ui_render.reset_style);
@@ -978,10 +984,13 @@ fn composeFileApprovalPreviewRow(
     _ = try appendTerminalSafeClipped(alloc, &row, op, remaining);
     remaining -|= display_width.visibleWidth(op);
     try appendSpacesWithinWidth(alloc, &row, 1, &remaining);
+    var mask_scratch: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(alloc);
+    defer mask_scratch.deinit();
+    const shown_text = try text_utils.maskForDisplay(mask_scratch.allocator(), line.text);
     _ = try appendTerminalSafeClipped(
         alloc,
         &row,
-        line.text,
+        shown_text,
         remaining,
     );
     try row.appendSlice(alloc, ui_render.reset_style);
@@ -1387,9 +1396,12 @@ pub fn composeApprovalPanelRow(alloc: Allocator, approval: ApprovalProjection, w
     }
     var buf: [row_text.max_top_row_len]u8 = undefined;
     const raw_label = approval.request.label;
+    var mask_scratch: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(alloc);
+    defer mask_scratch.deinit();
+    const masked_label = try text_utils.maskForDisplay(mask_scratch.allocator(), raw_label);
     var label = try text_utils.encodeTerminalSafe(
         alloc,
-        raw_label,
+        masked_label,
         diff_mod.max_request_projection_bytes,
     );
     defer label.deinit(alloc);
@@ -1397,14 +1409,14 @@ pub fn composeApprovalPanelRow(alloc: Allocator, approval: ApprovalProjection, w
         return composeApprovalHeaderRow(alloc, approval, label.bytes, width);
     }
     if (approvalActionRowIndex(row_index, row_count)) {
-        var preview = if (approval.request.tool_arguments_preview) |raw_preview|
-            try text_utils.encodeTerminalSafe(
+        var preview = if (approval.request.tool_arguments_preview) |raw_preview| blk: {
+            const masked_preview = try text_utils.maskForDisplay(mask_scratch.allocator(), raw_preview);
+            break :blk try text_utils.encodeTerminalSafe(
                 alloc,
-                raw_preview,
+                masked_preview,
                 permission_request.max_tool_arguments_preview_bytes,
-            )
-        else
-            null;
+            );
+        } else null;
         defer if (preview) |*value| value.deinit(alloc);
         var action_line: std.Io.Writer.Allocating = .init(alloc);
         defer action_line.deinit();
@@ -1980,4 +1992,26 @@ fn firstUrlHost(text: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+test "file preview rows mask secrets before clipping" {
+    const alloc = std.testing.allocator;
+    const token = "ghp_" ++ text_utils.repeat("F", 36);
+    const text = try std.fmt.allocPrint(
+        alloc,
+        "password: hunter2 Cookie: access_token=\"cookieSecret\" https://user:urlPass@example.com/x {s} \x1b[31mred",
+        .{token},
+    );
+    defer alloc.free(text);
+    const line = diff_mod.PreviewLine{
+        .op = .addition,
+        .new_line = 1,
+        .text = text,
+    };
+    var row = try composeFileApprovalPreviewRow(alloc, line, 2, 160);
+    defer row.deinit(alloc);
+    for ([_][]const u8{ "hunter2", "cookieSecret", "urlPass", "FFFFFF", "\x1b" }) |secret| {
+        try std.testing.expect(std.mem.find(u8, row.items, secret) == null);
+    }
+    try std.testing.expect(std.mem.find(u8, row.items, "[redacted]") != null);
 }
