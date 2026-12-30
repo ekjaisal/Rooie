@@ -71,6 +71,7 @@ pub const Error = error{
     Refused,
     EventTooLarge,
     StreamTooLarge,
+    GatewayStreamRepetition,
     TooManyEvents,
     TooManyTools,
     IdentityTooLarge,
@@ -568,7 +569,7 @@ fn write_request(writer: *std.Io.Writer, alloc: Allocator, request: stream_provi
 
 pub const Limits = struct {
     event_bytes: usize = 1024 * 1024,
-    total_wire_bytes: usize = 32 * 1024 * 1024,
+    total_wire_bytes: usize = 64 * 1024 * 1024,
     events: usize = 100_000,
     tool_calls: usize = 128,
     identity_bytes: usize = 256,
@@ -591,7 +592,9 @@ const Tool = struct {
     id: ?[]u8 = null,
     name: std.ArrayList(u8) = .empty,
     arguments: std.ArrayList(u8) = .empty,
+    repetition: sse.RepetitionDetector = .{},
     fn deinit(self: *Tool, alloc: Allocator) void {
+        self.repetition.deinit(alloc);
         if (self.id) |id| alloc.free(id);
         self.name.deinit(alloc);
         self.arguments.deinit(alloc);
@@ -605,6 +608,8 @@ pub const Reducer = struct {
     names: std.ArrayList([]u8) = .empty,
     tools: std.ArrayList(Tool) = .empty,
     content: std.ArrayList(u8) = .empty,
+    content_repetition: sse.RepetitionChannel = .{},
+    reasoning_repetition: [2]sse.RepetitionChannel = .{ .{}, .{} },
     generation_id: ?[]u8 = null,
     response_model: ?[]u8 = null,
     usage: types.Usage = .{},
@@ -641,6 +646,8 @@ pub const Reducer = struct {
         for (self.tools.items) |*tool| tool.deinit(self.alloc);
         self.tools.deinit(self.alloc);
         self.content.deinit(self.alloc);
+        self.content_repetition.deinit(self.alloc);
+        for (&self.reasoning_repetition) |*channel| channel.deinit(self.alloc);
         for (&self.reasoning) |*part| part.bytes.deinit(self.alloc);
         self.reasoning_details.bytes.deinit(self.alloc);
         if (self.generation_id) |id| self.alloc.free(id);
@@ -701,7 +708,11 @@ pub const Reducer = struct {
         for ([_][]const u8{ "function_call", "audio" }) |key| if (non_null(delta, key) != null) return error.InvalidChunk;
         const reasoning_delta = try self.accept_reasoning(delta);
         const content_start = self.content.items.len;
-        if (non_null(delta, "content")) |value| try append_bounded(self.alloc, &self.content, try string(value), self.limits.content_bytes, error.ContentTooLarge);
+        if (non_null(delta, "content")) |value| {
+            const text = try string(value);
+            try append_bounded(self.alloc, &self.content, text, self.limits.content_bytes, error.ContentTooLarge);
+            if (try self.content_repetition.feed(self.alloc, text)) return error.GatewayStreamRepetition;
+        }
         if (non_null(delta, "refusal")) |value| {
             const refusal = try string(value);
             self.refusal_seen = self.refusal_seen or refusal.len != 0;
@@ -733,7 +744,10 @@ pub const Reducer = struct {
             const start = part.bytes.items.len;
             try part.bytes.appendSlice(self.alloc, text);
             part.presence = .value;
-            if (text.len != 0) deltas[index] = part.bytes.items[start..];
+            if (text.len != 0) {
+                if (try self.reasoning_repetition[index].feed(self.alloc, text)) return error.GatewayStreamRepetition;
+                deltas[index] = part.bytes.items[start..];
+            }
         }
         if (fields.get("reasoning_details")) |value| {
             const part = &self.reasoning_details;
@@ -827,7 +841,12 @@ pub const Reducer = struct {
                     for (self.names.items) |name| prefix = prefix or std.mem.startsWith(u8, name, tool.name.items);
                     if (!prefix) return error.InvalidToolName;
                 }
-                if (non_null(function, "arguments")) |arguments| try append_bounded(self.alloc, &tool.arguments, try string(arguments), self.limits.arguments_bytes, error.ArgumentsTooLarge);
+                if (non_null(function, "arguments")) |arguments| {
+                    const delta_arguments = try string(arguments);
+                    const prev_len = tool.arguments.items.len;
+                    try append_bounded(self.alloc, &tool.arguments, delta_arguments, self.limits.arguments_bytes, error.ArgumentsTooLarge);
+                    if (try tool.repetition.feedSlice(self.alloc, tool.arguments.items, prev_len)) return error.GatewayStreamRepetition;
+                }
             }
         }
     }
@@ -891,9 +910,8 @@ pub const Reducer = struct {
         if (self.phase != .done) return error.IncompleteStream;
         const reason = self.finish_reason.?;
         switch (reason) {
-            .length => return error.OutputTruncated,
             .content_filter => return error.ContentFiltered,
-            .stop, .tool_calls => {},
+            .stop, .tool_calls, .length => {},
             else => return error.InvalidFinishReason,
         }
         if (self.refusal_seen) return error.Refused;
@@ -1131,4 +1149,67 @@ fn test_allocation_paths(alloc: Allocator) !void {
     const cancelled = std.atomic.Value(bool).init(false);
     var result = try consume_stream(alloc, &source, request, .{}, null, &cancelled);
     defer result.deinit(alloc);
+}
+
+test "streaming repetition breaker: configured streams cut repeated content, reasoning, and tool arguments" {
+    const alloc = std.testing.allocator;
+    const repeating = "REPEAT_UNIT_32_BYTES_0123456789!" ** 300;
+    const content_chunk = try std.fmt.allocPrint(alloc, "{{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{s}\"}},\"finish_reason\":null}}]}}", .{repeating});
+    defer alloc.free(content_chunk);
+    const wire = try std.mem.concat(alloc, u8, &.{ "data: ", content_chunk, "\n\n" });
+    defer alloc.free(wire);
+    var source = std.Io.Reader.fixed(wire);
+    const cancelled = std.atomic.Value(bool).init(false);
+    try std.testing.expectError(error.GatewayStreamRepetition, consume_stream(alloc, &source, test_request(), .{}, null, &cancelled));
+
+    const reasoning_chunk = try std.fmt.allocPrint(alloc, "{{\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning\":\"{s}\"}},\"finish_reason\":null}}]}}", .{repeating});
+    defer alloc.free(reasoning_chunk);
+    const reasoning_wire = try std.mem.concat(alloc, u8, &.{ "data: ", reasoning_chunk, "\n\n" });
+    defer alloc.free(reasoning_wire);
+    var reasoning_source = std.Io.Reader.fixed(reasoning_wire);
+    try std.testing.expectError(error.GatewayStreamRepetition, consume_stream(alloc, &reasoning_source, test_request(), .{}, null, &cancelled));
+
+    const tool_head = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"";
+    const tool_tail = "\"}}]},\"finish_reason\":null}]}";
+    const tool_wire = try std.mem.concat(alloc, u8, &.{ "data: ", tool_head, repeating, tool_tail, "\n\n" });
+    defer alloc.free(tool_wire);
+    var tool_source = std.Io.Reader.fixed(tool_wire);
+    try std.testing.expectError(error.GatewayStreamRepetition, consume_stream(alloc, &tool_source, test_tool_request(), .{}, null, &cancelled));
+}
+
+test "streaming repetition breaker: repeated tool calls and normal text stay allowed" {
+    const alloc = std.testing.allocator;
+    var event: std.Io.Writer.Allocating = .init(alloc);
+    defer event.deinit();
+    try event.writer.writeAll("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[");
+    var i: usize = 0;
+    while (i < 50) : (i += 1) {
+        try event.writer.print("{s}{{\"index\":{d},\"id\":\"call-{d}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{}}\"}}}}", .{ if (i == 0) "" else ",", i, i });
+    }
+    try event.writer.writeAll("]},\"finish_reason\":\"tool_calls\"}]}");
+    var wire: std.Io.Writer.Allocating = .init(alloc);
+    defer wire.deinit();
+    try wire.writer.writeAll("data: ");
+    try wire.writer.writeAll(event.written());
+    try wire.writer.writeAll("\n\ndata: [DONE]\n\n");
+    var source = std.Io.Reader.fixed(wire.written());
+    const cancelled = std.atomic.Value(bool).init(false);
+    var result = try consume_stream(alloc, &source, test_tool_request(), .{}, null, &cancelled);
+    defer result.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 50), result.completed.completion.tool_calls.len);
+}
+
+test "configured stream length finish returns a length-limited completion" {
+    const alloc = std.testing.allocator;
+    const wire = "data: " ++ test_text ++ "\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+    var source = std.Io.Reader.fixed(wire);
+    const cancelled = std.atomic.Value(bool).init(false);
+    var result = try consume_stream(alloc, &source, test_request(), .{}, null, &cancelled);
+    defer result.deinit(alloc);
+    try std.testing.expectEqual(types.ProviderFinishReason.length, result.completed.completion.finish_reason.?);
+    try std.testing.expectEqualStrings("hello", result.completed.completion.content.?);
+}
+
+test "configured aggregate stream cap defaults to 64 MiB" {
+    try std.testing.expectEqual(@as(usize, 64 * 1024 * 1024), (Limits{}).total_wire_bytes);
 }

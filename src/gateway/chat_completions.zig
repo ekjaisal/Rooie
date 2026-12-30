@@ -251,7 +251,10 @@ fn post(alloc: Allocator, definition: *const definitions.Definition, request: st
     }
     var limits: codec.Limits = .{};
     if (request.content_capture_limit) |limit| limits.content_bytes = @min(limit, limits.content_bytes);
-    return codec.consume_stream(alloc, reader, request.data(), limits, request.events, request.cancel_flag);
+    return codec.consume_stream(alloc, reader, request.data(), limits, request.events, request.cancel_flag) catch |err| switch (err) {
+        error.StreamTooLarge => return error.GatewayStreamTooLarge,
+        else => return err,
+    };
 }
 
 fn metadata_entry(metadata: definitions.ModelMetadata, effective: ?model_cache.EffectiveModel) catalog.ModelCatalogEntry {

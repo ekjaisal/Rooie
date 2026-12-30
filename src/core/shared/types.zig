@@ -1457,7 +1457,6 @@ fn fuzzGatewayTimestamp(_: void, smith: *std.testing.Smith) !void {
     _ = parseGatewayTimestamp(buffer[0..len]) catch return;
 }
 
-
 pub fn validCredentialAccountId(account_id: []const u8) bool {
     if (account_id.len == 0 or account_id.len > 1024) return false;
     for (account_id) |byte| {
@@ -2643,4 +2642,45 @@ pub fn dupePermissionRuleSet(alloc: std.mem.Allocator, rules: PermissionRuleSet)
     return .{
         .rules = try dupePermissionRuleSlice(alloc, rules.rules),
     };
+}
+
+pub fn knownErrorText(raw: []const u8) ?[]const u8 {
+    const pairs = .{
+        .{ "ReadFailed", "connection dropped" },
+        .{ "WriteFailed", "connection dropped" },
+        .{ "EndOfStream", "connection closed" },
+        .{ "HttpConnectionClosing", "connection closed" },
+        .{ "ConnectionResetByPeer", "connection reset" },
+        .{ "ConnectionRefused", "connection refused" },
+        .{ "ConnectionTimedOut", "connection timed out" },
+        .{ "Timeout", "timed out" },
+        .{ "StreamStalled", "stream stalled" },
+        .{ "UnknownHostName", "cannot resolve host" },
+        .{ "NameServerFailure", "DNS lookup failed" },
+        .{ "NoAddressReturned", "DNS returned no address" },
+        .{ "NetworkUnreachable", "network unreachable" },
+        .{ "NetworkDown", "network is down" },
+        .{ "HostUnreachable", "host unreachable" },
+        .{ "NetworkInterrupted", "network interrupted" },
+        .{ "StreamInterrupted", "stream interrupted" },
+        .{ "HttpChunkTruncated", "response ended early" },
+        .{ "HttpChunkInvalid", "unreadable reply" },
+        .{ "InvalidGatewaySseEvent", "unreadable reply" },
+        .{ "MalformedGatewaySseEvent", "unreadable reply" },
+        .{ "MalformedChatCompletionsChunk", "unreadable reply" },
+        .{ "InvalidProviderFinishReason", "unreadable reply" },
+        .{ "GatewaySseEventTooLarge", "reply too large to read" },
+        .{ "GatewayStreamTooLarge", "reply too large to read" },
+        .{ "GatewayStreamRepetition", "repeated output" },
+    };
+    inline for (pairs) |pair| {
+        if (std.mem.eql(u8, raw, pair[0])) return pair[1];
+    }
+    return null;
+}
+
+test "knownErrorText names stream guard errors" {
+    try std.testing.expectEqualStrings("reply too large to read", knownErrorText("GatewayStreamTooLarge").?);
+    try std.testing.expectEqualStrings("repeated output", knownErrorText("GatewayStreamRepetition").?);
+    try std.testing.expect(knownErrorText("GatewayUnknown") == null);
 }

@@ -84,6 +84,7 @@ const runtime_interruption = @import("interruption.zig");
 const runtime_parallel_execution = @import("parallel_execution.zig");
 const runtime_tool_batch = @import("tool_batch.zig");
 const model_response_recovery = @import("model_response_recovery.zig");
+const imitated_turn = @import("imitated_turn.zig");
 const response_language = @import("response_language.zig");
 const tool_mcp_runtime = @import("../../tooling/tool_mcp_runtime.zig");
 
@@ -2437,6 +2438,20 @@ pub const CommonStopState = struct {
     terminal_materializing: bool = false,
 };
 
+const stream_guard_smaller_steps =
+    "Continue the task in smaller steps: at most one or two edits per reply, and split a large file or change across several calls.";
+const repetition_cause_text = "The model repeated itself";
+const stream_too_large_cause_text = "Reply exceeded 64 MiB";
+const repetition_retry_guidance =
+    "Last reply repeated and was discarded. " ++ stream_guard_smaller_steps;
+const stream_too_large_retry_guidance =
+    "Last reply exceeded the 64 MiB stream limit and was discarded. " ++ stream_guard_smaller_steps;
+const imitated_message_note =
+    "Your last reply went on past its end with a message in the form Rooie uses for monitor events, subagent messages, and context updates. You wrote that message yourself: nobody sent it, and what it says did not happen. Rooie removed it and ran none of that reply's tool calls. " ++
+    "Go on from what really happened. If you only wait for an event, end your reply now: Rooie sends each real event as its own message.";
+const imitated_message_end =
+    "The model kept answering messages that nobody sent, so Rooie removed them and ended this reply. Nothing in them was run.";
+
 fn semanticAttemptLimit(max_provider_attempts: usize) usize {
     return if (max_provider_attempts == 0) 1 else max_provider_attempts;
 }
@@ -2576,6 +2591,7 @@ noinline fn effectiveRecoveryToolEvidence(
     completion: ?types.ModelCompletion,
     stream_ctx: *const runtime_assistant_stream.StreamChunkContext,
 ) model_response_recovery.ToolEvidence {
+    if (preserved == .uncertain) return .uncertain;
     const observed = recoveryToolEvidence(completion, stream_ctx);
     return if (observed == .none) preserved else observed;
 }
@@ -2998,6 +3014,30 @@ fn retainCompletedResultInTurnArena(result: *runtime_gateway_step.StreamResult) 
     }
 }
 
+fn keepOwnReply(
+    arena: Allocator,
+    provider: agent_stream_provider.Provider,
+    source: model_provider.ProviderSelection,
+    completed: *agent_stream_provider.Completed,
+    stream: *const imitated_turn.Filter,
+) !bool {
+    const content = completed.completion.content orelse "";
+    const own = try imitated_turn.ownText(arena, if (stream.cut) content[0..@min(stream.cut_at, content.len)] else content);
+    const cut = own.cut or stream.cut;
+    if (!cut and own.text.ptr == content.ptr) return false;
+    if (cut) {
+        completed.completion.tool_calls = &.{};
+        switch (completed.completion.finish_reason orelse .provider_error) {
+            .stop, .length, .tool_calls, .other => completed.completion.finish_reason = .stop,
+            .content_filter, .provider_error => {},
+        }
+    }
+    const text = if (own.text.ptr == content.ptr) try arena.dupe(u8, own.text) else own.text;
+    try discardCompletionProse(arena, provider, source, completed);
+    completed.completion.content = text;
+    return cut;
+}
+
 fn discardCompletionProse(
     arena: Allocator,
     provider: agent_stream_provider.Provider,
@@ -3308,6 +3348,14 @@ const ProviderEventContext = struct {
 
 fn onProviderEvent(raw: *anyopaque, event: agent_stream_provider.Event) void {
     const ctx: *ProviderEventContext = @ptrCast(@alignCast(raw));
+    switch (event) {
+        .content_delta => {},
+        .reasoning_delta => ctx.stream.own_reply.partEnded(),
+        .tool_input_delta, .tool_started => {
+            if (ctx.stream.own_reply.cut) return;
+            ctx.stream.own_reply.partEnded();
+        },
+    }
     switch (event) {
         .content_delta => |chunk| runtime_assistant_stream.onStreamContentChunk(ctx.stream, chunk),
         .reasoning_delta => |chunk| runtime_assistant_stream.onStreamReasoningChunk(ctx.stream, chunk),
@@ -4789,6 +4837,10 @@ fn processQueuedPromptLoop(
     else
         .none;
     var restore_recovery_source = job.recovery_checkpoint != null;
+    var output_limit_cuts: usize = 0;
+    var imitated_replies: usize = 0;
+    var cut_reply_output_tokens: ?u32 = null;
+    var cut_reply_raise_spent = false;
     var step: usize = 0;
     agent_steps_loop: while (agent_steps.allowsStep(config.agent_step_limit, step)) : (step += 1) {
         current_step_index = step + 1;
@@ -4908,6 +4960,7 @@ fn processQueuedPromptLoop(
         var successful_request_cost: ?runtime_prompt_context.RequestCost = null;
         var successful_vision_route: runtime_vision_contracts.VisionRoute = .native_images;
         var successful_vision_mode: runtime_gateway_step.VisionToolMode = .unavailable;
+        var sent_output_limit: ?u32 = null;
         var reset_stream_for_next_attempt = false;
         var auth_retry_used = false;
         var assistant_prefill_recovery_used = false;
@@ -4916,6 +4969,7 @@ fn processQueuedPromptLoop(
         var unknown_window_refusal: ?UnknownWindowRefusal = null;
         var recovery_has_unexecuted_tool_start = false;
         var successful_recovery_strategy: ?model_response_recovery.Strategy = null;
+        var pending_retry_guidance: ?[]const u8 = null;
         defer {
             if (recovery_has_unexecuted_tool_start and finalization.outcome != .paused) {
                 settle_deferred_tool_starts(deps, &stream_ctx, arena, turn_id, config.cancel_flag);
@@ -5022,6 +5076,12 @@ fn processQueuedPromptLoop(
                 &gateway_messages,
                 recovery_strategy,
             );
+            if (pending_retry_guidance) |guidance| {
+                try gateway_messages.append(overlay_arena, .{
+                    .role = .user,
+                    .content = guidance,
+                });
+            }
             const recovery_source_messages = gateway_messages.items;
             const projected_request_messages = blk: {
                 if (job.authorized_image_catalog.len == 0 and job.images.len == 0) {
@@ -5170,9 +5230,10 @@ fn processQueuedPromptLoop(
                 .tool_choice = tool_choice,
                 .vision_mode = vision_mode,
                 .provider_options = provider_opts,
-                .max_output_tokens = model_capabilities.requestOutputTokens(request_capabilities),
+                .max_output_tokens = cut_reply_output_tokens orelse model_capabilities.requestOutputTokens(request_capabilities),
                 .budget = .{ .cancel_flag = config.cancel_flag },
             };
+            sent_output_limit = request_data.max_output_tokens;
             var prepared_request_body: ?[]const u8 = null;
             var request_cost_for_attempt: ?runtime_prompt_context.RequestCost = null;
             if (try deps.agent_stream_provider.buildRequest(
@@ -5464,13 +5525,15 @@ fn processQueuedPromptLoop(
                 .cancel_flag = config.cancel_flag,
                 .provider_attempt_owner = .agent,
             };
-            stream_result = runtime_gateway_step.streamModelCompletion(
+            const streamed_result = runtime_gateway_step.streamModelCompletion(
                 deps.agent_stream_provider,
                 arena,
                 model_request,
                 deps.usage,
                 deps.usage_allocator,
-            ) catch |err| {
+            );
+            runtime_assistant_stream.finishStreamContent(&stream_ctx);
+            stream_result = streamed_result catch |err| {
                 parent_turn_delivery.observeGatewayDelivery(
                     deps,
                     overlay_arena,
@@ -5483,6 +5546,13 @@ fn processQueuedPromptLoop(
                 const consumed_attempts = semantic_attempt +
                     @as(usize, @intFromBool(gateway_attempt_evidence.provider_admitted));
                 const network_failure = gateway_attempt_evidence.network_failure;
+                const stream_guard_abort = err == error.GatewayStreamRepetition or err == error.GatewayStreamTooLarge;
+                const stream_guard_cause_text: ?[]const u8 = if (err == error.GatewayStreamRepetition)
+                    repetition_cause_text
+                else if (err == error.GatewayStreamTooLarge)
+                    stream_too_large_cause_text
+                else
+                    null;
                 const failure_cause: model_response_recovery.FailureCause = if (network_failure) |evidence|
                     switch (evidence.cause) {
                         .transport_interrupted => .transport_interrupted,
@@ -5490,10 +5560,20 @@ fn processQueuedPromptLoop(
                         .connectivity_lost => .connectivity_lost,
                         .stream_stalled => .provider_stream_timeout,
                     }
+                else if (stream_guard_abort)
+                    .response_interrupted
                 else
                     recovery_cause;
-                const failure_diagnostic = types.ModelFailureDiagnostic.init(@errorName(err));
+                const failure_diagnostic = if (stream_guard_cause_text) |text|
+                    types.ModelFailureDiagnostic.init(text)
+                else
+                    types.ModelFailureDiagnostic.init(@errorName(err));
                 latest_recovery_diagnostic = failure_diagnostic;
+                const failure_tool_evidence = effectiveRecoveryToolEvidence(
+                    preserved_tool_evidence,
+                    null,
+                    &stream_ctx,
+                );
                 if (recoveryPauseRequested(config)) {
                     try persistRecoveryCheckpoint(
                         deps,
@@ -5509,11 +5589,7 @@ fn processQueuedPromptLoop(
                         false,
                         failure_cause,
                         .pause,
-                        effectiveRecoveryToolEvidence(
-                            preserved_tool_evidence,
-                            null,
-                            &stream_ctx,
-                        ),
+                        failure_tool_evidence,
                         step_ctx,
                     );
                     try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
@@ -5526,11 +5602,7 @@ fn processQueuedPromptLoop(
                         failure_cause,
                         consumed_attempts,
                         semantic_limit,
-                        pausedRequiredAction(effectiveRecoveryToolEvidence(
-                            preserved_tool_evidence,
-                            null,
-                            &stream_ctx,
-                        )),
+                        pausedRequiredAction(failure_tool_evidence),
                         failure_diagnostic,
                     );
                     pending_auto_retry_status = null;
@@ -5561,13 +5633,21 @@ fn processQueuedPromptLoop(
                         .attempts = .{ .consumed = consumed_attempts, .limit = semantic_limit },
                         .pacing = retry_pacing,
                         .output = if (stream_ctx.interruption_source_or("").len > 0) .partial else .none,
-                        .tool = effectiveRecoveryToolEvidence(
-                            preserved_tool_evidence,
-                            null,
-                            &stream_ctx,
-                        ),
+                        .tool = failure_tool_evidence,
                         .cancelled = cancel_requested,
                         .progress = progress_evidence,
+                        .recovery_elapsed_ns = recoveryElapsedNs(recovery_started_at_ms),
+                    })
+                else if (stream_guard_abort and consumed_attempts < semantic_limit)
+                    model_response_recovery.decide(.{
+                        .cause = failure_cause,
+                        .delivery = .possibly_sent,
+                        .attempts = .{ .consumed = consumed_attempts, .limit = semantic_limit },
+                        .pacing = retry_pacing,
+                        .output = .none,
+                        .tool = failure_tool_evidence,
+                        .cancelled = cancel_requested,
+                        .progress = .unknown,
                         .recovery_elapsed_ns = recoveryElapsedNs(recovery_started_at_ms),
                     })
                 else
@@ -5600,6 +5680,11 @@ fn processQueuedPromptLoop(
                         if (will_auto_retry) "true" else "false",
                     },
                 );
+                if (stream_guard_abort) {
+                    try stream_ctx.discardRepetitiveAttempt();
+                    recovery_last_progress = null;
+                    recovery_no_progress_streak = 0;
+                }
                 if (stop_state.retained_candidate != null) {
                     try copyLatestStopPartial(
                         arena,
@@ -5621,11 +5706,7 @@ fn processQueuedPromptLoop(
                     false,
                     failure_cause,
                     recovery_decision.strategy,
-                    effectiveRecoveryToolEvidence(
-                        preserved_tool_evidence,
-                        null,
-                        &stream_ctx,
-                    ),
+                    failure_tool_evidence,
                     step_ctx,
                 );
                 const auto_retry_status_published = will_auto_retry;
@@ -5659,11 +5740,7 @@ fn processQueuedPromptLoop(
                         false,
                         failure_cause,
                         .pause,
-                        effectiveRecoveryToolEvidence(
-                            preserved_tool_evidence,
-                            null,
-                            &stream_ctx,
-                        ),
+                        failure_tool_evidence,
                         step_ctx,
                     );
                     try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
@@ -5676,11 +5753,7 @@ fn processQueuedPromptLoop(
                         failure_cause,
                         consumed_attempts,
                         semantic_limit,
-                        pausedRequiredAction(effectiveRecoveryToolEvidence(
-                            preserved_tool_evidence,
-                            null,
-                            &stream_ctx,
-                        )),
+                        pausedRequiredAction(failure_tool_evidence),
                         failure_diagnostic,
                     );
                     return;
@@ -5735,19 +5808,24 @@ fn processQueuedPromptLoop(
                         null,
                         failure_diagnostic,
                     );
-                    preserved_tool_evidence = effectiveRecoveryToolEvidence(
-                        preserved_tool_evidence,
-                        null,
-                        &stream_ctx,
-                    );
+                    preserved_tool_evidence = failure_tool_evidence;
                     recovery_strategy = recovery_decision.strategy;
                     recovery_cause = failure_cause;
                     retry_pacing = recovery_decision.next_pacing;
-                    if (recovery_strategy == .regenerate_tool) {
+                    if (recovery_strategy == .regenerate_tool or recovery_strategy == .reconcile_tool) {
                         recovery_has_unexecuted_tool_start = true;
                     }
+                    if (stream_guard_abort) {
+                        pending_retry_guidance = if (err == error.GatewayStreamRepetition)
+                            repetition_retry_guidance
+                        else
+                            stream_too_large_retry_guidance;
+                        reset_stream_for_next_attempt = false;
+                    } else {
+                        pending_retry_guidance = null;
+                        reset_stream_for_next_attempt = true;
+                    }
                     semantic_attempt = consumed_attempts;
-                    reset_stream_for_next_attempt = true;
                     continue;
                 }
                 if (recovery_decision.strategy == .pause) {
@@ -5891,13 +5969,15 @@ fn processQueuedPromptLoop(
                     model_request.delivery = &replay_delivery;
                     model_request.attempt_evidence = &replay_evidence;
                     const replay_wait_started_ms = io_mod.milliTimestamp();
-                    stream_result = try runtime_gateway_step.streamModelCompletion(
+                    const replay_result = try runtime_gateway_step.streamModelCompletion(
                         deps.agent_stream_provider,
                         arena,
                         model_request,
                         deps.usage,
                         deps.usage_allocator,
                     );
+                    runtime_assistant_stream.finishStreamContent(&stream_ctx);
+                    stream_result = replay_result;
                     pushNetworkRecord(deps, job.provider, gateway_model, replay_wait_started_ms, &stream_result);
                     parent_turn_delivery.observeGatewayDelivery(
                         deps,
@@ -6790,6 +6870,11 @@ fn processQueuedPromptLoop(
             break;
         }
         defer if (stream_result_set) stream_result.deinit(arena);
+        switch (stream_result) {
+            .completed => |*completed| stream_ctx.own_reply.cut = try keepOwnReply(arena, deps.agent_stream_provider, .{ .provider = job.provider, .model = gateway_model }, completed, &stream_ctx.own_reply),
+            .failed => {},
+        }
+        if (stream_ctx.own_reply.cut) debug_trace.eventf("agent", "imitated_message_removed", step_ctx, "model={s} own_bytes={d}", .{ gateway_model, stream_ctx.raw_text.items.len });
         var completion = streamCompletion(stream_result);
         const provider_replay: ?types.ProviderReplay = if (completion.provider_state_json) |parts| replay: {
             stream_result.completed.completion.provider_state_json = null;
@@ -6923,6 +7008,7 @@ fn processQueuedPromptLoop(
             return;
         }
         const disposition = types.classifyProviderCompletion(completion);
+        if (disposition == .completed) output_limit_cuts = 0;
         switch (disposition) {
             .completed, .length_limited => {},
             .interrupted => {
@@ -6971,7 +7057,8 @@ fn processQueuedPromptLoop(
                 return error.ModelError;
             },
         }
-        if (successful_vision_mode == .required and completion.tool_calls.len == 0) {
+        const reply_imitated = stream_ctx.own_reply.cut;
+        if (successful_vision_mode == .required and completion.tool_calls.len == 0 and !reply_imitated) {
             try pushTerminalAutoRetryStatusIfNeeded(
                 deps,
                 successful_recovery_strategy != null,
@@ -6989,6 +7076,22 @@ fn processQueuedPromptLoop(
             finish_trace.finish("required_vision_call_missing");
             return error.RequiredVisionToolCallMissing;
         }
+        imitated_replies = if (reply_imitated) imitated_replies + 1 else 0;
+        if (reply_imitated) {
+            try stream_ctx.provisional_statuses.finishImitatedStarts(deps, stream_ctx.alloc, arena, turn_id);
+            const step_left = agent_steps.allowsStep(config.agent_step_limit, step + 1);
+            if (imitated_turn.decide(imitated_replies - 1, step_left) == .continue_turn) {
+                output_limit_cuts = 0;
+                if (std.mem.trim(u8, partial_assistant, " \t\r\n").len > 0) {
+                    try within_turn_suffix.append(arena, .{
+                        .role = .assistant,
+                        .content = try arena.dupe(u8, partial_assistant),
+                    });
+                }
+                try within_turn_suffix.append(arena, .{ .role = .user, .content = imitated_message_note });
+                continue :agent_steps_loop;
+            }
+        }
         if (recovery_has_unexecuted_tool_start) {
             try stream_ctx.provisional_statuses.finishUnmatchedRecoveryStarts(
                 deps,
@@ -7004,6 +7107,7 @@ fn processQueuedPromptLoop(
             try pushAutoRecoveredStatus(deps, semantic_attempt, semantic_limit);
         }
         latest_recovery_diagnostic = null;
+        pending_retry_guidance = null;
         recovery_strategy = null;
         recovery_cause = .transport_interrupted;
         retry_pacing = .idle;
@@ -7131,6 +7235,43 @@ fn processQueuedPromptLoop(
             try deps.agent_stream_provider.projectReplay(arena, provider_replay, &.{}, true, !terminal_provider_completion)
         else
             provider_replay;
+        if (disposition == .length_limited) {
+            output_limit_cuts += 1;
+            if (!cut_reply_raise_spent) {
+                cut_reply_raise_spent = true;
+                if (model_capabilities.cutReplyOutputTokens(request_capabilities, completion.usage.output_tokens)) |limit| {
+                    if (sent_output_limit == null or limit > sent_output_limit.?) {
+                        cut_reply_output_tokens = limit;
+                    }
+                }
+            }
+            const more_cuts_allowed = output_limit_cuts < 3 and
+                agent_steps.allowsStep(config.agent_step_limit, step + 1);
+            if (more_cuts_allowed) {
+                const partial_text = completion.content orelse "";
+                if (std.mem.trim(u8, partial_text, " \t\r\n").len > 0) {
+                    try within_turn_suffix.append(arena, .{
+                        .role = .assistant,
+                        .content = try arena.dupe(u8, partial_text),
+                    });
+                }
+                const note = if (completion.tool_calls.len > 0 or std.mem.trim(u8, partial_text, " \t\r\n").len == 0)
+                    stream_guard_smaller_steps
+                else
+                    "The reply was cut off at its output limit. Continue exactly where it stopped, without repeating text. If you planned to use tools, call them now, one step at a time.";
+                try within_turn_suffix.append(arena, .{ .role = .user, .content = note });
+                debug_trace.eventf("agent", "output_limit_cut", step_ctx, "action={s} complete_calls={d} cut_calls={d} in_a_row={d} max_output_tokens={any} raised_to={any} effort={s}", .{
+                    if (completion.tool_calls.len > 0) "end_turn_tool_calls" else "continue_text",
+                    @as(usize, 0),
+                    completion.tool_calls.len,
+                    output_limit_cuts,
+                    sent_output_limit,
+                    cut_reply_output_tokens,
+                    config.effort.label(),
+                });
+                continue :agent_steps_loop;
+            }
+        }
         if (disposition == .length_limited and completion.tool_calls.len > 0) {
             const assistant_text = try runtime_assistant_stream.finishLengthLimitedToolCallCompletion(deps, arena, completion, stream_ctx.raw_text.items.len);
             debug_trace.eventf("agent", "provider_completion_blocked", step_ctx, "finish_reason={s} tool_calls={d}", .{
@@ -7196,6 +7337,7 @@ fn processQueuedPromptLoop(
                 std.mem.trim(u8, partial_assistant, " \t\r\n").len > 0;
             const needs_continuation =
                 disposition == .completed and
+                !reply_imitated and
                 !continuation_injected and
                 silent_tool_steps >= 2 and
                 !has_content;
@@ -7217,7 +7359,8 @@ fn processQueuedPromptLoop(
                 try within_turn_suffix.append(arena, .{ .role = .user, .content = continuation_prompt });
                 continue;
             }
-            const raw_final = if (has_content) partial_assistant else "Done.";
+            const empty_final: []const u8 = if (reply_imitated) imitated_message_end else "Done.";
+            const raw_final = if (has_content) partial_assistant else empty_final;
             const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
             const rendered = if (final_text.len > 0) final_text else "Done.";
             const history_text = try arena.dupe(u8, raw_final);
@@ -10385,6 +10528,48 @@ test "an unrelated 400 does not trigger compaction even when the request grew" {
     });
     try std.testing.expect(refused_for_length);
     try std.testing.expect(shouldRecoverContextOverflow(bare, true, true, true, false, refused_for_length));
+}
+
+test "imitated message removal keeps the model's text and drops following tool calls" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const frame = std.mem.trimEnd(u8, @import("../../shared/agent_frame.zig").report_header, "\n");
+    const content = try std.mem.concat(alloc, u8, &.{ "Checking.\n\nuser\n", frame, "\n{\"agent\":\"x\"}" });
+    defer alloc.free(content);
+    const calls = [_]types.ToolCall{.{ .id = "c1", .name = "read_file", .arguments_json = "{}" }};
+    var completed: agent_stream_provider.Completed = .{ .completion = .{
+        .content = content,
+        .tool_calls = &calls,
+        .finish_reason = .tool_calls,
+    } };
+    const filter: imitated_turn.Filter = .{};
+    const cut = try keepOwnReply(arena, agent_stream_provider.unavailable_provider, .{ .provider = .{}, .model = "m" }, &completed, &filter);
+    try std.testing.expect(cut);
+    try std.testing.expectEqualStrings("Checking.\n\n", completed.completion.content.?);
+    try std.testing.expectEqual(@as(usize, 0), completed.completion.tool_calls.len);
+    try std.testing.expectEqual(types.ProviderFinishReason.stop, completed.completion.finish_reason.?);
+
+    const normal = "Checking.\n\nuser\nis a role.";
+    var normal_completed: agent_stream_provider.Completed = .{ .completion = .{
+        .content = normal,
+        .finish_reason = .stop,
+    } };
+    const normal_cut = try keepOwnReply(arena, agent_stream_provider.unavailable_provider, .{ .provider = .{}, .model = "m" }, &normal_completed, &filter);
+    try std.testing.expect(!normal_cut);
+    try std.testing.expectEqualStrings(normal, normal_completed.completion.content.?);
+    try std.testing.expect(normal_completed.completion.content.?.ptr == normal.ptr);
+}
+
+test "uncertain recovery tool evidence stays uncertain after a later local tool start" {
+    var deps: AgentRuntimeDeps = undefined;
+    var stream_ctx = runtime_assistant_stream.StreamChunkContext{
+        .hooks = &deps,
+        .turn_id = 1,
+    };
+    stream_ctx.saw_tool_start = true;
+    try std.testing.expectEqual(model_response_recovery.ToolEvidence.uncertain, effectiveRecoveryToolEvidence(.uncertain, null, &stream_ctx));
 }
 
 fn testProbeAccepts(_: ?*const anyopaque, scratch: Allocator, arguments_json: []const u8) Allocator.Error!bool {

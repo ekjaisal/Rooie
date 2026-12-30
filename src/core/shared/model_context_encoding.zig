@@ -20,6 +20,8 @@
 
 const std = @import("std");
 
+pub const context_update_tag = "fx-context-update";
+
 pub fn writeScalar(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!void {
     var index: usize = 0;
     while (index < value.len) {

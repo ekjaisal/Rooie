@@ -146,6 +146,7 @@ const generation_response_max_bytes: usize = 128 * 1024;
 const generation_lookup_timeout_ms: i64 = 30_000;
 
 const max_sse_event_line_bytes: usize = 32 * 1024 * 1024;
+const max_sse_aggregate_bytes: usize = 64 * 1024 * 1024;
 const default_gateway_base_url = "";
 
 pub const user_agent = "rooie/" ++ build_options.version;
@@ -2164,7 +2165,9 @@ const SseStreamedToolInput = struct {
     arguments: std.ArrayList(u8),
     state: StreamedToolInputState = .open,
     label_sent: bool = false,
+    repetition: sse.RepetitionDetector = .{},
     fn deinit(self: *SseStreamedToolInput, alloc: std.mem.Allocator) void {
+        self.repetition.deinit(alloc);
         self.id.deinit(alloc);
         self.name.deinit(alloc);
         self.arguments.deinit(alloc);
@@ -2954,6 +2957,24 @@ fn consumeSseStreamTraced(
     content_capture_limit: ?usize,
     progress_watch: ?*ConnectedRequestWatch,
 ) !types.ModelCompletion {
+    return consumeSseStreamTracedBounded(alloc, reader, callback_ctx, on_content_chunk, on_tool_start, on_reasoning_chunk, on_tool_input_chunk, cancel_flag, resolved_model_trace, expected_provider_tool_name, content_capture_limit, progress_watch, max_sse_aggregate_bytes);
+}
+
+fn consumeSseStreamTracedBounded(
+    alloc: std.mem.Allocator,
+    reader: *std.Io.Reader,
+    callback_ctx: *anyopaque,
+    on_content_chunk: StreamCallback,
+    on_tool_start: ?ToolStartCallback,
+    on_reasoning_chunk: ?StreamCallback,
+    on_tool_input_chunk: ?StreamCallback,
+    cancel_flag: *std.atomic.Value(bool),
+    resolved_model_trace: ?ResolvedModelTrace,
+    expected_provider_tool_name: ?[]const u8,
+    content_capture_limit: ?usize,
+    progress_watch: ?*ConnectedRequestWatch,
+    max_total_bytes: ?usize,
+) !types.ModelCompletion {
     var content_buf: std.ArrayList(u8) = .empty;
     defer content_buf.deinit(alloc);
     var replay = GatewayReplayBuilder{ .alloc = alloc };
@@ -2989,7 +3010,11 @@ fn consumeSseStreamTraced(
     var provider_failure_detail: ?[]u8 = null;
     defer if (provider_failure_detail) |detail| alloc.free(detail);
     var data_event_count: usize = 0;
-    var event_reader = sse.Reader{ .max_event_bytes = max_sse_event_line_bytes };
+    var text_repetition = sse.RepetitionChannel{};
+    defer text_repetition.deinit(alloc);
+    var reasoning_repetition = sse.RepetitionChannel{};
+    defer reasoning_repetition.deinit(alloc);
+    var event_reader = sse.Reader{ .max_event_bytes = max_sse_event_line_bytes, .max_total_bytes = max_total_bytes };
     defer event_reader.deinit(alloc);
     while (true) {
         if (cancel_flag.load(.seq_cst)) {
@@ -2998,6 +3023,7 @@ fn consumeSseStreamTraced(
         }
         const payload = event_reader.next(alloc, reader, cancel_flag) catch |err| switch (err) {
             error.EventTooLarge => return error.GatewaySseEventTooLarge,
+            error.StreamTooLarge => return error.GatewayStreamTooLarge,
             error.Cancelled => {
                 traceSseTermination(resolved_model_trace, "cancellation", finish_reason_holder);
                 break;
@@ -3090,6 +3116,7 @@ fn consumeSseStreamTraced(
         } else if (std.mem.eql(u8, event_type, "text-delta")) {
             if (root.object.get("delta")) |delta_val| {
                 if (delta_val == .string and delta_val.string.len > 0) {
+                    if (try text_repetition.feed(alloc, delta_val.string)) return error.GatewayStreamRepetition;
                     const retained = if (content_capture_limit) |limit|
                         delta_val.string[0..@min(delta_val.string.len, limit -| content_buf.items.len)]
                     else
@@ -3099,11 +3126,10 @@ fn consumeSseStreamTraced(
                 }
             }
         } else if (std.mem.eql(u8, event_type, "reasoning-delta")) {
-            if (on_reasoning_chunk) |callback| {
-                if (root.object.get("delta")) |delta_val| {
-                    if (delta_val == .string and delta_val.string.len > 0) {
-                        callback(callback_ctx, delta_val.string);
-                    }
+            if (root.object.get("delta")) |delta_val| {
+                if (delta_val == .string and delta_val.string.len > 0) {
+                    if (try reasoning_repetition.feed(alloc, delta_val.string)) return error.GatewayStreamRepetition;
+                    if (on_reasoning_chunk) |callback| callback(callback_ctx, delta_val.string);
                 }
             }
         } else if (std.mem.eql(u8, event_type, "tool-input-start")) {
@@ -3150,10 +3176,13 @@ fn consumeSseStreamTraced(
             if (is_delta) {
                 const delta_value = root.object.get("delta") orelse continue;
                 if (delta_value != .string) continue;
+                const prev_len = record.arguments.items.len;
                 try record.arguments.appendSlice(alloc, delta_value.string);
+                if (try record.repetition.feedSlice(alloc, record.arguments.items, prev_len)) return error.GatewayStreamRepetition;
                 if (on_tool_input_chunk) |callback| callback(callback_ctx, delta_value.string);
             } else {
                 record.state = .ended;
+                record.repetition.deinit(alloc);
             }
         } else if (std.mem.eql(u8, event_type, "tool-call")) {
             var acc: SseToolCallAccumulator = .{
@@ -4417,4 +4446,82 @@ test "TLS certificate key usage errors are not retryable" {
     try std.testing.expect(!isRetryableGatewayError(error.TlsCertificateKeyUsageNotAllowed));
     try std.testing.expect(!isRetryableAgentNetworkError(error.TlsCertificateKeyUsageNotAllowed));
     try std.testing.expect(!isRetryableConnectionSetupError(error.TlsCertificateKeyUsageNotAllowed));
+}
+
+test "streaming repetition breaker: gateway SSE channels abort repeated output" {
+    const alloc = std.testing.allocator;
+    const unit = "REPEAT_UNIT_32_BYTES_0123456789!";
+    const Noop = struct {
+        fn chunk(_: *anyopaque, _: []const u8) void {}
+        fn tool(_: *anyopaque, _: []const u8, _: []const u8, _: ?[]const u8, _: ?[]const u8) void {}
+    };
+    for ([_][]const u8{ "text-delta", "reasoning-delta", "tool" }) |channel| {
+        var buf: std.Io.Writer.Allocating = .init(alloc);
+        defer buf.deinit();
+        if (std.mem.eql(u8, channel, "tool")) {
+            try buf.writer.writeAll("data: {\"type\":\"tool-input-start\",\"id\":\"tc_1\",\"toolName\":\"edit_file\"}\n\n");
+        }
+        var pad: usize = 0;
+        while (pad < 17 * 1024) : (pad += 16) {
+            var chunk: [16]u8 = undefined;
+            for (0..16) |j| {
+                const x = (pad + j) *% 2654435761;
+                chunk[j] = @intCast('a' + ((x ^ (x >> 7) ^ (x >> 15)) % 26));
+            }
+            if (std.mem.eql(u8, channel, "tool")) {
+                try buf.writer.print("data: {{\"type\":\"tool-input-delta\",\"id\":\"tc_1\",\"delta\":\"{s}\"}}\n\n", .{chunk});
+            } else {
+                try buf.writer.print("data: {{\"type\":\"{s}\",\"id\":\"s_1\",\"delta\":\"{s}\"}}\n\n", .{ channel, chunk });
+            }
+        }
+        for (0..300) |_| {
+            if (std.mem.eql(u8, channel, "tool")) {
+                try buf.writer.print("data: {{\"type\":\"tool-input-delta\",\"id\":\"tc_1\",\"delta\":\"{s}\"}}\n\n", .{unit});
+            } else {
+                try buf.writer.print("data: {{\"type\":\"{s}\",\"id\":\"s_1\",\"delta\":\"{s}\"}}\n\n", .{ channel, unit });
+            }
+        }
+        var reader = std.Io.Reader.fixed(buf.written());
+        var cancelled = std.atomic.Value(bool).init(false);
+        var ctx: u8 = 0;
+        const res = consumeSseStreamTraced(alloc, &reader, &ctx, Noop.chunk, Noop.tool, Noop.chunk, Noop.chunk, &cancelled, null, null, null, null);
+        if (res) |completion| {
+            var owned = completion;
+            deinitGatewayCompletion(alloc, &owned);
+            return error.TestExpectedError;
+        } else |err| {
+            try std.testing.expectEqual(error.GatewayStreamRepetition, err);
+        }
+    }
+    try std.testing.expectEqualStrings("reply too large to read", types.knownErrorText("GatewayStreamTooLarge") orelse "");
+    try std.testing.expect(types.knownErrorText("GatewayStreamRepetition") != null);
+    try std.testing.expect(networkFailureEvidence(error.GatewayStreamTooLarge, .possibly_sent) == null);
+    try std.testing.expect(networkFailureEvidence(error.GatewayStreamRepetition, .possibly_sent) == null);
+    try std.testing.expectEqual(@as(usize, 64 * 1024 * 1024), max_sse_aggregate_bytes);
+}
+
+test "streaming repetition breaker: gateway SSE aggregate cap maps to stream too large and tool calls stay separate" {
+    const alloc = std.testing.allocator;
+    const wire = "data: {\"type\":\"text-delta\",\"id\":\"t1\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"finish\",\"finishReason\":{\"unified\":\"stop\"}}\n\n";
+    const Noop = struct {
+        fn chunk(_: *anyopaque, _: []const u8) void {}
+    };
+    var under = std.Io.Reader.fixed(wire);
+    var cancelled = std.atomic.Value(bool).init(false);
+    var ctx: u8 = 0;
+    var under_completion = try consumeSseStreamTracedBounded(alloc, &under, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, wire.len);
+    deinitGatewayCompletion(alloc, &under_completion);
+    var over = std.Io.Reader.fixed(wire);
+    try std.testing.expectError(error.GatewayStreamTooLarge, consumeSseStreamTracedBounded(alloc, &over, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null, wire.len - 1));
+
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    defer buf.deinit();
+    var i: usize = 0;
+    while (i < 500) : (i += 1) {
+        try buf.writer.print("data: {{\"type\":\"tool-input-start\",\"id\":\"c{d}\",\"toolName\":\"read_file\"}}\n\ndata: {{\"type\":\"tool-input-delta\",\"id\":\"c{d}\",\"delta\":\"{{}}\"}}\n\ndata: {{\"type\":\"tool-input-end\",\"id\":\"c{d}\"}}\n\n", .{ i, i, i });
+    }
+    try buf.writer.writeAll("data: {\"type\":\"finish\",\"finishReason\":{\"unified\":\"stop\"}}\n\n");
+    var reader = std.Io.Reader.fixed(buf.written());
+    var completion = try consumeSseStreamTraced(alloc, &reader, &ctx, Noop.chunk, null, null, null, &cancelled, null, null, null, null);
+    deinitGatewayCompletion(alloc, &completion);
 }

@@ -40,6 +40,7 @@ const runtime_deps = @import("deps.zig");
 const runtime_telemetry = @import("telemetry.zig");
 const runtime_tool_contracts = @import("tool_contracts.zig");
 const runtime_tool_presentation = @import("tool_presentation.zig");
+const imitated_turn = @import("imitated_turn.zig");
 const response_language = @import("response_language.zig");
 
 const Allocator = std.mem.Allocator;
@@ -87,12 +88,14 @@ pub const StreamChunkContext = struct {
     saw_visible_text: bool = false,
     saw_tool_start: bool = false,
     saw_provider_tool_start: bool = false,
+    saw_unrepeatable_provider_tool_start: bool = false,
     saw_visible_text_after_tool_start: bool = false,
     last_byte_was_newline: bool = false,
     trailing_newline_count: u8 = 0,
     first_model_output_at_ms: ?i64 = null,
     markdown: assistant_presentation.MarkdownProcessor = .{},
     raw_text: std.ArrayList(u8) = .empty,
+    own_reply: imitated_turn.Filter = .{},
     streamed_output_bytes: usize = 0,
     interrupted_source: std.ArrayList(u8) = .empty,
     response_started: bool = false,
@@ -145,7 +148,21 @@ pub const StreamChunkContext = struct {
         try self.hooks.push_text(self.hooks.ctx, .assistant_started);
         self.response_started = true;
     }
+    pub fn forgetAttemptText(self: *StreamChunkContext) void {
+        self.raw_text.clearRetainingCapacity();
+        self.interrupted_source.clearRetainingCapacity();
+    }
+    pub fn discardRepetitiveAttempt(self: *StreamChunkContext) !void {
+        const had_accepted = self.accepted_source().len > 0;
+        self.forgetAttemptText();
+        try self.beginRecoveryAttempt();
+        if (had_accepted) {
+            try self.hooks.push_text(self.hooks.ctx, .{ .assistant_restarted = "" });
+            try self.hooks.push_text(self.hooks.ctx, .assistant_started);
+        }
+    }
     pub fn beginRecoveryAttempt(self: *StreamChunkContext) !void {
+        self.own_reply = .{};
         if (self.response_language_staging()) {
             self.drop_staged_response_language_candidate();
         }
@@ -174,6 +191,7 @@ pub const StreamChunkContext = struct {
         self.response_language_next_probe_bytes = 5;
         self.saw_tool_start = false;
         self.saw_provider_tool_start = false;
+        self.saw_unrepeatable_provider_tool_start = false;
         self.saw_visible_text_after_tool_start = false;
         self.first_model_output_at_ms = null;
         self.streamed_output_bytes = 0;
@@ -239,6 +257,7 @@ pub const StreamChunkContext = struct {
 
 pub fn onStreamContentChunk(ctx: *anyopaque, chunk: []const u8) void {
     const stream_ctx: *StreamChunkContext = @ptrCast(@alignCast(ctx));
+    if (chunk.len == 0) return stream_ctx.own_reply.partEnded();
     stream_ctx.markModelOutput();
     stream_ctx.streamed_output_bytes += chunk.len;
     publishTurnPhase(stream_ctx, .generating);
@@ -254,11 +273,23 @@ pub fn onStreamContentChunk(ctx: *anyopaque, chunk: []const u8) void {
         return;
     };
     if (sanitized.items.len == 0) return;
-    streamAssistantChunk(stream_ctx, sanitized.items) catch {};
+    stream_ctx.own_reply.push(sanitized.items, OwnTextSink{ .stream_ctx = stream_ctx });
     if (stream_ctx.flush_assistant_stream_per_content_chunk) {
         flushAssistantStream(stream_ctx) catch {};
     }
 }
+
+pub fn finishStreamContent(stream_ctx: *StreamChunkContext) void {
+    stream_ctx.own_reply.finish(OwnTextSink{ .stream_ctx = stream_ctx });
+}
+
+const OwnTextSink = struct {
+    stream_ctx: *StreamChunkContext,
+
+    pub fn write(self: OwnTextSink, text: []const u8) void {
+        streamAssistantChunk(self.stream_ctx, text) catch {};
+    }
+};
 
 pub fn onStreamReasoningChunk(ctx: *anyopaque, chunk: []const u8) void {
     const stream_ctx: *StreamChunkContext = @ptrCast(@alignCast(ctx));
@@ -359,6 +390,14 @@ pub fn onStreamToolStart(ctx: *anyopaque, tool_id: []const u8, tool_name: []cons
     }
 }
 
+pub fn noteProviderToolStart(stream_ctx: *StreamChunkContext, tool_name: []const u8) void {
+    stream_ctx.saw_tool_start = true;
+    stream_ctx.saw_provider_tool_start = true;
+    if (!runtime_tool_presentation.providerToolOnlyReads(stream_ctx.hooks.tool_registry, tool_name)) {
+        stream_ctx.saw_unrepeatable_provider_tool_start = true;
+    }
+}
+
 pub fn recordStreamToolStart(ctx: *anyopaque, tool_name: []const u8) void {
     const stream_ctx: *StreamChunkContext = @ptrCast(@alignCast(ctx));
     stream_ctx.saw_tool_start = true;
@@ -366,7 +405,7 @@ pub fn recordStreamToolStart(ctx: *anyopaque, tool_name: []const u8) void {
         stream_ctx.hooks.tool_registry,
         tool_name,
     )) {
-        stream_ctx.saw_provider_tool_start = true;
+        noteProviderToolStart(stream_ctx, tool_name);
     }
 }
 
@@ -980,4 +1019,100 @@ fn checkSemanticCodeBlockCaptureAllocationFailures(alloc: Allocator) !void {
             "after code\n",
     );
     try std.testing.expectEqual(@as(usize, 1), capture.code_blocks.items.len);
+}
+
+test "streaming repetition breaker: discardRepetitiveAttempt clears text and emits empty restart when accepted" {
+    const alloc = std.testing.allocator;
+    const Log = struct {
+        restarts: usize = 0,
+        starts: usize = 0,
+        non_empty_restart: bool = false,
+        fn pushText(raw: *anyopaque, emission: runtime_deps.TextEmission) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            switch (emission) {
+                .assistant_restarted => |t| {
+                    self.restarts += 1;
+                    if (t.len > 0) self.non_empty_restart = true;
+                },
+                .assistant_started => self.starts += 1,
+                else => {},
+            }
+        }
+        fn pushEvent(_: *anyopaque, _: WorkerEvent) !void {}
+    };
+    var capture = StreamCapture{};
+    defer capture.deinit(alloc);
+    var hook_set = capture.hooks();
+    var log = Log{};
+    hook_set.ctx = @ptrCast(&log);
+    hook_set.push_text = Log.pushText;
+    hook_set.push_event = Log.pushEvent;
+    var stream_ctx = StreamChunkContext{
+        .hooks = &hook_set,
+        .semantic_presentation = capture.semanticPresentationSink(),
+        .turn_id = 1,
+        .alloc = alloc,
+    };
+    defer stream_ctx.deinit();
+
+    try stream_ctx.discardRepetitiveAttempt();
+    try std.testing.expectEqual(@as(usize, 0), log.restarts);
+    try std.testing.expectEqual(@as(usize, 0), log.starts);
+
+    try stream_ctx.interrupted_source.appendSlice(alloc, "STALE_PRIOR");
+    try streamAssistantChunk(&stream_ctx, "REPEATING_DRAFT");
+    const starts_before = log.starts;
+    try stream_ctx.discardRepetitiveAttempt();
+    try std.testing.expectEqualStrings("", stream_ctx.raw_text.items);
+    try std.testing.expectEqualStrings("", stream_ctx.interrupted_source.items);
+    try std.testing.expectEqual(@as(usize, 1), log.restarts);
+    try std.testing.expect(!log.non_empty_restart);
+    try std.testing.expectEqual(starts_before + 1, log.starts);
+
+    noteProviderToolStart(&stream_ctx, "exa_search");
+    try std.testing.expect(stream_ctx.saw_provider_tool_start);
+    try std.testing.expect(!stream_ctx.saw_unrepeatable_provider_tool_start);
+    noteProviderToolStart(&stream_ctx, "");
+    try std.testing.expect(stream_ctx.saw_unrepeatable_provider_tool_start);
+    try stream_ctx.discardRepetitiveAttempt();
+    noteProviderToolStart(&stream_ctx, "code_execution");
+    try std.testing.expect(stream_ctx.saw_unrepeatable_provider_tool_start);
+}
+
+test "streaming imitated message cuts the reply before it and keeps the model's own text" {
+    const alloc = std.testing.allocator;
+    const Log = struct {
+        rendered: std.ArrayList(u8) = .empty,
+        fn pushText(raw: *anyopaque, emission: runtime_deps.TextEmission) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            switch (emission) {
+                .assistant_rendered => |text| try self.rendered.appendSlice(alloc, text),
+                else => {},
+            }
+        }
+        fn pushEvent(_: *anyopaque, _: WorkerEvent) !void {}
+    };
+    var capture = StreamCapture{};
+    defer capture.deinit(alloc);
+    var hook_set = capture.hooks();
+    var log = Log{};
+    defer log.rendered.deinit(alloc);
+    hook_set.ctx = @ptrCast(&log);
+    hook_set.push_text = Log.pushText;
+    hook_set.push_event = Log.pushEvent;
+    var stream_ctx = StreamChunkContext{
+        .hooks = &hook_set,
+        .turn_id = 1,
+        .alloc = alloc,
+    };
+    defer stream_ctx.deinit();
+    const frame = std.mem.trimEnd(u8, @import("../../shared/agent_frame.zig").report_header, "\n");
+    const imitated = try std.mem.concat(alloc, u8, &.{ "user\n", frame, "\n{}" });
+    defer alloc.free(imitated);
+    onStreamContentChunk(&stream_ctx, "Waiting.\n");
+    onStreamContentChunk(&stream_ctx, imitated);
+    finishStreamContent(&stream_ctx);
+    try std.testing.expect(stream_ctx.own_reply.cut);
+    try std.testing.expectEqualStrings("Waiting.\n", stream_ctx.raw_text.items);
+    try std.testing.expectEqualStrings("Waiting.\n", log.rendered.items);
 }

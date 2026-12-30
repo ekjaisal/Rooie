@@ -64,6 +64,15 @@ pub fn streamStartMayHaveExecutedAtProvider(
     return spec.provider_executed;
 }
 
+pub fn providerToolOnlyReads(
+    registry: tool_dispatch.Registry,
+    tool_name: []const u8,
+) bool {
+    if (isProviderSearchAlias(tool_name)) return true;
+    const spec = registry.lookup(tool_name) orelse return false;
+    return spec.provider_executed and spec.activity_kind == .read;
+}
+
 fn fallbackToolDisplay(
     registry: tool_dispatch.Registry,
     tool_name: []const u8,
@@ -460,6 +469,16 @@ pub const ProvisionalToolStatuses = struct {
             self.forget(alloc, status.id);
         }
     }
+    pub fn finishImitatedStarts(
+        self: *ProvisionalToolStatuses,
+        hooks: *const AgentRuntimeDeps,
+        alloc: Allocator,
+        arena: Allocator,
+        turn_id: u64,
+    ) !void {
+        try self.finishUnmatchedRecoveryStarts(hooks, alloc, arena, turn_id, &.{});
+    }
+
     pub fn finishUnmatchedRecoveryStarts(
         self: *ProvisionalToolStatuses,
         hooks: *const AgentRuntimeDeps,
