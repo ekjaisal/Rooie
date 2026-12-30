@@ -593,9 +593,24 @@ pub fn applyInitialSessionGrants(
     arena: Allocator,
     local_grants: *std.ArrayList(PermissionGrant),
     workspace_root: []const u8,
-    call: ToolCall,
+    asked_call: ToolCall,
+    mcp_permission: ?types.McpPermission,
     target_path: []const u8,
 ) !void {
+    var call = asked_call;
+    if (call.mcp_permission == null) call.mcp_permission = mcp_permission;
+    if (call.mcp_permission) |permission| {
+        const grant: PermissionGrant = .{
+            .tool_name = try arena.dupe(u8, permission.name),
+            .target_path = try arena.dupe(
+                u8,
+                permissions.mcpGrantTarget(permission, if (permission.alias.len > 0) permission.alias else call.name),
+            ),
+        };
+        try appendLocalGrant(arena, local_grants, grant);
+        try propagateGrant(hooks, grant);
+        return;
+    }
     const command_call = try tooling_tool_admission.callUsesCommandAuthority(
         hooks.tool_registry,
         arena,

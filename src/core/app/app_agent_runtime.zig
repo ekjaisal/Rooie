@@ -271,6 +271,7 @@ pub fn Runtime(comptime App: type) type {
                 .tracker = &app.change_tracker,
                 .mcp_ctx = @ptrCast(app),
                 .mcp_has_tool = mcpHasTool,
+                .mcp_permission = mcpPermission,
                 .mcp_validate_tool = validateMcpTool,
                 .mcp_call_tool = callMcpTool,
                 .mcp_search_tools = searchMcpTools,
@@ -415,6 +416,13 @@ pub fn Runtime(comptime App: type) type {
         fn mcpHasTool(raw_ctx: *anyopaque, name: []const u8, access: tool_mcp_runtime.Access) bool {
             const app: *App = @ptrCast(@alignCast(raw_ctx));
             return app.hasMcpTool(name, access);
+        }
+        fn mcpPermission(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, rules: types.PermissionRuleSet, access: tool_mcp_runtime.Access) Allocator.Error!tool_mcp_runtime.PermissionLookup {
+            const app: *App = @ptrCast(@alignCast(raw_ctx));
+            if (comptime @hasDecl(App, "mcpPermissionLookup")) {
+                return app.mcpPermissionLookup(arena, name, rules, access);
+            }
+            return .no_catalog;
         }
         fn validateMcpTool(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, arguments_json: []const u8, access: tool_mcp_runtime.Access) anyerror!tool_mcp_runtime.ValidationResult {
             const app: *App = @ptrCast(@alignCast(raw_ctx));

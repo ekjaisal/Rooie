@@ -469,11 +469,14 @@ pub fn Commands(comptime App: type) type {
                 target.pattern,
                 .allow,
             ) catch |err| {
-                const notice_rule_write_fail = try std.fmt.allocPrint(
-                    app.alloc,
-                    "failed to add rule to settings (scope={s}, error={s})",
-                    .{ @tagName(permission_scope), @errorName(err) },
-                );
+                const notice_rule_write_fail = if (err == error.PermissionRuleNotAllow)
+                    try std.fmt.allocPrint(app.alloc, "cannot overwrite an existing deny or ask rule (scope={s}); edit settings.toml directly", .{@tagName(permission_scope)})
+                else
+                    try std.fmt.allocPrint(
+                        app.alloc,
+                        "failed to add rule to settings (scope={s}, error={s})",
+                        .{ @tagName(permission_scope), @errorName(err) },
+                    );
                 defer app.alloc.free(notice_rule_write_fail);
                 try app.writeDomainNotice(.{ .topic = "allowlist", .tone = .@"error", .body = notice_rule_write_fail }, true);
                 debug_trace.logf(
@@ -484,7 +487,14 @@ pub fn Commands(comptime App: type) type {
                 return;
             };
             defer outcome.deinit(app.alloc);
-            try finishAllowlistMutation(app, permission_scope, "added", target);
+            switch (outcome) {
+                .unchanged => {
+                    const msg = try formatAllowlistChange(app.alloc, "already allowed", target, permission_scope, "");
+                    defer app.alloc.free(msg);
+                    try app.writeDomainNotice(.{ .topic = "allowlist", .tone = .neutral, .body = msg }, true);
+                },
+                .committed => try finishAllowlistMutation(app, permission_scope, "added", target),
+            }
         }
         fn handleAllowlistRemove(
             app: *App,
@@ -565,7 +575,12 @@ pub fn Commands(comptime App: type) type {
             };
             defer outcome.deinit(app.alloc);
             const removed: usize = switch (outcome) {
-                .unchanged => 0,
+                .unchanged => {
+                    const msg = try std.fmt.allocPrint(app.alloc, "reset {s}: removed 0 rules (scope={s})", .{ allowlistResetScopeLabel(reset_scope), @tagName(permission_scope) });
+                    defer app.alloc.free(msg);
+                    try app.writeDomainNotice(.{ .topic = "allowlist", .tone = .neutral, .body = msg }, true);
+                    return;
+                },
                 .committed => |committed| committed.permission_rules_removed,
             };
             var detailed = loadDetailedSettingsForNotice(app) catch |err| {
@@ -611,7 +626,7 @@ pub fn Commands(comptime App: type) type {
                     removed,
                     if (removed == 1) "" else "s",
                     @tagName(permission_scope),
-                    if (shadow.len > 0) "; user rules shadowed by " else "",
+                    if (shadow.len > 0) "; user allow rules shadowed by " else "",
                     shadow,
                 },
             );
@@ -876,7 +891,7 @@ pub fn Commands(comptime App: type) type {
             replaceEffectivePermissionRules(app, &detailed);
             const shadow = permissionShadowLabel(detailed.permission_sources, permission_scope);
             const detail = if (shadow.len > 0)
-                try std.fmt.allocPrint(app.alloc, "user rules shadowed by {s}", .{shadow})
+                try std.fmt.allocPrint(app.alloc, "user allow rules shadowed by {s}", .{shadow})
             else
                 try app.alloc.dupe(u8, "");
             defer app.alloc.free(detail);
@@ -885,59 +900,24 @@ pub fn Commands(comptime App: type) type {
             try app.writeDomainNotice(.{ .topic = "allowlist", .tone = .neutral, .body = msg }, true);
         }
         fn writeAllowlistStatus(app: *App, view: AllowlistView) !void {
-            var detailed = loadDetailedSettingsForNotice(app) catch |err| {
-                try writeSettingsLoadError(app, err);
-                return;
+            var loaded = try config_runtime.loadProfilePermissionsReadOnly(
+                app.alloc,
+                io_mod.getenv("HOME"),
+                app.workspace_root,
+                .resolve,
+            );
+            defer loaded.deinit(app.alloc);
+            const has_drift = switch (loaded) {
+                .ok => |snap| blk: {
+                    app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
+                    defer app.permission_state.authority_mutex.unlock(io_mod.getIo());
+                    break :blk !snap.effective.eql(app.permission_engine.rules);
+                },
+                .rejected => false,
             };
-            defer detailed.deinit(app.alloc);
-            for (detailed.diagnostics) |diagnostic| {
-                switch (diagnostic.cause) {
-                    .durable_path_unsafe => {
-                        try writeSettingsLoadError(app, error.DurablePathUnsafe);
-                        return;
-                    },
-                    .private_state_permissions_unsupported => {
-                        try writeSettingsLoadError(app, error.PrivateStatePermissionsUnsupported);
-                        return;
-                    },
-                    else => {},
-                }
-            }
-            replaceEffectivePermissionRules(app, &detailed);
-            const rules = switch (view) {
-                .effective => app.permission_engine.rules.rules,
-                .local => detailed.permission_sources.local.rules,
-                .user => detailed.permission_sources.user.rules,
-            };
-            var out: std.Io.Writer.Allocating = .init(app.alloc);
-            defer out.deinit();
-            if (hasAllowlistRules(rules)) {
-                try out.writer.print("{s} persistent allow rules:\n", .{@tagName(view)});
-                try writeAllowlistRuleGroups(&out.writer, rules);
-            } else {
-                try out.writer.print("{s} persistent allow rules: (none)\n", .{@tagName(view)});
-            }
-            const shadow = permissionShadowLabel(detailed.permission_sources, .user);
-            if ((view == .effective or view == .user) and
-                detailed.permission_sources.user.rules.len > 0 and
-                shadow.len > 0)
-            {
-                try out.writer.print("user rules are shadowed by {s}\n", .{shadow});
-            }
-            const web_fetch_warning_count = permissions.webFetchRuleWarningCount(rules);
-            if (web_fetch_warning_count > 0) {
-                try out.writer.print("ignored {d} malformed web_fetch rule{s}; expected domain:<canonical-hostname>\n", .{
-                    web_fetch_warning_count,
-                    if (web_fetch_warning_count == 1) "" else "s",
-                });
-            }
-            const text = try out.toOwnedSlice();
-            defer app.alloc.free(text);
-            try app.writeDomainNotice(.{
-                .topic = "allowlist",
-                .tone = if (web_fetch_warning_count == 0) .neutral else .warning,
-                .body = std.mem.trimEnd(u8, text, "\n"),
-            }, true);
+            const notice = try renderAllowlistStatus(app.alloc, view, &loaded, has_drift);
+            defer app.alloc.free(notice.body);
+            try app.writeDomainNotice(.{ .topic = "allowlist", .tone = notice.tone, .body = notice.body }, true);
         }
         fn writePermissionsStatus(app: *App) !void {
             const status = try app.permission_engine.formatPermissionsNoticeBody(app.alloc, app.workspace_root);
@@ -1311,11 +1291,70 @@ fn parseAllowlistView(raw: []const u8) ?AllowlistView {
     return null;
 }
 
+const AllowlistNotice = struct { tone: types.NoticeTone, body: []u8 };
+const allowlist_drift_notice = "this session still uses its active rules; restart Rooie to apply the saved rules";
+
+fn renderAllowlistStatus(
+    alloc: std.mem.Allocator,
+    view: AllowlistView,
+    loaded: *const config_runtime.ProfilePermissionLoad,
+    has_drift: bool,
+) !AllowlistNotice {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    switch (loaded.*) {
+        .rejected => |cause| {
+            switch (cause) {
+                .durable_path_unsafe => try out.writer.writeAll("~/.rooie/settings.toml is ignored: it is not a regular file"),
+                .private_state_permissions_unsupported => try out.writer.writeAll("~/.rooie/settings.toml is ignored: Rooie can't keep it private to you on this file system"),
+                .settings_too_large => try out.writer.writeAll("~/.rooie/settings.toml is ignored: it is too large to read"),
+                .malformed_settings => try out.writer.writeAll("~/.rooie/settings.toml is ignored: Rooie can't read it as settings"),
+                .invalid_model_id => try out.writer.writeAll("~/.rooie/settings.toml is ignored: its model is not a model id Rooie can use"),
+                else => try out.writer.print("~/.rooie/settings.toml is ignored: {s}", .{@tagName(cause)}),
+            }
+            return .{ .tone = .@"error", .body = try out.toOwnedSlice() };
+        },
+        .ok => |snap| {
+            const rules = switch (view) {
+                .effective => snap.effective.rules,
+                .local => snap.sources.local.rules,
+                .user => snap.sources.user.rules,
+            };
+            if (hasAllowlistRules(rules)) {
+                try out.writer.print("{s} persistent allow rules:\n", .{@tagName(view)});
+                try writeAllowlistRuleGroups(&out.writer, rules);
+            } else {
+                try out.writer.print("{s} persistent allow rules: (none)\n", .{@tagName(view)});
+            }
+            const shadow = permissionShadowLabel(snap.sources, .user);
+            if ((view == .effective or view == .user) and
+                snap.sources.user.rules.len > 0 and
+                shadow.len > 0)
+            {
+                try out.writer.print("global allow rules are shadowed by {s}\n", .{shadow});
+            }
+            const web_fetch_warning_count = permissions.webFetchRuleWarningCount(rules);
+            if (web_fetch_warning_count > 0) {
+                try out.writer.print("ignored {d} malformed web_fetch rule{s}; expected domain:<canonical-hostname>\n", .{
+                    web_fetch_warning_count,
+                    if (web_fetch_warning_count == 1) "" else "s",
+                });
+            }
+            if (has_drift) try out.writer.writeAll(allowlist_drift_notice ++ "\n");
+            const body = try alloc.dupe(u8, std.mem.trimEnd(u8, out.written(), "\n"));
+            return .{
+                .tone = if (web_fetch_warning_count == 0) .neutral else .warning,
+                .body = body,
+            };
+        },
+    }
+}
+
 fn permissionShadowLabel(
     views: config_runtime.PermissionSourceViews,
     permission_scope: config_runtime.PermissionScope,
 ) []const u8 {
-    if (permission_scope != .user or views.user.rules.len == 0) return "";
+    if (permission_scope != .user or !hasAllowlistRules(views.user.rules)) return "";
     if (views.user_shadowed_by_local) return "local settings";
     return "";
 }
@@ -1878,4 +1917,29 @@ fn writeFixtureFile(dir: std.Io.Dir, sub_path: []const u8, text: []const u8) !vo
     var file = try dir.createFile(io_mod.getIo(), sub_path, .{ .truncate = true });
     defer file.close(io_mod.getIo());
     try file.writeStreamingAll(io_mod.getIo(), text);
+}
+
+test "allowlist view reads saved rules without changing active rules" {
+    const alloc = std.testing.allocator;
+    const io = io_mod.getIo();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "home/.rooie");
+    try tmp.dir.createDirPath(io, "workspace");
+    try tmp.dir.setFilePermissions(io, "home/.rooie", .fromMode(0o700), .{});
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace);
+    try writeFixtureFile(tmp.dir, "home/.rooie/settings.toml", "[permission.bash]\n\"echo ok\" = \"allow\"\n");
+    try tmp.dir.setFilePermissions(io, "home/.rooie/settings.toml", .fromMode(0o600), .{});
+    const env = try SessionCommandTestHome.install(alloc, home);
+    defer env.deinit();
+    var app = try FakeApp.init(alloc, workspace, "anthropic/claude-opus-4.6");
+    defer app.deinit();
+    app.permission_engine.replaceRules(alloc, .{ .rules = &.{} });
+    try Commands(FakeApp).handleAllowlist(&app, "view");
+    try expectTranscriptContains(&app, "echo ok");
+    try expectTranscriptContains(&app, allowlist_drift_notice);
+    try std.testing.expectEqual(@as(usize, 0), app.permission_engine.rules.rules.len);
 }

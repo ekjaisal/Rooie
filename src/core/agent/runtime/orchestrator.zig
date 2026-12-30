@@ -7986,7 +7986,7 @@ fn processQueuedPromptLoop(
                     }
                     if (decision == .always) {
                         const target_path = try deps.permission_target_for_call(deps.ctx, arena, parallel_call, advertised_dynamic_tool_names);
-                        try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, parallel_call, target_path);
+                        try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, parallel_call, permission_outcome.mcp_permission, target_path);
                     }
                     if (!parallel_status_started[group_index]) {
                         parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, advertised_dynamic_tool_names);
@@ -9295,12 +9295,13 @@ fn processQueuedPromptLoop(
                             &local_grants,
                             config.workspace_root,
                             tool_call,
+                            permission_outcome.mcp_permission,
                             target.canonical_path,
                         );
                     }
                 } else {
                     const target_path = try deps.permission_target_for_call(deps.ctx, arena, tool_call, advertised_dynamic_tool_names);
-                    try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, tool_call, target_path);
+                    try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, tool_call, permission_outcome.mcp_permission, target_path);
                 }
             }
             var one_time_execution_grants: std.ArrayList(PermissionGrant) = .empty;

@@ -1683,6 +1683,17 @@ pub const State = struct {
         defer lease.deinit();
         return lease.runtime.hasToolWithAccess(name, access);
     }
+    pub fn permissionOf(
+        self: *State,
+        alloc: Allocator,
+        name: []const u8,
+        rules: types.PermissionRuleSet,
+        access: tool_mcp_runtime.Access,
+    ) Allocator.Error!tool_mcp_runtime.PermissionLookup {
+        var lease = self.acquire() orelse return .no_catalog;
+        defer lease.deinit();
+        return lease.runtime.permissionOf(alloc, name, rules, access);
+    }
     pub fn validateTool(
         self: *State,
         arena: Allocator,

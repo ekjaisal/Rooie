@@ -226,6 +226,21 @@ const OperationAccessGuard = operation_authority.Guard;
 
 const max_tool_display_title_bytes: usize = 200;
 
+fn rulesHideMcpTool(
+    alloc: Allocator,
+    permission_rules: types.PermissionRuleSet,
+    server_name: []const u8,
+    tool: McpTool,
+) Allocator.Error!bool {
+    if (permission_rules.rules.len == 0) return false;
+    const permission_name = try tool_names.permissionNameOf(alloc, server_name, tool.original_name);
+    defer alloc.free(permission_name);
+    return permissions.mcpRulesHide(permission_rules, .{
+        .alias = tool.prefixed_name,
+        .permission = permission_name,
+    });
+}
+
 fn toolDisplayTitle(alloc: Allocator, tool: McpTool) Allocator.Error!?[]u8 {
     if (tool.title) |title| {
         if (usableDisplayTitle(title)) |value| return try alloc.dupe(u8, value);
@@ -1734,6 +1749,66 @@ pub const McpRuntime = struct {
         operation_access.authorize(.{ .tool = name }) catch return false;
         return true;
     }
+    pub fn permissionOf(
+        self: *McpRuntime,
+        alloc: Allocator,
+        name: []const u8,
+        _: types.PermissionRuleSet,
+        access: tool_mcp_runtime.Access,
+    ) Allocator.Error!tool_mcp_runtime.PermissionLookup {
+        var operation_access = OperationAccessGuard.init(self.alloc, access, self.generation) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .{ .missing = null },
+        };
+        defer operation_access.deinit();
+        if (!operation_access.allows(.{ .tool = name })) return .{ .missing = null };
+        self.catalog_mutex.lockSharedUncancelable(io_mod.getIo());
+        defer self.catalog_mutex.unlockShared(io_mod.getIo());
+        const found = self.lookupCallableTool(name) orelse return .{ .missing = null };
+        const permission_name = try tool_names.permissionNameOf(alloc, found.server.config.name, found.tool.original_name);
+        errdefer alloc.free(permission_name);
+        const alias = try alloc.dupe(u8, found.tool.prefixed_name);
+        errdefer alloc.free(alias);
+        const identity = try std.fmt.allocPrint(
+            alloc,
+            "{d}:{s}{s}",
+            .{ found.server.config.name.len, found.server.config.name, found.tool.original_name },
+        );
+        errdefer alloc.free(identity);
+        var permission_holders: usize = 0;
+        var alias_holders: usize = 0;
+        for (self.servers.items) |server| {
+            const loaded = server == found.server or
+                (server.isPublished() and server.state.load(.acquire) == .ready and
+                    tool_catalog.serverCatalogAvailable(server) and server.tool_catalog.metadata != null);
+            if (loaded) {
+                for (server.tool_catalog.tools.items) |tool| {
+                    if (std.mem.eql(u8, tool.prefixed_name, permission_name) or
+                        tool_names.permissionNameIs(permission_name, server.config.name, tool.original_name))
+                    {
+                        permission_holders += 1;
+                    }
+                    if (std.mem.eql(u8, tool.prefixed_name, name) or
+                        tool_names.permissionNameIs(name, server.config.name, tool.original_name))
+                    {
+                        alias_holders += 1;
+                    }
+                }
+                continue;
+            }
+            if (!server.config.enabled) continue;
+            if (server.config.source == .workspace and server.config.workspace_admission != .approved) continue;
+            if (tool_names.matchesServer(permission_name, server.config.name)) permission_holders = 2;
+            if (tool_names.matchesServer(name, server.config.name)) alias_holders = 2;
+        }
+        return .{ .found = .{
+            .name = permission_name,
+            .alias = alias,
+            .identity = identity,
+            .unique = permission_holders == 1,
+            .alias_unique = alias_holders == 1,
+        } };
+    }
     pub fn serverToolFreshness(self: *McpRuntime, name: []const u8) ?ToolFreshness {
         self.catalog_mutex.lockSharedUncancelable(io_mod.getIo());
         defer self.catalog_mutex.unlockShared(io_mod.getIo());
@@ -1765,10 +1840,7 @@ pub const McpRuntime = struct {
             if (!server.isPublished() or server.state.load(.acquire) != .ready) continue;
             if (!tool_catalog.serverCatalogAvailable(server)) continue;
             for (server.tool_catalog.tools.items) |tool| {
-                if (permissions.rulesDenyAllTargetsForPermission(
-                    permission_rules,
-                    tool.prefixed_name,
-                )) continue;
+                if (try rulesHideMcpTool(alloc, permission_rules, server.config.name, tool)) continue;
                 try names.append(alloc, try alloc.dupe(u8, tool.prefixed_name));
             }
         }
@@ -1812,7 +1884,7 @@ pub const McpRuntime = struct {
                 if (!tool_catalog.serverCatalogAvailable(server)) continue;
                 if (server.tool_subscription) |subscription| if (subscription.hasInvalidation()) continue;
                 for (server.tool_catalog.tools.items) |tool| {
-                    if (permissions.rulesDenyAllTargetsForPermission(permission_rules, tool.prefixed_name)) continue;
+                    if (try rulesHideMcpTool(alloc, permission_rules, server.config.name, tool)) continue;
                     if (!guard.allows(.{ .tool = tool.prefixed_name })) continue;
                     if (omitted > 0) {
                         omitted += 1;
@@ -1877,21 +1949,28 @@ pub const McpRuntime = struct {
             const first_tool = tools.items.len;
             if (tool_catalog.serverCatalogAvailable(server)) {
                 for (server.tool_catalog.tools.items) |tool| {
-                    if (permissions.rulesDenyAllTargetsForPermission(
-                        permission_rules,
-                        tool.prefixed_name,
-                    )) continue;
+                    const permission_name = try tool_names.permissionNameOf(alloc, server.config.name, tool.original_name);
+                    if (permissions.mcpRulesHide(permission_rules, .{
+                        .alias = tool.prefixed_name,
+                        .permission = permission_name,
+                    })) {
+                        alloc.free(permission_name);
+                        continue;
+                    }
                     const name = try alloc.dupe(u8, tool.prefixed_name);
                     const tool_server_name = alloc.dupe(u8, server.config.name) catch |err| {
                         alloc.free(name);
+                        alloc.free(permission_name);
                         return err;
                     };
                     tools.append(alloc, .{
                         .name = name,
                         .server_name = tool_server_name,
+                        .permission_name = permission_name,
                     }) catch |err| {
                         alloc.free(name);
                         alloc.free(tool_server_name);
+                        alloc.free(permission_name);
                         return err;
                     };
                 }
@@ -1939,7 +2018,7 @@ pub const McpRuntime = struct {
             self.catalog_mutex.lockSharedUncancelable(io_mod.getIo());
             defer self.catalog_mutex.unlockShared(io_mod.getIo());
             const match = self.lookupTool(name) orelse break :result .unavailable;
-            if (permissions.rulesDenyAllTargetsForPermission(permission_rules, name)) break :result .unavailable;
+            if (try rulesHideMcpTool(alloc, permission_rules, match.server.config.name, match.tool)) break :result .unavailable;
             if (match.server.tool_subscription) |subscription| if (subscription.hasInvalidation()) break :result .unavailable;
             const current = self.bindingForTool(match.server, match.tool);
             if (std.meta.eql(known, current)) break :result .current;
@@ -2006,7 +2085,7 @@ pub const McpRuntime = struct {
             defer self.catalog_mutex.unlockShared(io_mod.getIo());
             if (self.lookupTool(name)) |match| {
                 const auth_witness = catalogAuthWitness(match.server);
-                if (permissions.rulesDenyAllTargetsForPermission(permission_rules, match.tool.prefixed_name)) break :result null;
+                if (try rulesHideMcpTool(alloc, permission_rules, match.server.config.name, match.tool)) break :result null;
                 var projection = try selected_schema.project(alloc, match.tool, match.server.instructions, limits);
                 errdefer projection.deinit(alloc);
                 if (projection == .selected) projection.selected.mcp_binding = self.bindingForTool(match.server, match.tool);

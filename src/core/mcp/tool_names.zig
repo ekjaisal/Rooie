@@ -81,6 +81,36 @@ pub const Registry = struct {
     }
 };
 
+pub fn permissionNameOf(alloc: Allocator, server: []const u8, tool: []const u8) Allocator.Error![]u8 {
+    return buildBaseToolName(alloc, server, tool) catch |err| switch (err) {
+        error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
+    };
+}
+
+pub fn segmentByte(byte: u8) u8 {
+    return if (isIdentifierByte(byte)) byte else '_';
+}
+
+pub fn permissionNameIs(name: []const u8, server: []const u8, tool: []const u8) bool {
+    const server_segment = if (server.len == 0) "server" else server;
+    const tool_segment = if (tool.len == 0) "tool" else tool;
+    const prefix = "mcp_";
+    if (name.len != prefix.len + server_segment.len + 1 + tool_segment.len) return false;
+    if (!std.mem.startsWith(u8, name, prefix)) return false;
+    var at = prefix.len;
+    for (server_segment) |byte| {
+        if (name[at] != segmentByte(byte)) return false;
+        at += 1;
+    }
+    if (name[at] != '_') return false;
+    at += 1;
+    for (tool_segment) |byte| {
+        if (name[at] != segmentByte(byte)) return false;
+        at += 1;
+    }
+    return true;
+}
+
 pub fn matchesServer(name: []const u8, server_name: []const u8) bool {
     if (!std.mem.startsWith(u8, name, "mcp_")) return false;
     const source = if (server_name.len == 0) "server" else server_name;

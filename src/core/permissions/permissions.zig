@@ -907,7 +907,7 @@ fn fileTargetRuleDecision(
         workspaceRelativePermissionPath(workspace_root, target_path)
     else
         target_path;
-    return evaluateRulesetForTool(rules.rules, permissionNameForTool(tool_name), tool_name, pattern) orelse .none;
+    return evaluateRulesetForToolSet(rules, permissionNameForTool(tool_name), tool_name, pattern) orelse .none;
 }
 
 fn workspaceRelativePermissionPath(workspace_root: []const u8, target_path: []const u8) []const u8 {
@@ -1070,11 +1070,99 @@ pub fn ruleDecisionFor(alloc: std.mem.Allocator, rules: types.PermissionRuleSet,
     const permission = permissionNameForTool(tool_name);
     const pattern = try patternForRuleMatch(alloc, workspace_root, tool_name, target_path, target_kind);
     defer alloc.free(pattern);
-    return evaluateRulesetForTool(rules.rules, permission, tool_name, pattern) orelse .none;
+    return evaluateRulesetForToolSet(rules, permission, tool_name, pattern) orelse .none;
 }
 
 pub fn ruleDecisionForPermissionPattern(rules: types.PermissionRuleSet, permission: []const u8, pattern: []const u8, fallback: RuleDecision) RuleDecision {
-    return evaluateRuleset(rules.rules, permission, pattern) orelse fallback;
+    return evaluateRulesetForToolSet(rules, permission, null, pattern) orelse fallback;
+}
+
+pub fn mcpRules(mode: types.PermissionMode, rules: types.PermissionRuleSet) types.PermissionRuleSet {
+    return if (mode == .yolo) .{} else rules;
+}
+
+pub const McpNames = struct {
+    alias: []const u8,
+    permission: []const u8,
+    unique: bool = false,
+    alias_unique: bool = false,
+
+    pub fn of(permission: types.McpPermission, alias: []const u8) McpNames {
+        return .{
+            .alias = if (permission.alias.len > 0) permission.alias else alias,
+            .permission = permission.name,
+            .unique = permission.unique,
+            .alias_unique = permission.alias_unique,
+        };
+    }
+
+    pub fn allowStands(names: McpNames, on_alias: bool, on_permission: bool) bool {
+        return (on_alias and names.alias_unique) or (on_permission and names.unique);
+    }
+};
+
+pub fn mcpAllowStands(on_alias: bool, on_permission: bool, alias_unique: bool, unique: bool) bool {
+    return (on_alias and alias_unique) or (on_permission and unique);
+}
+
+pub fn mcpRuleDecision(rules: types.PermissionRuleSet, select: ?[]const u8, names: McpNames) RuleDecision {
+    const split = rules.inheritedStart();
+    const own = mcpRuleDecisionSlice(rules.rules[0..split], select, names);
+    if (split == rules.rules.len) return own;
+    return stricterRuleDecision(own, mcpRuleDecisionSlice(rules.rules[split..], select, names)) orelse .none;
+}
+
+fn mcpRuleDecisionSlice(rules: []const types.PermissionRule, select: ?[]const u8, names: McpNames) RuleDecision {
+    var decided: RuleDecision = .none;
+    for (rules) |rule| {
+        const on_alias = mcpRuleMatches(rule, select, names.alias);
+        const on_permission = mcpRuleMatches(rule, select, names.permission);
+        if (!on_alias and !on_permission) continue;
+        decided = switch (rule.action) {
+            .deny => .deny,
+            .ask => .ask,
+            .allow => if (names.allowStands(on_alias, on_permission)) .allow else .ask,
+        };
+    }
+    return decided;
+}
+
+fn mcpRuleMatches(rule: types.PermissionRule, select: ?[]const u8, name: []const u8) bool {
+    const keyed = select orelse name;
+    return wildcardMatch(rule.permission, keyed) and permissionPatternMatchesTarget(rule.pattern, name);
+}
+
+pub fn mcpRulesHide(rules: types.PermissionRuleSet, names: McpNames) bool {
+    const split = rules.inheritedStart();
+    return mcpRulesHideSlice(rules.rules[0..split], names) or mcpRulesHideSlice(rules.rules[split..], names);
+}
+
+fn mcpRulesHideSlice(rules: []const types.PermissionRule, names: McpNames) bool {
+    var last_global_deny: ?usize = null;
+    for (rules, 0..) |rule, index| {
+        if (!mcpRuleNamesTool(rule, names) or !isGlobalTargetPattern(rule.pattern)) continue;
+        last_global_deny = if (rule.action == .deny) index else null;
+    }
+    const deny_index = last_global_deny orelse return false;
+    for (rules[deny_index + 1 ..]) |rule| {
+        if (mcpRuleNamesTool(rule, names) and rule.action != .deny) return false;
+    }
+    return true;
+}
+
+fn mcpRuleNamesTool(rule: types.PermissionRule, names: McpNames) bool {
+    return wildcardMatch(rule.permission, names.alias) or wildcardMatch(rule.permission, names.permission);
+}
+
+pub fn mcpGrantTarget(permission: types.McpPermission, alias: []const u8) []const u8 {
+    return if (permission.identity.len > 0) permission.identity else alias;
+}
+
+pub fn mcpGrantMatch(grants: []const types.PermissionGrant, tool_name: []const u8, target: []const u8) ?types.PermissionGrant {
+    for (grants) |grant| {
+        if (std.mem.eql(u8, grant.tool_name, tool_name) and std.mem.eql(u8, grant.target_path, target)) return grant;
+    }
+    return null;
 }
 
 pub fn rulesDenyAllTargetsForPermission(rules: types.PermissionRuleSet, permission: []const u8) bool {
@@ -1086,9 +1174,20 @@ pub fn rulesDenyAllTargetsForTool(rules: types.PermissionRuleSet, tool_name: []c
     return rulesDenyAllTargetsForPermissionAndTool(rules, permissionNameForTool(tool_name), tool_name);
 }
 
+pub fn rulesHideTool(rules: types.PermissionRuleSet, tool_name: []const u8) bool {
+    if (rulesDenyAllTargetsForTool(rules, tool_name)) return true;
+    return std.mem.eql(u8, tool_name, "monitor") and rulesDenyAllTargetsForTool(rules, "shell");
+}
+
 fn rulesDenyAllTargetsForPermissionAndTool(rules: types.PermissionRuleSet, permission: []const u8, tool_name: ?[]const u8) bool {
+    const split = rules.inheritedStart();
+    return rulesDenyAllTargetsSlice(rules.rules[0..split], permission, tool_name) or
+        rulesDenyAllTargetsSlice(rules.rules[split..], permission, tool_name);
+}
+
+fn rulesDenyAllTargetsSlice(rules: []const types.PermissionRule, permission: []const u8, tool_name: ?[]const u8) bool {
     var last_global_deny_index: ?usize = null;
-    for (rules.rules, 0..) |rule, index| {
+    for (rules, 0..) |rule, index| {
         if (!ruleMatchesPermission(rule.permission, permission, tool_name)) continue;
         if (!isGlobalTargetPattern(rule.pattern)) continue;
         last_global_deny_index = switch (rule.action) {
@@ -1097,12 +1196,12 @@ fn rulesDenyAllTargetsForPermissionAndTool(rules: types.PermissionRuleSet, permi
         };
     }
     const deny_index = last_global_deny_index orelse return false;
-    for (rules.rules[deny_index + 1 ..]) |rule| {
+    for (rules[deny_index + 1 ..]) |rule| {
         if (!ruleMatchesPermission(rule.permission, permission, tool_name)) continue;
         switch (rule.action) {
             .deny => {},
             .allow, .ask => {
-                const decision = evaluateRulesetForTool(rules.rules, permission, tool_name, rule.pattern) orelse .none;
+                const decision = evaluateRulesetForTool(rules, permission, tool_name, rule.pattern) orelse .none;
                 if (decision == .allow or decision == .ask) return false;
             },
         }
@@ -1467,6 +1566,27 @@ fn externalPathGrantRoot(alloc: std.mem.Allocator, workspace_root: []const u8, t
 fn directoryTreePattern(alloc: std.mem.Allocator, dir_path: []const u8) ![]u8 {
     if (std.mem.endsWith(u8, dir_path, "/")) return std.fmt.allocPrint(alloc, "{s}**", .{dir_path});
     return std.fmt.allocPrint(alloc, "{s}/**", .{dir_path});
+}
+
+fn evaluateRulesetForToolSet(rules: types.PermissionRuleSet, permission: []const u8, tool_name: ?[]const u8, pattern: []const u8) ?RuleDecision {
+    const split = rules.inheritedStart();
+    const own = evaluateRulesetForTool(rules.rules[0..split], permission, tool_name, pattern);
+    if (split == rules.rules.len) return own;
+    return stricterRuleDecision(own, evaluateRulesetForTool(rules.rules[split..], permission, tool_name, pattern));
+}
+
+fn stricterRuleDecision(a: ?RuleDecision, b: ?RuleDecision) ?RuleDecision {
+    const rank = struct {
+        fn of(decision: ?RuleDecision) u2 {
+            return switch (decision orelse return 0) {
+                .none => 0,
+                .allow => 1,
+                .ask => 2,
+                .deny => 3,
+            };
+        }
+    }.of;
+    return if (rank(b) > rank(a)) b else a;
 }
 
 fn evaluateRuleset(rules: []const types.PermissionRule, permission: []const u8, pattern: []const u8) ?RuleDecision {
@@ -1957,4 +2077,101 @@ fn checkFileTargetPreparationAllocationFailures(alloc: std.mem.Allocator, worksp
         .prepared => |value| value,
     };
     defer prepared.deinit(alloc);
+}
+
+const TestRule = struct {
+    fn make(permission: []const u8, pattern: []const u8, action: types.PermissionAction, inherited: bool) types.PermissionRule {
+        return .{
+            .permission = @constCast(permission),
+            .pattern = @constCast(pattern),
+            .action = action,
+            .inherited = inherited,
+        };
+    }
+};
+
+test "inherited global deny and ask rules stay stricter than local allows" {
+    const alloc = std.testing.allocator;
+    var local_and_global = [_]types.PermissionRule{
+        TestRule.make("edit", "*", .allow, false),
+        TestRule.make("edit", ".env", .deny, true),
+    };
+    const path_rules = types.PermissionRuleSet{ .rules = &local_and_global };
+    try std.testing.expectEqual(RuleDecision.deny, try ruleDecisionFor(alloc, path_rules, "/tmp/ws", "edit_file", "/tmp/ws/.env", .path_existing));
+    try std.testing.expectEqual(RuleDecision.allow, try ruleDecisionFor(alloc, path_rules, "/tmp/ws", "edit_file", "/tmp/ws/a.txt", .path_existing));
+
+    var commands = [_]types.PermissionRule{
+        TestRule.make("bash", "git *", .allow, false),
+        TestRule.make("bash", "git push *", .deny, true),
+        TestRule.make("bash", "curl *", .ask, true),
+    };
+    const command_rules = types.PermissionRuleSet{ .rules = &commands };
+    try std.testing.expectEqual(RuleDecision.allow, ruleDecisionForPermissionPattern(command_rules, "bash", "git status", .none));
+    try std.testing.expectEqual(RuleDecision.deny, ruleDecisionForPermissionPattern(command_rules, "bash", "git push main", .none));
+    try std.testing.expectEqual(RuleDecision.ask, ruleDecisionForPermissionPattern(command_rules, "bash", "curl example.com", .none));
+    try std.testing.expect(rulesHideTool(command_rules, "edit_file") == false);
+
+    var hidden = [_]types.PermissionRule{
+        TestRule.make("edit", "*", .allow, false),
+        TestRule.make("edit", "*", .deny, true),
+    };
+    const hidden_rules = types.PermissionRuleSet{ .rules = &hidden };
+    try std.testing.expect(rulesHideTool(hidden_rules, "edit_file"));
+    try std.testing.expectEqual(RuleDecision.deny, ruleDecisionForPermissionPattern(hidden_rules, "edit", "src/a.zig", .none));
+}
+
+test "MCP rules match either name, allow only unique names, and grants require exact identity" {
+    const rule = struct {
+        fn of(permission: []const u8, pattern: []const u8, action: types.PermissionAction) types.PermissionRule {
+            return TestRule.make(permission, pattern, action, false);
+        }
+    }.of;
+    const hashed: McpNames = .{
+        .alias = "mcp_files_read_page_1ab767d02ee36b6a",
+        .permission = "mcp_files_read_page",
+        .unique = false,
+        .alias_unique = true,
+    };
+    const plain_shared: McpNames = .{
+        .alias = "mcp_files_read_page",
+        .permission = "mcp_files_read_page",
+    };
+    try std.testing.expectEqual(RuleDecision.deny, mcpRuleDecision(.{ .rules = @constCast(&[_]types.PermissionRule{
+        rule("mcp_*", "*", .allow),
+        rule(hashed.alias, "*", .deny),
+    }) }, null, hashed));
+    try std.testing.expectEqual(RuleDecision.deny, mcpRuleDecision(.{ .rules = @constCast(&[_]types.PermissionRule{
+        rule("mcp_*", "*", .allow),
+        rule("mcp_files_read_page", "*", .deny),
+    }) }, null, hashed));
+    try std.testing.expectEqual(RuleDecision.allow, mcpRuleDecision(.{ .rules = @constCast(&[_]types.PermissionRule{
+        rule(hashed.alias, "*", .allow),
+    }) }, null, hashed));
+    try std.testing.expectEqual(RuleDecision.ask, mcpRuleDecision(.{ .rules = @constCast(&[_]types.PermissionRule{
+        rule("mcp_files_read_page", "*", .allow),
+    }) }, null, hashed));
+    var unique = hashed;
+    unique.unique = true;
+    try std.testing.expectEqual(RuleDecision.allow, mcpRuleDecision(.{ .rules = @constCast(&[_]types.PermissionRule{
+        rule("mcp_files_read_page", "*", .allow),
+    }) }, null, unique));
+    try std.testing.expectEqual(RuleDecision.ask, mcpRuleDecision(.{ .rules = @constCast(&[_]types.PermissionRule{
+        rule("mcp_files_read_page", "*", .allow),
+    }) }, null, plain_shared));
+
+    var inherited = [_]types.PermissionRule{
+        TestRule.make("mcp_files_read", "*", .allow, false),
+        TestRule.make("mcp_files_read", "*", .deny, true),
+    };
+    const mcp_rules = types.PermissionRuleSet{ .rules = &inherited };
+    const names: McpNames = .{ .alias = "mcp_files_read", .permission = "mcp_files_read", .unique = true, .alias_unique = true };
+    try std.testing.expectEqual(RuleDecision.deny, mcpRuleDecision(mcp_rules, null, names));
+    try std.testing.expect(mcpRulesHide(mcp_rules, names));
+
+    const grants = [_]types.PermissionGrant{.{
+        .tool_name = @constCast("mcp_a_b_c"),
+        .target_path = @constCast("3:a_bc"),
+    }};
+    try std.testing.expect(mcpGrantMatch(&grants, "mcp_a_b_c", "3:a_bc") != null);
+    try std.testing.expect(mcpGrantMatch(&grants, "mcp_a_b_c", "1:ab_c") == null);
 }

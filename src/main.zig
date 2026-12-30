@@ -1447,6 +1447,15 @@ const App = struct {
     pub fn hasMcpTool(self: *App, name: []const u8, access: tool_mcp_runtime.Access) bool {
         return self.mcp.hasTool(name, access);
     }
+    pub fn mcpPermissionLookup(
+        self: *App,
+        arena: Allocator,
+        name: []const u8,
+        rules: types.PermissionRuleSet,
+        access: tool_mcp_runtime.Access,
+    ) Allocator.Error!tool_mcp_runtime.PermissionLookup {
+        return self.mcp.permissionOf(arena, name, rules, access);
+    }
     pub fn validateMcpTool(
         self: *App,
         arena: Allocator,
@@ -3197,4 +3206,9 @@ test {
     _ = @import("core/shared/tls_verify.zig");
     _ = @import("core/session/session_codec.zig");
     _ = @import("core/app/model_cache_runtime.zig");
+    _ = @import("core/permissions/permissions.zig");
+    _ = @import("core/config/settings_store.zig");
+    _ = @import("core/config/config_runtime.zig");
+    _ = @import("core/session/session_commands.zig");
+    _ = @import("core/tooling/tool_admission.zig");
 }

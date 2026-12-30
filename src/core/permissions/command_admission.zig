@@ -123,6 +123,7 @@ pub const PermissionOutcome = struct {
     feedback: ?[]const u8 = null,
     auto_review_result: ?auto_classifier.Result = null,
     auto_review_failure: ?auto_classifier.InvalidReason = null,
+    mcp_permission: ?types.McpPermission = null,
 };
 
 pub const PermissionRequirement = enum {

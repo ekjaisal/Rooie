@@ -815,7 +815,10 @@ fn diffValue(
     if (old_value == null) {
         const value = new_value.?;
         if (value == .object) {
-            if (value.object.count() == 0) return error.InvalidSettingsShape;
+            if (value.object.count() == 0) {
+                try ops.append(arena, .{ .set = .{ .path = path, .value = value } });
+                return;
+            }
             var it = value.object.iterator();
             while (it.next()) |entry| {
                 const child_path = try appendSurfaceSegment(arena, path, entry.key_ptr.*);
@@ -842,16 +845,22 @@ fn diffValue(
             const child_path = try appendSurfaceSegment(arena, path, entry.key_ptr.*);
             try diffValue(arena, child_path, entry.value_ptr.*, null, ops);
         }
+        if (new.object.count() == 0 and old.object.count() > 0) {
+            try ops.append(arena, .{ .set = .{ .path = path, .value = new } });
+        }
         return;
     }
     if (old == .object or new == .object) {
         try ops.append(arena, .{ .remove = .{ .path = path } });
         if (new == .object) {
-            if (new.object.count() == 0) return error.InvalidSettingsShape;
-            var new_it = new.object.iterator();
-            while (new_it.next()) |entry| {
-                const child_path = try appendSurfaceSegment(arena, path, entry.key_ptr.*);
-                try diffValue(arena, child_path, null, entry.value_ptr.*, ops);
+            if (new.object.count() == 0) {
+                try ops.append(arena, .{ .set = .{ .path = path, .value = new } });
+            } else {
+                var new_it = new.object.iterator();
+                while (new_it.next()) |entry| {
+                    const child_path = try appendSurfaceSegment(arena, path, entry.key_ptr.*);
+                    try diffValue(arena, child_path, null, entry.value_ptr.*, ops);
+                }
             }
         } else {
             if (new == .null) return error.InvalidSettingsShape;
@@ -1236,6 +1245,29 @@ fn planSet(
     });
 }
 
+fn planEmptyTable(
+    arena: Allocator,
+    doc: Document,
+    path: []const []const u8,
+    pending: *std.ArrayList(PendingSection),
+) ParseError!void {
+    if (path.len == 0) return error.InvalidSettingsShape;
+    for (doc.sections) |section| {
+        if (section.explicit and pathsEqual(section.path, path)) return;
+    }
+    const header = try renderTableHeader(arena, path);
+    for (pending.items) |block| {
+        if (std.mem.eql(u8, block.header, header)) return;
+    }
+    const body: std.ArrayList(u8) = .empty;
+    try pending.append(arena, .{
+        .path_len = path.len,
+        .sequence = pending.items.len,
+        .header = header,
+        .body = body,
+    });
+}
+
 fn pendingLessThan(_: void, lhs: PendingSection, rhs: PendingSection) bool {
     if (lhs.path_len != rhs.path_len) return lhs.path_len < rhs.path_len;
     return lhs.sequence < rhs.sequence;
@@ -1291,7 +1323,10 @@ pub fn update(
     var pending: std.ArrayList(PendingSection) = .empty;
     for (ops.items) |op| {
         switch (op) {
-            .set => |set| try planSet(arena, source, doc, set.path, set.value, &edits, &order_counter, &pending),
+            .set => |set| if (set.value == .object and set.value.object.count() == 0)
+                try planEmptyTable(arena, doc, set.path, &pending)
+            else
+                try planSet(arena, source, doc, set.path, set.value, &edits, &order_counter, &pending),
             .remove => {},
         }
     }

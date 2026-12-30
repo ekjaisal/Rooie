@@ -49,6 +49,21 @@ const CatalogAuthWitness = tool_catalog.CatalogAuthWitness;
 const catalogAuthWitness = tool_catalog.catalogAuthWitness;
 const validateCatalogAuthWitnesses = tool_catalog.validateCatalogAuthWitnesses;
 
+pub fn rulesHide(scratch: Allocator, permission_rules: types.PermissionRuleSet, server_name: []const u8, tool: *const McpTool) Allocator.Error!bool {
+    if (permission_rules.rules.len == 0) return false;
+    const permission_name = try tool_names.permissionNameOf(scratch, server_name, tool.original_name);
+    defer scratch.free(permission_name);
+    return permissions.mcpRulesHide(permission_rules, .{ .alias = tool.prefixed_name, .permission = permission_name });
+}
+
+pub fn rulesDenyOpen(scratch: Allocator, permission_rules: types.PermissionRuleSet, server_name: []const u8, tool: *const McpTool) Allocator.Error!bool {
+    if (permission_rules.rules.len == 0) return false;
+    const permission_name = try tool_names.permissionNameOf(scratch, server_name, tool.original_name);
+    defer scratch.free(permission_name);
+    const names: permissions.McpNames = .{ .alias = tool.prefixed_name, .permission = permission_name };
+    return permissions.mcpRuleDecision(permission_rules, "mcp_select_tool", names) == .deny;
+}
+
 pub fn search(
     alloc: Allocator,
     runtime_generation: u64,
@@ -117,7 +132,7 @@ pub fn search(
         if (!server.isPublished()) continue;
         for (server.tool_catalog.tools.items) |*tool| {
             if (!operation_access.allows(.{ .tool = tool.prefixed_name })) continue;
-            if (permissions.rulesDenyAllTargetsForPermission(permission_rules, tool.prefixed_name)) continue;
+            if (try rulesHide(identity_scratch, permission_rules, server.config.name, tool)) continue;
             if (!try tool_result_limits.modelProjectionPreservesText(identity_scratch, server.config.name) or
                 !try tool_result_limits.modelProjectionPreservesText(identity_scratch, tool.prefixed_name))
             {

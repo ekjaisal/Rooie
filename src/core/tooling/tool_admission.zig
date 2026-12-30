@@ -169,9 +169,30 @@ fn isRunCommandCall(input: Input, arena: Allocator, call: ToolCall) !bool {
 }
 
 fn permissionNameForCall(input: Input, arena: Allocator, call: ToolCall) ![]const u8 {
+    if (call.mcp_permission) |permission| return permission.name;
     const command_call = try isRunCommandCall(input, arena, call);
     if (command_call) return "run_command";
     return if (std.mem.eql(u8, call.name, "shell")) "terminal" else call.name;
+}
+
+fn mcpCallAlias(call: ToolCall, permission: types.McpPermission) []const u8 {
+    if (permission.alias.len > 0) return permission.alias;
+    return call.name;
+}
+
+pub fn withMcpPermission(input: Input, arena: Allocator, call: ToolCall) Allocator.Error!ToolCall {
+    if (call.mcp_permission != null) return call;
+    if (!isAvailableDynamicTool(input, call.name)) return call;
+    var resolved = call;
+    resolved.mcp_permission = switch (try tool_mcp_runtime.lookupPermission(input.mcp_runtime, arena, call.name, input.permission_rules)) {
+        .found => |permission| permission,
+        .missing, .no_catalog => try tool_mcp_runtime.fallbackPermission(arena, call.name, call.mcp_tool),
+    };
+    return resolved;
+}
+
+pub fn mcpPermissionForCall(input: Input, arena: Allocator, call: ToolCall) Allocator.Error!?types.McpPermission {
+    return (try withMcpPermission(input, arena, call)).mcp_permission;
 }
 
 fn permissionTargetKindForCall(
@@ -527,9 +548,11 @@ pub fn preflightPreparedFileMutation(
         if (key) |resolved_key| switch (session_permission_state.decide(state.*, resolved_key)) {
             .deny => return .policy_denied,
             .allow => {
-                input_owned = false;
-                policy_targets_owned = false;
-                return .{ .allowed = authorization };
+                if (!fileMutationTargetsContainConfiguredAsk(policy_targets)) {
+                    input_owned = false;
+                    policy_targets_owned = false;
+                    return .{ .allowed = authorization };
+                }
             },
             .unresolved => {},
         };
@@ -1213,33 +1236,38 @@ fn resolveFileMutationPreflightAdmission(
 pub fn requestPermissionOutcome(
     input: Input,
     arena: Allocator,
-    call: ToolCall,
+    raw_call: ToolCall,
     permission_mode: PermissionMode,
     local_grants: []const PermissionGrant,
 ) !command_admission.PermissionOutcome {
-    if (input.session_permission_state == null) {
-        if (input.session_permission_state_provider) |provider| {
-            var snapshot = try provider.snapshot(arena);
-            defer snapshot.deinit(arena);
-            var resolved = input;
-            resolved.session_permission_state = &snapshot;
-            resolved.session_permission_state_provider = null;
-            return requestPermissionOutcomeResolved(
-                resolved,
-                arena,
-                call,
-                permission_mode,
-                local_grants,
-            );
+    const call = try withMcpPermission(input, arena, raw_call);
+    var outcome = blk: {
+        if (input.session_permission_state == null) {
+            if (input.session_permission_state_provider) |provider| {
+                var snapshot = try provider.snapshot(arena);
+                defer snapshot.deinit(arena);
+                var resolved = input;
+                resolved.session_permission_state = &snapshot;
+                resolved.session_permission_state_provider = null;
+                break :blk try requestPermissionOutcomeResolved(
+                    resolved,
+                    arena,
+                    call,
+                    permission_mode,
+                    local_grants,
+                );
+            }
         }
-    }
-    return requestPermissionOutcomeResolved(
-        input,
-        arena,
-        call,
-        permission_mode,
-        local_grants,
-    );
+        break :blk try requestPermissionOutcomeResolved(
+            input,
+            arena,
+            call,
+            permission_mode,
+            local_grants,
+        );
+    };
+    outcome.mcp_permission = call.mcp_permission;
+    return outcome;
 }
 
 fn requestPermissionOutcomeResolved(
@@ -1261,13 +1289,24 @@ fn requestPermissionOutcomeResolved(
             local_grants,
         );
     }
-    const is_mcp_tool = isAvailableDynamicTool(input, call.name);
+    const is_mcp_tool = call.mcp_permission != null or isAvailableDynamicTool(input, call.name);
     const command_call = try isRunCommandCall(input, arena, call);
     if (!toolHasPermissionContract(input, call.name) and
         !is_mcp_tool and
         !command_call)
     {
         return ordinaryPermissionOutcome(.once);
+    }
+    const mcp_names: ?permissions.McpNames = if (call.mcp_permission) |permission|
+        permissions.McpNames.of(permission, mcpCallAlias(call, permission))
+    else
+        null;
+    if (permission_mode != .yolo) {
+        const hidden = if (mcp_names) |names|
+            permissions.mcpRulesHide(input.permission_rules, names)
+        else
+            permissions.rulesHideTool(input.permission_rules, call.name);
+        if (hidden) return .{ .decision = .policy_denied };
     }
     const permission_name = try permissionNameForCall(input, arena, call);
     const target_kind = try permissionTargetKindForCall(input, arena, call);
@@ -1312,7 +1351,24 @@ fn requestPermissionOutcomeResolved(
     var all_targets_authorized_by_rule = true;
     var used_session_grant = false;
     var grant_epoch: ?u64 = null;
-    for (policy_targets) |target| {
+    const mcp_grant_target: ?[]const u8 = if (call.mcp_permission) |permission|
+        permissions.mcpGrantTarget(permission, mcp_names.?.alias)
+    else
+        null;
+    if (mcp_names) |names| {
+        switch (permissions.mcpRuleDecision(input.permission_rules, null, names)) {
+            .deny => return .{ .decision = .policy_denied },
+            .allow => {},
+            .ask => {
+                if (grants_apply and permissions.mcpGrantMatch(local_grants, permission_name, mcp_grant_target.?) != null) {
+                    used_session_grant = true;
+                } else {
+                    configured_ask = true;
+                }
+            },
+            .none => all_targets_authorized_by_rule = false,
+        }
+    } else for (policy_targets) |target| {
         switch (try permissions.ruleDecisionFor(arena, input.permission_rules, input.workspace_root, permission_name, target.path, target_kind)) {
             .deny => return .{ .decision = .policy_denied },
             .allow => {},
@@ -1328,22 +1384,38 @@ fn requestPermissionOutcomeResolved(
         }
     }
     if (input.session_permission_state) |state| {
-        const key = permissionStateKeyForCall(input, arena, call) catch null;
-        if (key) |resolved_key| switch (session_permission_state.decide(state.*, resolved_key)) {
+        var saved: ?session_permission_state.StateDecision = null;
+        if (mcp_names) |names| {
+            switch (try mcpSavedDecision(arena, call, state.*, names)) {
+                .allow => saved = .allow,
+                .deny => saved = .deny,
+                .unresolved => {},
+                .ask => configured_ask = true,
+            }
+        } else {
+            const key = permissionStateKeyForCall(input, arena, call) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => null,
+            };
+            if (key) |resolved_key| saved = session_permission_state.decide(state.*, resolved_key);
+        }
+        if (saved) |decided| switch (decided) {
             .deny => return .{
                 .decision = .policy_denied,
                 .denial_reason = .policy_denied,
             },
-            .allow => return bindVisionPathExecutionAuthority(
-                try permissionOutcomeForDecision(
-                    input,
-                    arena,
-                    call,
-                    .once,
-                    .session_state,
-                ),
-                vision_path_authority,
-            ),
+            .allow => {
+                if (!configured_ask) return bindVisionPathExecutionAuthority(
+                    try permissionOutcomeForDecision(
+                        input,
+                        arena,
+                        call,
+                        .once,
+                        .session_state,
+                    ),
+                    vision_path_authority,
+                );
+            },
             .unresolved => {},
         };
     }
@@ -1374,7 +1446,13 @@ fn requestPermissionOutcomeResolved(
             if (used_session_grant) .session_grant else .configured_rule,
         ), grant_epoch), vision_path_authority);
     }
-    if (grants_apply and sessionGrantsAllowAll(local_grants, permission_name, policy_targets)) {
+    const all_allowed_by_grant = if (!grants_apply)
+        false
+    else if (mcp_grant_target) |target|
+        permissions.mcpGrantMatch(local_grants, permission_name, target) != null
+    else
+        sessionGrantsAllowAll(local_grants, permission_name, policy_targets);
+    if (all_allowed_by_grant) {
         if (shell_grant_call and policy_targets.len > 0) {
             grant_epoch = shell_snapshot.processOwner().shellGrantEpoch(policy_targets[0].path);
         }
@@ -1443,6 +1521,19 @@ fn exactApprovalLocalGrants(
             return grants;
         },
         .ordinary, .run_command => {
+            const resolved_call = try withMcpPermission(input, arena, call);
+            if (resolved_call.mcp_permission) |permission| {
+                const grants = try arena.alloc(PermissionGrant, local_grants.len + 1);
+                @memcpy(grants[0..local_grants.len], local_grants);
+                grants[local_grants.len] = .{
+                    .tool_name = try arena.dupe(u8, permission.name),
+                    .target_path = try arena.dupe(
+                        u8,
+                        permissions.mcpGrantTarget(permission, mcpCallAlias(resolved_call, permission)),
+                    ),
+                };
+                return grants;
+            }
             var targets = try permissionTargetsForCall(input, arena, call);
             defer targets.deinit(arena);
             const permission_name = try permissionNameForCall(input, arena, call);
@@ -2100,24 +2191,7 @@ pub fn permissionStateKeyForCall(
     }
     if (try isRunCommandCall(input, arena, call)) {
         const command = try runCommandContext(input, arena, call);
-        const command_identity = switch (command.execution_mode) {
-            .captured => command.command,
-            .tty => try command_environment.ttyPermissionCommandIdentity(
-                arena,
-                command.environment,
-                command.command,
-            ),
-        };
-        return session_permission_state.commandKeyV2(
-            arena,
-            command_identity,
-            command.resolved_cwd,
-            switch (command.execution_mode) {
-                .captured => "foreground",
-                .tty => "tty",
-            },
-            @tagName(command.target_os),
-        );
+        return commandStateKeyForContext(arena, command);
     }
     var canonical: std.Io.Writer.Allocating = .init(arena);
     defer canonical.deinit();
@@ -2132,6 +2206,86 @@ pub fn permissionStateKeyForCall(
     }
     const bytes = try canonical.toOwnedSlice();
     return session_permission_state.RuleKey.init(.structured_tool, bytes);
+}
+
+fn commandStateKeyForContext(arena: Allocator, command: command_admission.CommandContext) !session_permission_state.RuleKey {
+    const command_identity = switch (command.execution_mode) {
+        .captured => command.command,
+        .tty => try command_environment.ttyPermissionCommandIdentity(
+            arena,
+            command.environment,
+            command.command,
+        ),
+    };
+    return session_permission_state.commandKeyV2(
+        arena,
+        command_identity,
+        command.resolved_cwd,
+        switch (command.execution_mode) {
+            .captured => "foreground",
+            .tty => "tty",
+        },
+        @tagName(command.target_os),
+    );
+}
+
+pub fn savedRunDeny(
+    arena: Allocator,
+    state: session_permission_state.State,
+    command: command_admission.CommandContext,
+) Allocator.Error!bool {
+    const key = commandStateKeyForContext(arena, command) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    return session_permission_state.decide(state, key) == .deny;
+}
+
+fn mcpStateKey(arena: Allocator, name: []const u8, arguments_json: []const u8, target: []const u8) !session_permission_state.RuleKey {
+    var canonical: std.Io.Writer.Allocating = .init(arena);
+    defer canonical.deinit();
+    try writeIdentityField(&canonical.writer, "rooie-permission-state-v1");
+    try writeIdentityField(&canonical.writer, name);
+    try writeIdentityField(&canonical.writer, arguments_json);
+    try writeIdentityField(&canonical.writer, "target");
+    try writeIdentityField(&canonical.writer, target);
+    return session_permission_state.RuleKey.init(.structured_tool, try canonical.toOwnedSlice());
+}
+
+const McpSavedDecision = enum { allow, deny, ask, unresolved };
+
+fn mcpSavedDecision(arena: Allocator, call: ToolCall, state: session_permission_state.State, names: permissions.McpNames) !McpSavedDecision {
+    const same = std.mem.eql(u8, names.alias, names.permission);
+    const candidates = [_]struct { name: []const u8, on_alias: bool, on_permission: bool }{
+        .{ .name = names.alias, .on_alias = true, .on_permission = same },
+        .{ .name = names.permission, .on_alias = false, .on_permission = true },
+    };
+    var built: usize = 0;
+    var last_error: anyerror = error.InvalidPermissionIdentity;
+    var allowed = false;
+    var asked = false;
+    for (candidates[0..if (same) 1 else 2]) |candidate| {
+        const key = mcpStateKey(arena, candidate.name, call.arguments_json, candidate.name) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                last_error = err;
+                continue;
+            },
+        };
+        built += 1;
+        switch (session_permission_state.decide(state, key)) {
+            .deny => return .deny,
+            .allow => if (names.allowStands(candidate.on_alias, candidate.on_permission)) {
+                allowed = true;
+            } else {
+                asked = true;
+            },
+            .unresolved => {},
+        }
+    }
+    if (built == 0 and state.rules.items.len > 0) return last_error;
+    if (asked) return .ask;
+    return if (allowed) .allow else .unresolved;
 }
 
 fn commandPermissionIdentityForContext(
@@ -2154,7 +2308,12 @@ fn commandPermissionIdentityForContext(
 
 pub const PreparedPermissionStateAction = struct {
     key: session_permission_state.RuleKey,
+    deny_key: session_permission_state.RuleKey = undefined,
+    deny_keys: []const session_permission_state.RuleKey = &.{},
     display_identity: []const u8,
+    pub fn keyFor(self: PreparedPermissionStateAction, decision: session_permission_state.Decision) session_permission_state.RuleKey {
+        return if (decision == .deny) self.deny_key else self.key;
+    }
 };
 
 pub fn preparePermissionStateAction(
@@ -2164,8 +2323,17 @@ pub fn preparePermissionStateAction(
 ) !PreparedPermissionStateAction {
     if (!file_mutation_contract.isToolName(call.name)) {
         const request = try interactivePermissionRequest(input, arena, call, null);
+        const key = try permissionStateKeyForCall(input, arena, call);
+        var deny_keys: []const session_permission_state.RuleKey = &.{};
+        if (try isRunCommandCall(input, arena, call)) {
+            const keys = try arena.alloc(session_permission_state.RuleKey, 1);
+            keys[0] = key;
+            deny_keys = keys;
+        }
         return .{
-            .key = try permissionStateKeyForCall(input, arena, call),
+            .key = key,
+            .deny_key = key,
+            .deny_keys = deny_keys,
             .display_identity = try arena.dupe(u8, request.label),
         };
     }
@@ -2195,8 +2363,10 @@ pub fn preparePermissionStateAction(
     };
     const prepared = authorization.prepared orelse
         return error.PermissionStatePreparationFailed;
+    const key = try permissionStateKeyForPreparedFileMutation(arena, prepared);
     return .{
-        .key = try permissionStateKeyForPreparedFileMutation(arena, prepared),
+        .key = key,
+        .deny_key = key,
         .display_identity = try filePermissionStateDisplay(arena, prepared),
     };
 }
@@ -2412,6 +2582,11 @@ fn targetPathForFailureMessage(arena: Allocator, call: ToolCall) !?[]const u8 {
 }
 
 fn permissionTargetsForCall(input: Input, arena: Allocator, call: ToolCall) !permissions.PermissionCallTargets {
+    if (call.mcp_permission) |permission| {
+        const items = try arena.alloc(permissions.PermissionCallTarget, 1);
+        items[0] = .{ .role = "target", .path = try arena.dupe(u8, permission.name) };
+        return .{ .items = items };
+    }
     if (isAvailableDynamicTool(input, call.name)) {
         const items = try arena.alloc(permissions.PermissionCallTarget, 1);
         items[0] = .{ .role = "target", .path = try arena.dupe(u8, call.name) };
@@ -2478,7 +2653,9 @@ fn sessionGrantsAllowAll(grants: []const PermissionGrant, tool_name: []const u8,
     return true;
 }
 
-pub fn permissionTargetForCall(input: Input, arena: Allocator, call: ToolCall) ![]const u8 {
+pub fn permissionTargetForCall(input: Input, arena: Allocator, raw_call: ToolCall) ![]const u8 {
+    const call = try withMcpPermission(input, arena, raw_call);
+    if (call.mcp_permission) |permission| return arena.dupe(u8, permission.name);
     if (isAvailableDynamicTool(input, call.name)) return arena.dupe(u8, call.name);
     if (registeredWebSearchTarget(input, call.name)) |target_name| return arena.dupe(u8, target_name);
     const tool = registeredTool(input, call.name) orelse return error.UnsupportedTool;
@@ -2718,4 +2895,103 @@ fn npmAliasSnapshotCapture(request: shell_snapshot.CaptureRequest) shell_snapsho
 
 fn failedSnapshotCapture(_: shell_snapshot.CaptureRequest) shell_snapshot.CaptureOutcome {
     return .{ .failed = .too_large };
+}
+
+const OneMcpTool = struct {
+    permission_name: []const u8,
+    unique: bool = false,
+    alias_unique: bool = false,
+
+    fn hasTool(_: *anyopaque, _: []const u8, _: tool_mcp_runtime.Access) bool {
+        return true;
+    }
+
+    fn permission(raw_ctx: *anyopaque, arena: Allocator, alias: []const u8, _: types.PermissionRuleSet, _: tool_mcp_runtime.Access) Allocator.Error!tool_mcp_runtime.PermissionLookup {
+        const self: *@This() = @ptrCast(@alignCast(raw_ctx));
+        return .{ .found = .{
+            .name = try arena.dupe(u8, self.permission_name),
+            .alias = try arena.dupe(u8, alias),
+            .identity = try arena.dupe(u8, "5:filestool"),
+            .unique = self.unique,
+            .alias_unique = self.alias_unique,
+        } };
+    }
+
+    fn input(self: *OneMcpTool, worker: *WorkerRuntime, advertised: []const []const u8) Input {
+        return .{
+            .workspace_root = "/tmp/workspace",
+            .permission_grants = &.{},
+            .permission_rules = .{},
+            .worker = worker,
+            .tool_registry = test_admission_registry,
+            .advertised_dynamic_tool_names = advertised,
+            .mcp_runtime = .{ .context = @ptrCast(self), .has_tool = hasTool, .permission = permission },
+        };
+    }
+};
+
+fn testSavedMcpRule(alloc: Allocator, arena: Allocator, name: []const u8, arguments_json: []const u8, decision: session_permission_state.Decision) !session_permission_state.State {
+    var empty: session_permission_state.State = .{};
+    defer empty.deinit(alloc);
+    var applied = try session_permission_state.apply(alloc, empty, .{ .set = .{
+        .key = try mcpStateKey(arena, name, arguments_json, name),
+        .display_identity = name,
+        .decision = decision,
+        .expected_generation = null,
+    } });
+    return applied.takeApplied() orelse error.TestExpectedAppliedState;
+}
+
+test "MCP admission matches rules by identity names and saved allows only through unique names" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var worker: WorkerRuntime = .{};
+    defer worker.deinit(alloc);
+    const alias = "mcp_files_read_page";
+    const advertised = [_][]const u8{alias};
+    var catalog = OneMcpTool{ .permission_name = "mcp_files_read_page", .unique = false, .alias_unique = false };
+    var input = catalog.input(&worker, &advertised);
+    const call: ToolCall = .{ .id = "read", .name = alias, .arguments_json = "{}" };
+
+    var deny_rule = [_]types.PermissionRule{.{ .permission = @constCast("mcp_files_read_page"), .pattern = @constCast("*"), .action = .deny }};
+    input.permission_rules = .{ .rules = &deny_rule };
+    const denied = try requestPermissionOutcome(input, arena, call, .ask, &.{});
+    try std.testing.expectEqual(types.ToolPermissionDecision.policy_denied, denied.decision);
+    try std.testing.expectEqualStrings("mcp_files_read_page", denied.mcp_permission.?.name);
+
+    var allow_rule = [_]types.PermissionRule{.{ .permission = @constCast("mcp_files_read_page"), .pattern = @constCast("*"), .action = .allow }};
+    input.permission_rules = .{ .rules = &allow_rule };
+    try std.testing.expectEqual(types.ToolPermissionDecision.permission_required, (try requestPermissionOutcome(input, arena, call, .ask, &.{})).decision);
+
+    var state = try testSavedMcpRule(alloc, arena, alias, call.arguments_json, .allow);
+    defer state.deinit(alloc);
+    input.session_permission_state = &state;
+    input.permission_rules = .{};
+    try std.testing.expectEqual(types.ToolPermissionDecision.permission_required, (try requestPermissionOutcome(input, arena, call, .ask, &.{})).decision);
+
+    catalog.unique = true;
+    catalog.alias_unique = true;
+    try std.testing.expectEqual(types.ToolPermissionDecision.once, (try requestPermissionOutcome(input, arena, call, .ask, &.{})).decision);
+
+    input.session_permission_state = null;
+    input.permission_rules = .{ .rules = &allow_rule };
+    try std.testing.expectEqual(types.ToolPermissionDecision.once, (try requestPermissionOutcome(input, arena, call, .ask, &.{})).decision);
+
+    const grant = [_]PermissionGrant{.{
+        .tool_name = @constCast("mcp_files_read_page"),
+        .target_path = @constCast("5:filestool"),
+    }};
+    var ask_rule = [_]types.PermissionRule{.{ .permission = @constCast("mcp_files_read_page"), .pattern = @constCast("*"), .action = .ask }};
+    input.permission_rules = .{ .rules = &ask_rule };
+    try std.testing.expectEqual(types.ToolPermissionDecision.once, (try requestPermissionOutcome(input, arena, call, .ask, &grant)).decision);
+    const other = [_]PermissionGrant{.{
+        .tool_name = @constCast("mcp_files_read_page"),
+        .target_path = @constCast("mcp_files_read_page"),
+    }};
+    try std.testing.expectEqual(types.ToolPermissionDecision.permission_required, (try requestPermissionOutcome(input, arena, call, .ask, &other)).decision);
+
+    input.session_permission_state = &state;
+    try std.testing.expectEqual(types.ToolPermissionDecision.permission_required, (try requestPermissionOutcome(input, arena, call, .ask, &.{})).decision);
 }

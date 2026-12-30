@@ -796,9 +796,16 @@ pub fn Handlers(comptime App: type) type {
                         return true;
                     };
                     debug_trace.logf("permission", "event=rule_management_prepare_done kind={s}", .{@tagName(prepared.key.kind)});
+                    const key = prepared.keyFor(decision);
+                    if (decision == .allow) {
+                        if (try overridingDenyNotice(arena_state.allocator(), snapshot, prepared, key)) |notice| {
+                            try writePermissionManagementNotice(app, .warning, notice);
+                            return true;
+                        }
+                    }
                     const existing = session_permission_state.ruleForKey(
                         snapshot,
-                        prepared.key,
+                        key,
                     );
                     try app.approval_prompt.syncRuleManagement(
                         app.alloc,
@@ -817,7 +824,7 @@ pub fn Handlers(comptime App: type) type {
                             .confirmation_only = true,
                         },
                         .{ .set = .{
-                            .key = prepared.key,
+                            .key = key,
                             .display_identity = prepared.display_identity,
                             .decision = decision,
                             .expected_generation = if (existing) |rule|
@@ -891,6 +898,38 @@ pub fn Handlers(comptime App: type) type {
                 .tone = .@"error",
                 .body = "usage: /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>",
             }, true);
+        }
+        fn overridingDenyNotice(
+            arena: std.mem.Allocator,
+            snapshot: session_permission_state.State,
+            prepared: anytype,
+            key: session_permission_state.RuleKey,
+        ) !?[]const u8 {
+            var ids: std.ArrayList(u64) = .empty;
+            for (prepared.deny_keys) |deny_key| {
+                if (deny_key.eql(key)) continue;
+                const rule = session_permission_state.ruleForKey(snapshot, deny_key) orelse continue;
+                if (rule.decision != .deny) continue;
+                if (std.mem.findScalar(u64, ids.items, rule.id.value) != null) continue;
+                try ids.append(arena, rule.id.value);
+            }
+            if (ids.items.len == 0) return null;
+            var text: std.Io.Writer.Allocating = .init(arena);
+            const out = &text.writer;
+            try out.writeAll("Rooie did not save this allow. Saved ");
+            try out.writeAll(if (ids.items.len == 1) "rule " else "rules ");
+            for (ids.items, 0..) |id, index| {
+                if (index > 0) try out.writeAll(" and ");
+                try out.print("{d}", .{id});
+            }
+            try out.writeAll(if (ids.items.len == 1) " denies" else " deny");
+            try out.writeAll(" this action, and a saved deny wins over a saved allow. To allow it, run ");
+            for (ids.items, 0..) |id, index| {
+                if (index > 0) try out.writeAll(" and ");
+                try out.print("/permissions revoke {d}", .{id});
+            }
+            try out.writeAll(", then remember the allow again.");
+            return text.written();
         }
         fn writePermissionManagementNotice(
             app: *App,

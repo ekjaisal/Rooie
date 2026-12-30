@@ -29,6 +29,12 @@ const access_policy = @import("../mcp/access_policy.zig");
 const Allocator = std.mem.Allocator;
 
 pub const HasToolFn = *const fn (*anyopaque, []const u8, Access) bool;
+pub const PermissionLookup = union(enum) {
+    found: types.McpPermission,
+    missing: ?[]const u8,
+    no_catalog,
+};
+pub const PermissionFn = *const fn (*anyopaque, Allocator, []const u8, types.PermissionRuleSet, Access) Allocator.Error!PermissionLookup;
 pub const ValidateToolFn = *const fn (*anyopaque, Allocator, []const u8, []const u8, Access) anyerror!ValidationResult;
 pub const CallToolFn = *const fn (*anyopaque, Allocator, []const u8, []const u8, usize, CallOptions) anyerror!?CallResult;
 pub const SearchRequest = capability_retrieval.Request;
@@ -352,10 +358,35 @@ pub const ToolSchemaResult = union(enum) {
 pub const RuntimeCapabilities = struct {
     context: ?*anyopaque = null,
     has_tool: ?HasToolFn = null,
+    permission: ?PermissionFn = null,
     validate_tool: ?ValidateToolFn = null,
     call_tool: ?CallToolFn = null,
     access: Access = .unrestricted,
 };
+
+pub fn lookupPermission(runtime: RuntimeCapabilities, arena: Allocator, alias: []const u8, rules: types.PermissionRuleSet) Allocator.Error!PermissionLookup {
+    const context = runtime.context orelse return .no_catalog;
+    const permission = runtime.permission orelse return .no_catalog;
+    return permission(context, arena, alias, rules, runtime.access);
+}
+
+pub fn fallbackPermission(arena: Allocator, alias: []const u8, named: ?types.McpToolName) Allocator.Error!types.McpPermission {
+    const tool = named orelse return .{ .name = alias, .alias = alias };
+    const permission_name = try @import("../mcp/tool_names.zig").permissionNameOf(arena, tool.server, tool.tool);
+    const identity = try std.fmt.allocPrint(arena, "{d}:{s}{s}", .{ tool.server.len, tool.server, tool.tool });
+    return .{
+        .name = permission_name,
+        .alias = alias,
+        .identity = identity,
+    };
+}
+
+pub fn callPermission(runtime: RuntimeCapabilities, arena: Allocator, alias: []const u8, named: ?types.McpToolName) Allocator.Error!types.McpPermission {
+    switch (try lookupPermission(runtime, arena, alias, .{})) {
+        .found => |permission| return permission,
+        .missing, .no_catalog => return fallbackPermission(arena, alias, named),
+    }
+}
 
 pub fn validateAdvertisedDynamicTool(
     input: AvailabilityInput,

@@ -1121,6 +1121,7 @@ const AskContext = struct {
         if (self.mcp != null) {
             tc.mcp_ctx = @ptrCast(self);
             tc.mcp_has_tool = mcpHasTool;
+            tc.mcp_permission = mcpPermission;
             tc.mcp_validate_tool = mcpValidateTool;
             tc.mcp_call_tool = mcpCallTool;
             tc.mcp_search_tools = mcpSearchTools;
@@ -3504,6 +3505,12 @@ fn mcpHasTool(raw_ctx: *anyopaque, name: []const u8, access: tool_mcp_runtime.Ac
     const mcp = ctx.mcp orelse return false;
     mcp.connectDeferredToolForAsk(ctx.toolRegistry(), name, access, ctx.cancelFlag()) catch return false;
     return mcp.hasToolWithAccess(name, access);
+}
+
+fn mcpPermission(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, rules: types.PermissionRuleSet, access: tool_mcp_runtime.Access) Allocator.Error!tool_mcp_runtime.PermissionLookup {
+    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
+    const mcp = ctx.mcp orelse return .no_catalog;
+    return mcp.permissionOf(arena, name, rules, access);
 }
 
 fn mcpValidateTool(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, arguments_json: []const u8, access: tool_mcp_runtime.Access) anyerror!tool_mcp_runtime.ValidationResult {

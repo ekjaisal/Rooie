@@ -742,6 +742,19 @@ pub const McpToolBinding = struct {
     }
 };
 
+pub const McpToolName = struct {
+    server: []const u8,
+    tool: []const u8,
+};
+
+pub const McpPermission = struct {
+    name: []const u8,
+    alias: []const u8 = "",
+    identity: []const u8 = "",
+    unique: bool = false,
+    alias_unique: bool = false,
+};
+
 pub const ToolCall = struct {
     id: []const u8,
     name: []const u8,
@@ -753,6 +766,8 @@ pub const ToolCall = struct {
     final_identity: FinalToolIdentity = .valid,
     provenance: ToolExecutionProvenance = .rooie_local,
     resolved_skill: ?*const skill_contract.PreparedSkill = null,
+    mcp_tool: ?McpToolName = null,
+    mcp_permission: ?McpPermission = null,
 };
 
 pub const WebSearchProgress = union(enum) {
@@ -1829,6 +1844,7 @@ pub const PermissionRule = struct {
     permission: []u8,
     pattern: []u8,
     action: PermissionAction,
+    inherited: bool = false,
 };
 
 pub const PermissionRuleSet = struct {
@@ -1836,6 +1852,21 @@ pub const PermissionRuleSet = struct {
     pub fn deinit(self: *PermissionRuleSet, alloc: std.mem.Allocator) void {
         freePermissionRuleSlice(alloc, self.rules);
         self.* = .{};
+    }
+    pub fn inheritedStart(self: PermissionRuleSet) usize {
+        for (self.rules, 0..) |rule, i| {
+            if (rule.inherited) return i;
+        }
+        return self.rules.len;
+    }
+    pub fn eql(self: PermissionRuleSet, other: PermissionRuleSet) bool {
+        if (self.rules.len != other.rules.len) return false;
+        for (self.rules, other.rules) |a, b| {
+            if (a.action != b.action or a.inherited != b.inherited) return false;
+            if (!std.mem.eql(u8, a.permission, b.permission)) return false;
+            if (!std.mem.eql(u8, a.pattern, b.pattern)) return false;
+        }
+        return true;
     }
 };
 
@@ -2592,6 +2623,7 @@ pub fn dupePermissionRuleSlice(alloc: std.mem.Allocator, rules: []const Permissi
             .permission = permission,
             .pattern = pattern,
             .action = rule.action,
+            .inherited = rule.inherited,
         };
         copied += 1;
     }

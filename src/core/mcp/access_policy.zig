@@ -26,18 +26,26 @@ const Allocator = std.mem.Allocator;
 pub const ToolIdentity = struct {
     name: []u8,
     server_name: []u8,
+    permission_name: ?[]u8 = null,
     pub fn deinit(self: *ToolIdentity, alloc: Allocator) void {
         alloc.free(self.name);
         alloc.free(self.server_name);
+        if (self.permission_name) |permission| alloc.free(permission);
         self.* = undefined;
     }
     fn clone(self: ToolIdentity, alloc: Allocator) !ToolIdentity {
         const name = try alloc.dupe(u8, self.name);
         errdefer alloc.free(name);
+        const server_name = try alloc.dupe(u8, self.server_name);
+        errdefer alloc.free(server_name);
         return .{
             .name = name,
-            .server_name = try alloc.dupe(u8, self.server_name),
+            .server_name = server_name,
+            .permission_name = if (self.permission_name) |permission| try alloc.dupe(u8, permission) else null,
         };
+    }
+    pub fn permissionName(self: ToolIdentity) []const u8 {
+        return self.permission_name orelse self.name;
     }
 };
 
@@ -162,6 +170,12 @@ pub fn authorityGeneration(view: View) u64 {
     for (view.tools) |tool_identity| {
         hashString(&hash, tool_identity.name);
         hashString(&hash, tool_identity.server_name);
+        if (tool_identity.permission_name) |permission| {
+            hashU64(&hash, 1);
+            hashString(&hash, permission);
+        } else {
+            hashU64(&hash, 0);
+        }
     }
     var digest: [32]u8 = undefined;
     hash.final(&digest);

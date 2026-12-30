@@ -24,6 +24,7 @@ const text_utils = @import("../shared/text_utils.zig");
 const tls_verify = @import("../shared/tls_verify.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
 const tool_catalog = @import("tool_catalog.zig");
+const tool_names = @import("tool_names.zig");
 const permissions = @import("../permissions/permissions.zig");
 const types = @import("../shared/types.zig");
 const catalog_freshness = @import("catalog_freshness.zig");
@@ -229,10 +230,12 @@ pub fn snapshotServerModelSummary(
     if (connection == .ready and tool_catalog.serverCatalogAvailable(server)) {
         var visible_count: usize = 0;
         for (server.tool_catalog.tools.items) |tool| {
-            if (permissions.rulesDenyAllTargetsForPermission(
-                permission_rules,
-                tool.prefixed_name,
-            )) continue;
+            const permission_name = try tool_names.permissionNameOf(alloc, server.config.name, tool.original_name);
+            defer alloc.free(permission_name);
+            if (permissions.mcpRulesHide(permission_rules, .{
+                .alias = tool.prefixed_name,
+                .permission = permission_name,
+            })) continue;
             visible_count += 1;
         }
         tool_count = visible_count;
