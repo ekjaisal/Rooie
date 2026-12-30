@@ -301,14 +301,24 @@ pub fn save(
     server_identity: []const u8,
     credentials: mcp_auth.Credentials,
 ) !SaveResult {
+    if (!mcp_auth.validAccessToken(credentials.access_token)) return error.InvalidMcpCredentialStore;
+    if (!mcp_auth.endpointAllowedForResource(credentials.token_endpoint, credentials.endpoint)) return error.InvalidMcpCredentialStore;
+    if (credentials.revocation_endpoint) |url| {
+        if (!mcp_auth.endpointAllowedForResource(url, credentials.endpoint)) return error.InvalidMcpCredentialStore;
+    }
     const backend = try storageBackend(alloc, null);
     var locked = try openOrCreateLockedDir();
     defer locked.deinit();
     var store = try loadStore(alloc, &locked.dir, backend, native_keychain_backend);
     defer store.deinit(alloc);
+    const owned_identity = try alloc.dupe(u8, server_identity);
+    const cloned_credentials = credentials.clone(alloc) catch |err| {
+        alloc.free(owned_identity);
+        return err;
+    };
     var replacement = StoredCredential{
-        .server_identity = try alloc.dupe(u8, server_identity),
-        .credentials = try credentials.clone(alloc),
+        .server_identity = owned_identity,
+        .credentials = cloned_credentials,
     };
     var transferred = false;
     errdefer if (!transferred) replacement.deinit(alloc);
@@ -653,6 +663,7 @@ fn parseCredentials(
     errdefer if (client_secret) |value| secret.zeroAndFree(alloc, value);
     const access_token = try dupeRequiredString(alloc, object, "access_token");
     errdefer secret.zeroAndFree(alloc, access_token);
+    if (!mcp_auth.validAccessToken(access_token)) return error.InvalidMcpCredentialStore;
     const refresh_token = try dupeOptionalString(alloc, object, "refresh_token");
     errdefer if (refresh_token) |value| secret.zeroAndFree(alloc, value);
     const scope = try dupeStringAllowEmpty(alloc, object, "scope");
@@ -679,6 +690,10 @@ fn parseCredentials(
         "revocation_endpoint",
     );
     errdefer if (revocation_endpoint) |value| mem_utils.free(alloc, value);
+    if (!mcp_auth.endpointAllowedForResource(token_endpoint, endpoint)) return error.InvalidMcpCredentialStore;
+    if (revocation_endpoint) |url| {
+        if (!mcp_auth.endpointAllowedForResource(url, endpoint)) return error.InvalidMcpCredentialStore;
+    }
     const expires_at_value = object.get("expires_at_ms") orelse
         return error.InvalidMcpCredentialStore;
     const expires_at_ms: i64 = switch (expires_at_value) {
@@ -1057,4 +1072,42 @@ fn testCredentials(
         .authorization_endpoint = authorization_endpoint,
         .token_endpoint = try alloc.dupe(u8, "https://issuer.example/token"),
     };
+}
+
+test "saved credentials with control bytes or internal endpoints are ignored" {
+    const alloc = std.testing.allocator;
+    const bad_token =
+        \\{"version":1,"credentials":[{"server_identity":"bad-token","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"at\r\n1","refresh_token":null,"scope":"","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":456,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://issuer.example/token","revocation_endpoint":null}]}
+    ;
+    var bad_store = try parseStore(alloc, bad_token);
+    defer bad_store.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 0), bad_store.credentials.items.len);
+    try std.testing.expectEqual(@as(usize, 1), bad_store.rejected_entries);
+    const bad_endpoint =
+        \\{"version":1,"credentials":[{"server_identity":"bad-endpoint","endpoint":"https://mcp.example/a","resource":"https://mcp.example/","issuer":"https://issuer.example","client_id":"client","client_secret":null,"access_token":"secret","refresh_token":null,"scope":"","token_type":"Bearer","token_endpoint_auth_method":"none","expires_at_ms":456,"authorization_endpoint":"https://issuer.example/authorize","token_endpoint":"https://10.0.0.5/token","revocation_endpoint":null}]}
+    ;
+    var bad_endpoint_store = try parseStore(alloc, bad_endpoint);
+    defer bad_endpoint_store.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 0), bad_endpoint_store.credentials.items.len);
+    try std.testing.expectEqual(@as(usize, 1), bad_endpoint_store.rejected_entries);
+}
+
+test "saving a credential with a control byte token is refused" {
+    const alloc = std.testing.allocator;
+    var credentials = try testCredentials(alloc, "https://mcp.example/a", "at\r\n1");
+    defer credentials.deinit(alloc);
+    try std.testing.expectError(error.InvalidMcpCredentialStore, save(alloc, "server", credentials));
+}
+
+test "saving a credential with an internal endpoint is refused" {
+    const alloc = std.testing.allocator;
+    var credentials = try testCredentials(alloc, "https://mcp.example/a", "secret");
+    defer credentials.deinit(alloc);
+    alloc.free(credentials.token_endpoint);
+    credentials.token_endpoint = try alloc.dupe(u8, "https://10.0.0.5/token");
+    try std.testing.expectError(error.InvalidMcpCredentialStore, save(alloc, "server", credentials));
+    credentials.revocation_endpoint = try alloc.dupe(u8, "https://169.254.169.254/revoke");
+    alloc.free(credentials.token_endpoint);
+    credentials.token_endpoint = try alloc.dupe(u8, "https://issuer.example/token");
+    try std.testing.expectError(error.InvalidMcpCredentialStore, save(alloc, "server", credentials));
 }

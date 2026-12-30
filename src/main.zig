@@ -3233,4 +3233,13 @@ test {
     _ = @import("tools/filesystem/grep_files.zig");
     _ = @import("tools/filesystem/glob_files.zig");
     _ = @import("builtins/context.zig");
+    _ = @import("core/mcp/mcp_auth.zig");
+    _ = @import("core/mcp/mcp_auth_store.zig");
+    _ = @import("core/mcp/server_auth.zig");
+    _ = @import("core/mcp/streamable_http.zig");
+    _ = @import("core/mcp/legacy_streamable_http.zig");
+    _ = @import("core/mcp/legacy_http_sse.zig");
+    _ = @import("core/mcp/stdio_dispatcher.zig");
+    _ = @import("core/mcp/mcp_runtime.zig");
+    _ = @import("core/subagent/agent_adapter.zig");
 }

@@ -454,13 +454,108 @@ fn isLoopbackUri(uri: std.Uri) bool {
     return isLoopbackHost(uri);
 }
 
+fn uriHostName(uri: std.Uri, buffer: *[std.Io.net.HostName.max_len]u8) ?[]const u8 {
+    const host_component = uri.host orelse return null;
+    return host_component.toRaw(buffer) catch null;
+}
+
 fn isLoopbackHost(uri: std.Uri) bool {
-    const host_component = uri.host orelse return false;
     var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-    const host = host_component.toRaw(&host_buf) catch return false;
-    return std.mem.eql(u8, host, "127.0.0.1") or
-        std.ascii.eqlIgnoreCase(host, "localhost") or
-        std.mem.eql(u8, host, "[::1]");
+    const host = uriHostName(uri, &host_buf) orelse return false;
+    return isLoopbackHostName(host);
+}
+
+fn stripHostBrackets(host: []const u8) []const u8 {
+    if (host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']') {
+        return host[1 .. host.len - 1];
+    }
+    return host;
+}
+
+fn ipv4Parts(host: []const u8) ?[4]u8 {
+    var out: [4]u8 = undefined;
+    var parts = std.mem.splitScalar(u8, host, '.');
+    var count: usize = 0;
+    while (parts.next()) |part| : (count += 1) {
+        if (count == 4 or part.len == 0 or part.len > 3) return null;
+        for (part) |c| if (!std.ascii.isDigit(c)) return null;
+        out[count] = std.fmt.parseInt(u8, part, 10) catch return null;
+    }
+    return if (count == 4) out else null;
+}
+
+pub fn isLoopbackHostName(raw_host: []const u8) bool {
+    const host = std.mem.trimEnd(u8, stripHostBrackets(raw_host), ".");
+    if (std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.ascii.endsWithIgnoreCase(host, ".localhost")) return true;
+    if (std.mem.eql(u8, host, "::1")) return true;
+    const ip = ipv4Parts(host) orelse return false;
+    return ip[0] == 127;
+}
+
+fn isInternalHostName(raw_host: []const u8) bool {
+    const host = stripHostBrackets(raw_host);
+    if (isLoopbackHostName(host)) return true;
+    const trimmed = std.mem.trimEnd(u8, host, ".");
+    for ([_][]const u8{ "metadata", "metadata.google.internal", "metadata.azure.internal" }) |name| {
+        if (std.ascii.eqlIgnoreCase(trimmed, name)) return true;
+    }
+    var v4 = ipv4Parts(trimmed);
+    if (v4 == null and std.ascii.startsWithIgnoreCase(trimmed, "::ffff:")) {
+        v4 = ipv4Parts(trimmed[7..]);
+    }
+    if (v4) |ip| {
+        return ip[0] == 0 or ip[0] == 10 or ip[0] == 127 or
+            (ip[0] == 100 and ip[1] >= 64 and ip[1] <= 127) or
+            (ip[0] == 169 and ip[1] == 254) or
+            (ip[0] == 172 and ip[1] >= 16 and ip[1] <= 31) or
+            (ip[0] == 192 and ip[1] == 168) or
+            (ip[0] == 198 and (ip[1] == 18 or ip[1] == 19)) or ip[0] >= 224;
+    }
+    if (std.mem.findScalar(u8, trimmed, ':') == null) return false;
+    if (std.mem.eql(u8, trimmed, "::")) return true;
+    if (trimmed.len >= 2 and std.ascii.toLower(trimmed[0]) == 'f' and
+        (std.ascii.toLower(trimmed[1]) == 'c' or std.ascii.toLower(trimmed[1]) == 'd')) return true;
+    return trimmed.len >= 3 and std.ascii.startsWithIgnoreCase(trimmed, "fe") and
+        std.mem.findScalar(u8, "89abAB", trimmed[2]) != null;
+}
+
+/// Whether every byte is printable ASCII, 0x20..0x7E, as an access token
+/// sent in an `Authorization` header must be.
+pub fn validAccessToken(token: []const u8) bool {
+    if (token.len == 0) return false;
+    for (token) |byte| if (byte < 0x20 or byte > 0x7e) return false;
+    return true;
+}
+
+pub const Refusal = enum { insecure, internal };
+
+/// Why `candidate` may not be contacted for the MCP server at `resource`,
+/// or null when it may. It must be HTTPS or loopback HTTP; internal hosts
+/// are refused unless both the candidate and the MCP server are loopback.
+pub fn endpointRefusal(candidate: []const u8, resource: []const u8) ?Refusal {
+    const candidate_uri = std.Uri.parse(candidate) catch return .insecure;
+    if (!isSecureOrLoopback(candidate_uri)) return .insecure;
+    var candidate_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+    const candidate_host = uriHostName(candidate_uri, &candidate_buf) orelse return .insecure;
+    if (!isInternalHostName(candidate_host)) return null;
+    const resource_uri = std.Uri.parse(resource) catch return .internal;
+    var resource_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+    const resource_host = uriHostName(resource_uri, &resource_buf) orelse return .internal;
+    return if (isLoopbackHostName(resource_host) and isLoopbackHostName(candidate_host)) null else .internal;
+}
+
+pub fn endpointAllowedForResource(candidate: []const u8, resource: []const u8) bool {
+    return endpointRefusal(candidate, resource) == null;
+}
+
+fn isContactedMetadataEndpoint(url: []const u8) bool {
+    const uri = std.Uri.parse(url) catch return false;
+    if (!isSecureOrLoopback(uri)) return false;
+    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+    const host = uriHostName(uri, &host_buf) orelse return false;
+    if (!isInternalHostName(host)) return true;
+    return isLoopbackHostName(host);
 }
 
 pub fn protectedResourceMetadataUrls(
@@ -623,10 +718,13 @@ fn parseAuthorizationMetadataOutcome(
     errdefer mem_utils.free(alloc, authorization_endpoint);
     const token_endpoint = try dupeRequiredUrl(alloc, object, "token_endpoint");
     errdefer mem_utils.free(alloc, token_endpoint);
+    if (!isContactedMetadataEndpoint(token_endpoint)) return error.InternalMcpAuthEndpoint;
     const registration_endpoint = try dupeOptionalUrl(alloc, object, "registration_endpoint");
     errdefer if (registration_endpoint) |value| mem_utils.free(alloc, value);
+    if (registration_endpoint) |url| if (!isContactedMetadataEndpoint(url)) return error.InternalMcpAuthEndpoint;
     const revocation_endpoint = try dupeOptionalUrl(alloc, object, "revocation_endpoint");
     errdefer if (revocation_endpoint) |value| mem_utils.free(alloc, value);
+    if (revocation_endpoint) |url| if (!isContactedMetadataEndpoint(url)) return error.InternalMcpAuthEndpoint;
     const scopes_supported = try dupeOptionalStringArray(alloc, object, "scopes_supported");
     errdefer freeStrings(alloc, scopes_supported);
     const grant_types_supported = try dupeOptionalStringArray(alloc, object, "grant_types_supported");
@@ -767,8 +865,11 @@ fn encodeBase64UrlNoPad(output: []u8, input: []const u8) []const u8 {
 }
 
 pub fn bearerHeaderAlloc(alloc: Allocator, access_token: []const u8) ![]u8 {
+    if (!validAccessToken(access_token)) return error.InvalidBearerToken;
     return std.fmt.allocPrint(alloc, "Bearer {s}", .{access_token});
 }
+
+pub const validToken = validAccessToken;
 
 pub fn validateClientMetadataUrl(url: []const u8) !void {
     const uri = std.Uri.parse(url) catch return error.InvalidClientMetadataUrl;
@@ -872,6 +973,7 @@ fn refreshCredentialsCore(
     alloc: Allocator,
     credentials: Credentials,
 ) !Credentials {
+    try validateOAuthUrlForResource(credentials.token_endpoint, credentials.endpoint);
     const refresh_token = credentials.refresh_token orelse
         return error.McpRefreshTokenMissing;
     var form_writer: std.Io.Writer.Allocating = .init(alloc);
@@ -914,6 +1016,7 @@ fn refreshCredentialsCore(
     const object = parsed.value.object;
     const access_token = try dupeRequiredSecret(alloc, object, "access_token");
     errdefer secret.zeroAndFree(alloc, access_token);
+    if (!validAccessToken(access_token)) return error.InvalidTokenResponse;
     const refresh_replacement = try dupeOptionalSecret(alloc, object, "refresh_token");
     errdefer if (refresh_replacement) |value| secret.zeroAndFree(alloc, value);
     const scope_replacement = try dupeOptionalString(alloc, object, "scope");
@@ -969,6 +1072,7 @@ fn refreshRejectionIsFinal(alloc: Allocator, body: []const u8) !bool {
 pub fn revokeCredentials(alloc: Allocator, credentials: Credentials) !void {
     const endpoint = credentials.revocation_endpoint orelse
         return error.RevocationEndpointMissing;
+    try validateOAuthUrlForResource(endpoint, credentials.endpoint);
     var first_error: ?anyerror = null;
     if (credentials.refresh_token) |token| {
         revokeToken(
@@ -1248,8 +1352,9 @@ fn authorizeWithRedirect(
     defer prm.deinit(alloc);
     try checkAuthorizationCancellation(options.cancellation());
     if (!std.mem.eql(u8, resource, prm.resource)) {
-        alloc.free(resource);
-        resource = try alloc.dupe(u8, prm.resource);
+        const replacement = try alloc.dupe(u8, prm.resource);
+        mem_utils.free(alloc, resource);
+        resource = replacement;
     }
     const issuer = options.config.issuer orelse prm.authorization_servers[0];
     try validateOAuthUrlForResource(issuer, resource);
@@ -1391,6 +1496,7 @@ fn requestAutomatedAuthorization(
     alloc: Allocator,
     authorization: AuthorizationRequest,
 ) !AuthorizationResponse {
+    try validateOAuthUrlForResource(authorization.url, authorization.resource);
     var response = try request(
         alloc,
         .GET,
@@ -1693,6 +1799,7 @@ fn resolveClientRegistration(
     }
     const registration_endpoint = metadata.registration_endpoint orelse
         return error.ClientRegistrationUnavailable;
+    try validateOAuthUrlForResource(registration_endpoint, resource);
     const auth_method = try chooseTokenEndpointAuthMethod(metadata, false);
     var payload: std.Io.Writer.Allocating = .init(alloc);
     defer payload.deinit();
@@ -1875,6 +1982,7 @@ fn exchangeAuthorizationCode(
     resource: []const u8,
     requested_scope: ?[]const u8,
 ) !TokenGrant {
+    try validateOAuthUrlForResource(metadata.token_endpoint, resource);
     var form_writer: std.Io.Writer.Allocating = .init(alloc);
     defer {
         @memset(form_writer.written(), 0);
@@ -1912,6 +2020,7 @@ fn exchangeAuthorizationCode(
     const object = parsed.value.object;
     const access_token = try dupeRequiredSecret(alloc, object, "access_token");
     errdefer secret.zeroAndFree(alloc, access_token);
+    if (!validAccessToken(access_token)) return error.InvalidTokenResponse;
     const refresh_token = try dupeOptionalSecret(alloc, object, "refresh_token");
     errdefer if (refresh_token) |value| secret.zeroAndFree(alloc, value);
     const token_type = try dupeOptionalStringDefault(alloc, object, "token_type", "Bearer");
@@ -2182,11 +2291,11 @@ fn validateOAuthUrlForResource(
     {
         return error.InsecureMcpAuthEndpoint;
     }
-    if (std.ascii.eqlIgnoreCase(candidate_uri.scheme, "https")) return;
-    const resource_uri = std.Uri.parse(resource) catch
-        return error.InvalidMcpAuthEndpoint;
-    if (isLoopbackUri(candidate_uri) and isLoopbackHost(resource_uri)) return;
-    return error.InsecureMcpAuthEndpoint;
+    if (!isSecureOrLoopback(candidate_uri)) return error.InsecureMcpAuthEndpoint;
+    switch (endpointRefusal(candidate, resource) orelse return) {
+        .insecure => return error.InsecureMcpAuthEndpoint,
+        .internal => return error.InternalMcpAuthEndpoint,
+    }
 }
 
 fn originAlloc(alloc: Allocator, uri: std.Uri) ![]u8 {
@@ -2373,4 +2482,83 @@ fn fuzzAuthorizationParsers(_: void, smith: *std.testing.Smith) !void {
         var metadata = metadata_value;
         metadata.deinit(alloc);
     } else |_| {}
+}
+
+test "authorization metadata cannot point contacted requests at internal addresses" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const internal = [_][]const u8{
+        "https://10.0.0.5/t",
+        "https://127.0.0.1/t",
+        "http://localhost:9/t",
+        "https://localhost./t",
+        "https://169.254.169.254/t",
+        "https://metadata.google.internal/t",
+        "https://[::1]/t",
+        "https://[fd00::1]/t",
+    };
+    for (internal) |url| {
+        const token_doc = try std.fmt.allocPrint(alloc, "{{\"issuer\":\"https://auth.example.com\",\"authorization_endpoint\":\"https://auth.example.com/a\",\"token_endpoint\":\"{s}\",\"code_challenge_methods_supported\":[\"S256\"]}}", .{url});
+        if (parseAuthorizationMetadata(alloc, token_doc, "https://auth.example.com")) |value| {
+            var metadata = value;
+            defer metadata.deinit(alloc);
+            try std.testing.expectError(error.InternalMcpAuthEndpoint, validateOAuthUrlForResource(metadata.token_endpoint, "https://mcp.example.com/mcp"));
+        } else |err| try std.testing.expectEqual(error.InternalMcpAuthEndpoint, err);
+        const registration_doc = try std.fmt.allocPrint(alloc, "{{\"issuer\":\"https://auth.example.com\",\"authorization_endpoint\":\"https://auth.example.com/a\",\"token_endpoint\":\"https://auth.example.com/t\",\"registration_endpoint\":\"{s}\",\"code_challenge_methods_supported\":[\"S256\"]}}", .{url});
+        if (parseAuthorizationMetadata(alloc, registration_doc, "https://auth.example.com")) |value| {
+            var metadata = value;
+            defer metadata.deinit(alloc);
+            try std.testing.expectError(error.InternalMcpAuthEndpoint, validateOAuthUrlForResource(metadata.registration_endpoint.?, "https://mcp.example.com/mcp"));
+        } else |err| try std.testing.expectEqual(error.InternalMcpAuthEndpoint, err);
+        const revocation_doc = try std.fmt.allocPrint(alloc, "{{\"issuer\":\"https://auth.example.com\",\"authorization_endpoint\":\"https://auth.example.com/a\",\"token_endpoint\":\"https://auth.example.com/t\",\"revocation_endpoint\":\"{s}\",\"code_challenge_methods_supported\":[\"S256\"]}}", .{url});
+        if (parseAuthorizationMetadata(alloc, revocation_doc, "https://auth.example.com")) |value| {
+            var metadata = value;
+            defer metadata.deinit(alloc);
+            try std.testing.expectError(error.InternalMcpAuthEndpoint, validateOAuthUrlForResource(metadata.revocation_endpoint.?, "https://mcp.example.com/mcp"));
+        } else |err| try std.testing.expectEqual(error.InternalMcpAuthEndpoint, err);
+    }
+    const browser_doc = "{\"issuer\":\"https://auth.example.com\",\"authorization_endpoint\":\"https://10.0.0.5/a\",\"token_endpoint\":\"https://auth.example.com/t\",\"code_challenge_methods_supported\":[\"S256\"]}";
+    var metadata = try parseAuthorizationMetadata(alloc, browser_doc, "https://auth.example.com");
+    defer metadata.deinit(alloc);
+    const loopback_doc = "{\"issuer\":\"https://auth.example.com\",\"authorization_endpoint\":\"https://auth.example.com/a\",\"token_endpoint\":\"http://127.0.0.1:9/t\",\"registration_endpoint\":\"http://localhost:9/r\",\"code_challenge_methods_supported\":[\"S256\"]}";
+    var loopback_metadata = try parseAuthorizationMetadata(alloc, loopback_doc, "https://auth.example.com");
+    defer loopback_metadata.deinit(alloc);
+    try std.testing.expectError(error.InternalMcpAuthEndpoint, validateOAuthUrlForResource(loopback_metadata.token_endpoint, "https://mcp.example.com/mcp"));
+    try validateOAuthUrlForResource(loopback_metadata.token_endpoint, "http://127.0.0.1:8000/mcp");
+    try std.testing.expectError(error.InternalMcpAuthEndpoint, validateOAuthUrlForResource("https://10.0.0.5/t", "http://127.0.0.1:8000/mcp"));
+    try validateOAuthUrlForResource("https://auth.example.com/t", "https://mcp.example.com/mcp");
+    try std.testing.expectError(error.InsecureMcpAuthEndpoint, validateOAuthUrlForResource("http://auth.example.com/t", "https://mcp.example.com/mcp"));
+}
+
+test "access tokens must be printable ascii without control bytes" {
+    for ([_][]const u8{ "", "at\r\n1", "at\n1", "at\x001", "at\x7f", "\xc3\xa9t" }) |bad| {
+        try std.testing.expect(!validAccessToken(bad));
+    }
+    try std.testing.expect(validAccessToken("a b~"));
+    try std.testing.expect(validAccessToken("token-123"));
+}
+
+test "refresh and revocation refuse internal endpoints for a remote server" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var credentials = Credentials{
+        .endpoint = try alloc.dupe(u8, "https://mcp.example.com/mcp"),
+        .resource = try alloc.dupe(u8, "https://mcp.example.com/mcp"),
+        .issuer = try alloc.dupe(u8, "https://auth.example.com"),
+        .client_id = try alloc.dupe(u8, "client"),
+        .access_token = try alloc.dupe(u8, "access-token"),
+        .refresh_token = try alloc.dupe(u8, "refresh-token"),
+        .scope = try alloc.dupe(u8, ""),
+        .token_type = try alloc.dupe(u8, "Bearer"),
+        .token_endpoint_auth_method = try alloc.dupe(u8, "none"),
+        .expires_at_ms = 456,
+        .authorization_endpoint = try alloc.dupe(u8, "https://auth.example.com/authorize"),
+        .token_endpoint = try alloc.dupe(u8, "https://10.0.0.5/token"),
+    };
+    defer credentials.deinit(alloc);
+    try std.testing.expectError(error.InternalMcpAuthEndpoint, refreshCredentialsCore(alloc, credentials));
+    credentials.revocation_endpoint = try alloc.dupe(u8, "https://169.254.169.254/revoke");
+    try std.testing.expectError(error.InternalMcpAuthEndpoint, revokeCredentials(alloc, credentials));
 }

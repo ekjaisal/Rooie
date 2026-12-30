@@ -51,6 +51,12 @@ pub const Lifetime = struct {
     pub fn retire(self: *Lifetime) void {
         self.retiring.store(true, .release);
     }
+    pub fn reactivate(self: *Lifetime, io: std.Io) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        std.debug.assert(self.users == 0);
+        self.retiring.store(false, .release);
+    }
     pub fn wait(self: *Lifetime, io: std.Io) void {
         std.debug.assert(self.retiring.load(.acquire));
         self.mutex.lockUncancelable(io);

@@ -83,12 +83,31 @@ pub const Config = struct {
     lifecycle_view: hooks.RuntimeView = hooks.RuntimeView.empty(),
 };
 
+fn mcpCallAuthorityActive(
+    parent: *worker_runtime.WorkerRuntime,
+    parent_turn_id: u64,
+    child: *worker_runtime.WorkerRuntime,
+    child_turn_id: u64,
+    cancel: *std.atomic.Value(bool),
+) bool {
+    if (cancel.load(.acquire)) return false;
+    const current_parent_turn = parent.activeTurnId();
+    if (parent_turn_id != 0 and (current_parent_turn == 0 or current_parent_turn != parent_turn_id)) return false;
+    const current_child_turn = child.activeTurnId();
+    if (child_turn_id == 0 or current_child_turn == 0 or current_child_turn != child_turn_id) return false;
+    if (parent.contextCompactionStatus() == .running) return false;
+    if (child.contextCompactionStatus() == .running) return false;
+    return true;
+}
+
 const Context = struct {
     config: Config,
     turn: *execution.TurnContext,
     admission: domain.AdmissionSnapshot,
     cancel: *std.atomic.Value(bool),
     subagent_id: u64,
+    turn_id: u64,
+    parent_turn_id: u64,
     input_tokens: u64 = 0,
     output_tokens: u64 = 0,
     turn_outcome: ?types.TurnPresentationOutcome = null,
@@ -139,8 +158,19 @@ const Context = struct {
         alloc: Allocator,
     ) !tool_mcp_runtime.ResolvedLiveView {
         const self: *Context = @ptrCast(@alignCast(raw));
-        var authority = try self.turn.resolveLiveAuthority(alloc);
+        const parent_worker = self.config.tool_context.worker;
+        const child_worker = self.turn.workerRuntime();
+        if (!mcpCallAuthorityActive(parent_worker, self.parent_turn_id, child_worker, self.turn_id, self.cancel)) {
+            return error.McpAuthorityChanged;
+        }
+        var authority = self.turn.resolveLiveAuthority(alloc) catch |err| switch (err) {
+            error.ChildNotAttached => return error.McpAuthorityChanged,
+            else => return err,
+        };
         defer authority.deinit(alloc);
+        if (!mcpCallAuthorityActive(parent_worker, self.parent_turn_id, child_worker, self.turn_id, self.cancel)) {
+            return error.McpAuthorityChanged;
+        }
         const view = authority.mcp_view orelse return error.McpRuntimeUnavailable;
         authority.mcp_view = null;
         return .{
@@ -224,6 +254,8 @@ pub fn run(
         .admission = admission,
         .cancel = cancel,
         .subagent_id = trace_context.subagent_id,
+        .turn_id = trace_context.turn_id,
+        .parent_turn_id = routed_config.tool_context.worker.activeTurnId(),
     };
     defer if (context.refreshed_credential) |*credential| credential.deinit(turn.alloc);
     turn.beginTurn() catch |err| {
@@ -864,4 +896,37 @@ fn pushLiveOutputChunk(
         .stream = stream,
         .text = @constCast(text),
     } });
+}
+
+test "subagent MCP calls require active parent and child turns that are not compacting" {
+    const alloc = std.testing.allocator;
+    var parent: worker_runtime.WorkerRuntime = .{};
+    defer parent.deinit(alloc);
+    var child: worker_runtime.WorkerRuntime = .{};
+    defer child.deinit(alloc);
+    var cancel = std.atomic.Value(bool).init(false);
+    try std.testing.expect(parent.beginDirectProcessing(11));
+    try std.testing.expect(child.beginDirectProcessing(22));
+    try std.testing.expect(mcpCallAuthorityActive(&parent, 11, &child, 22, &cancel));
+    cancel.store(true, .release);
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 22, &cancel));
+    cancel.store(false, .release);
+    parent.active_context_compaction = true;
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 22, &cancel));
+    parent.active_context_compaction = false;
+    child.active_context_compaction = true;
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 22, &cancel));
+    child.active_context_compaction = false;
+    child.finishProcessing();
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 22, &cancel));
+    try std.testing.expect(child.beginDirectProcessing(33));
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 22, &cancel));
+    try std.testing.expect(mcpCallAuthorityActive(&parent, 11, &child, 33, &cancel));
+    parent.finishProcessing();
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 33, &cancel));
+    try std.testing.expect(parent.beginDirectProcessing(44));
+    try std.testing.expect(!mcpCallAuthorityActive(&parent, 11, &child, 33, &cancel));
+    try std.testing.expect(mcpCallAuthorityActive(&parent, 44, &child, 33, &cancel));
+    parent.finishProcessing();
+    child.finishProcessing();
 }

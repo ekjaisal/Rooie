@@ -67,6 +67,7 @@ pub const PostResponse = struct {
     auth_rejection: AuthRejection = .none,
     www_authenticate: ?[]u8 = null,
     pub fn deinit(self: *PostResponse, alloc: Allocator) void {
+        @memset(self.body, 0);
         alloc.free(self.body);
         if (self.www_authenticate) |value| alloc.free(value);
         self.* = undefined;
@@ -452,7 +453,10 @@ fn postCore(alloc: Allocator, options: PostOptions) !PostResponse {
             options.control.cancellation(),
         ),
     };
-    errdefer alloc.free(body);
+    errdefer {
+        @memset(body, 0);
+        alloc.free(body);
+    }
     if (legacy_plain_text_discovery and body_auth_rejection == .none and
         !try isLegacyDiscoveryCompatibilityResponse(alloc, body))
     {
@@ -818,6 +822,7 @@ fn readJsonResponse(
         &auth_rejection,
     );
     if (auth_rejection != .none) {
+        @memset(body, 0);
         alloc.free(body);
         return error.InvalidJsonResponse;
     }
@@ -845,7 +850,10 @@ fn readJsonResponseClassified(
         if (read_len < chunk.len) break;
     }
     const body = try body_list.toOwnedSlice(alloc);
-    errdefer alloc.free(body);
+    errdefer {
+        @memset(body, 0);
+        alloc.free(body);
+    }
     validateFinalResponse(
         alloc,
         body,
@@ -891,6 +899,7 @@ fn discoveryAuthenticationRejection(
 const SseEvent = struct {
     data: []u8,
     fn deinit(self: *SseEvent, alloc: Allocator) void {
+        @memset(self.data, 0);
         alloc.free(self.data);
         self.* = undefined;
     }
@@ -1265,4 +1274,102 @@ fn findHeader(headers: *const OwnedHeaders, name: []const u8) ?[]const u8 {
 
 fn expectHeader(headers: *const OwnedHeaders, name: []const u8, value: []const u8) !void {
     try std.testing.expectEqualStrings(value, findHeader(headers, name) orelse return error.TestExpectedEqual);
+}
+
+fn serveOpenSseConnection(stream: std.Io.net.Stream) void {
+    defer stream.close(std.testing.io);
+    var in_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(std.testing.io, &in_buffer);
+    var head: [8192]u8 = undefined;
+    var head_len: usize = 0;
+    while (head_len < head.len) {
+        head[head_len] = reader.interface.takeByte() catch return;
+        head_len += 1;
+        if (std.mem.endsWith(u8, head[0..head_len], "\r\n\r\n")) break;
+    }
+    var out_buffer: [1024]u8 = undefined;
+    var writer = stream.writer(std.testing.io, &out_buffer);
+    writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n") catch return;
+    writer.interface.flush() catch return;
+    var sink: [64]u8 = undefined;
+    while (true) {
+        const n = reader.interface.readSliceShort(&sink) catch return;
+        if (n == 0) return;
+    }
+}
+
+const OpenSseServer = struct {
+    server: std.Io.net.Server,
+    threads: [48]?std.Thread = @splat(null),
+    accepted: usize = 0,
+
+    fn serve(self: *OpenSseServer, count: usize) !void {
+        while (self.accepted < count) {
+            const stream = try self.server.accept(std.testing.io);
+            self.threads[self.accepted] = try std.Thread.spawn(.{}, serveOpenSseConnection, .{stream});
+            self.accepted += 1;
+        }
+    }
+
+    fn join(self: *OpenSseServer) void {
+        for (self.threads[0..self.accepted]) |maybe| {
+            if (maybe) |thread| thread.join();
+        }
+    }
+};
+
+fn serveSilentConnection(server: *std.Io.net.Server) !void {
+    const stream = try server.accept(std.testing.io);
+    defer stream.close(std.testing.io);
+    while (true) try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+}
+
+test "modern HTTP calls do not leak response streams that stay open" {
+    var address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try address.listen(std.testing.io, .{ .reuse_address = true });
+    defer server.deinit(std.testing.io);
+    var open_server = OpenSseServer{ .server = server };
+    const count = 36;
+    var serving = try std.testing.io.concurrent(OpenSseServer.serve, .{ &open_server, count });
+    defer serving.cancel(std.testing.io) catch {};
+    defer open_server.join();
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/mcp", .{server.socket.address.getPort()});
+    const body =
+        \\{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"rooie","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+    ;
+    for (0..count) |_| {
+        var response = try post(std.testing.allocator, .{
+            .url = url,
+            .request_body = body,
+            .max_response_bytes = 4096,
+            .max_event_bytes = 4096,
+            .control = .{ .deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{ .clock = .awake, .raw = .fromSeconds(5) }) },
+        });
+        defer response.deinit(std.testing.allocator);
+        try std.testing.expect(std.mem.find(u8, response.body, "\"result\":{}") != null);
+    }
+}
+
+test "an HTTP server that never answers fails within the deadline" {
+    var address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try address.listen(std.testing.io, .{ .reuse_address = true });
+    defer server.deinit(std.testing.io);
+    var serving = try std.testing.io.concurrent(serveSilentConnection, .{&server});
+    defer serving.cancel(std.testing.io) catch {};
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/mcp", .{server.socket.address.getPort()});
+    const body =
+        \\{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"rooie","version":"test"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+    ;
+    const started = @divFloor(std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.nanoseconds, std.time.ns_per_ms);
+    try std.testing.expectError(error.McpRequestTimedOut, post(std.testing.allocator, .{
+        .url = url,
+        .request_body = body,
+        .max_response_bytes = 4096,
+        .max_event_bytes = 4096,
+        .control = .{ .deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{ .clock = .awake, .raw = .fromMilliseconds(200) }) },
+    }));
+    const elapsed = @divFloor(std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.nanoseconds, std.time.ns_per_ms) - started;
+    try std.testing.expect(elapsed < 3_000);
 }

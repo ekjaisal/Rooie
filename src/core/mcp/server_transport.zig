@@ -81,6 +81,7 @@ pub fn connectServer(
         alloc.free(old);
         server.instructions = null;
     }
+    try server_auth.validateConfiguredEnvironmentHeaders(alloc, server);
     switch (server.config.transport) {
         .sse => {
             const attempt_control = connectionAttemptControl(

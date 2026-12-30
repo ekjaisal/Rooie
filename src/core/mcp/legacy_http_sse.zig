@@ -183,7 +183,15 @@ pub const Client = struct {
             var cancelled = false;
             var timed_out = false;
             self.state_mutex.lockUncancelable(io_mod.getIo());
-            if (pending.response) |frame| {
+            cancelled = options.cancellation().cancelled();
+            timed_out = deadlineExpired(options.deadline);
+            if (cancelled or timed_out) {
+                if (self.pending.get(request_id) == &pending) {
+                    _ = self.pending.remove(request_id);
+                    registered = false;
+                    self.clearPendingResponse(&pending);
+                }
+            } else if (pending.response) |frame| {
                 response = frame;
                 pending.response = null;
                 _ = self.pending.remove(request_id);
@@ -192,17 +200,13 @@ pub const Client = struct {
                 failure = err;
                 _ = self.pending.remove(request_id);
                 registered = false;
-            } else {
-                cancelled = options.cancellation().cancelled();
-                timed_out = deadlineExpired(options.deadline);
-                if (cancelled or timed_out) {
-                    _ = self.pending.remove(request_id);
-                    registered = false;
-                }
             }
             self.state_mutex.unlock(io_mod.getIo());
             if (response) |frame| {
-                defer self.shared_allocator.free(frame);
+                defer {
+                    @memset(frame, 0);
+                    self.shared_allocator.free(frame);
+                }
                 if (frame.len > max_frame_bytes) return error.McpResponseFrameTooLarge;
                 return alloc.dupe(u8, frame);
             }
@@ -330,7 +334,11 @@ pub const Client = struct {
         if (self.pending.get(request_id) == pending) {
             _ = self.pending.remove(request_id);
         }
+        self.clearPendingResponse(pending);
+    }
+    fn clearPendingResponse(self: *Client, pending: *Pending) void {
         if (pending.response) |frame| {
+            @memset(frame, 0);
             self.shared_allocator.free(frame);
             pending.response = null;
         }
@@ -484,6 +492,7 @@ pub const Client = struct {
         const content_type = response.head.content_type orelse
             return error.MissingContentType;
         if (!isEventStream(content_type)) return error.UnsupportedContentType;
+        http_request.connection.?.closing = true;
         var transfer_buffer: [16 * 1024]u8 = undefined;
         const reader = response.reader(&transfer_buffer);
         var parser = legacy_sse.Parser.init(
@@ -845,4 +854,56 @@ fn waitForCancellation(cancellation: operation_control.CancellationSources) anye
 
 fn waitForDeadline(deadline: std.Io.Clock.Timestamp) anyerror!void {
     try deadline.wait(io_mod.getIo());
+}
+
+fn serveLegacySseSilent(server: *std.Io.net.Server) !void {
+    const stream = try server.accept(std.testing.io);
+    defer stream.close(std.testing.io);
+    while (true) try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+}
+
+test "legacy HTTP SSE initialize fails within the deadline when unanswered" {
+    var address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try address.listen(std.testing.io, .{ .reuse_address = true });
+    defer server.deinit(std.testing.io);
+    var serving = try std.testing.io.concurrent(serveLegacySseSilent, .{&server});
+    defer serving.cancel(std.testing.io) catch {};
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/sse", .{server.socket.address.getPort()});
+    var auth_challenge: ?[]u8 = null;
+    defer if (auth_challenge) |value| std.testing.allocator.free(value);
+    const started = std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.toMilliseconds();
+    try std.testing.expectError(error.McpRequestTimedOut, Client.create(
+        std.testing.allocator,
+        std.testing.allocator,
+        url,
+        &.{},
+        4096,
+        .{ .deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{ .clock = .awake, .raw = .fromMilliseconds(200) }) },
+        &auth_challenge,
+    ));
+    const elapsed = std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.toMilliseconds() - started;
+    try std.testing.expect(elapsed < 3_000);
+}
+
+test "removing a cancelled legacy SSE request wipes its queued response" {
+    var buffer: [4096]u8 = @splat(0);
+    var backing = std.heap.FixedBufferAllocator.init(&buffer);
+    const alloc = backing.allocator();
+    var client = Client{
+        .owner_allocator = alloc,
+        .shared_allocator = alloc,
+        .discovery_url = "http://127.0.0.1:1/sse",
+        .static_headers = &.{},
+        .pending = std.AutoHashMap(u64, *Pending).init(alloc),
+        .max_event_bytes = .init(1024),
+    };
+    defer client.pending.deinit();
+    var pending = Pending{};
+    pending.response = try alloc.dupe(u8, "secret-legacy-response");
+    try client.pending.put(7, &pending);
+    client.removePending(7, &pending);
+    try std.testing.expectEqual(@as(usize, 0), client.pending.count());
+    try std.testing.expect(pending.response == null);
+    try std.testing.expect(std.mem.find(u8, &buffer, "secret-legacy-response") == null);
 }

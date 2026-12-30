@@ -73,6 +73,12 @@ pub fn loadStoredCredentials(
             auth.issuer,
         );
     errdefer if (credentials) |*owned| owned.deinit(alloc);
+    if (credentials) |*owned| {
+        if (!credentialUsable(owned.*)) {
+            owned.deinit(alloc);
+            credentials = null;
+        }
+    }
     try connection_control.check(io_mod.getIo(), control);
     server.auth_credentials = credentials;
     credentials = null;
@@ -80,6 +86,44 @@ pub fn loadStoredCredentials(
         server.auth_credentials != null,
         .release,
     );
+}
+
+pub fn validateConfiguredEnvironmentHeaders(alloc: Allocator, server: *McpServer) !void {
+    if (server.config.transport == .stdio) return;
+    for (server.config.header_env) |ref| {
+        const value = io_mod.getenv(ref.env) orelse continue;
+        streamable_http.validateHeaderValue(value) catch {
+            try setEnvironmentHeaderFailure(alloc, server, ref.env);
+            return error.McpHeaderEnvironmentInvalid;
+        };
+    }
+    if (server.config.bearer_token_env) |env_name| {
+        const value = io_mod.getenv(env_name) orelse return;
+        if (!mcp_auth.validAccessToken(value)) {
+            try setEnvironmentHeaderFailure(alloc, server, env_name);
+            return error.McpBearerEnvironmentInvalid;
+        }
+    }
+}
+
+fn setEnvironmentHeaderFailure(alloc: Allocator, server: *McpServer, variable: []const u8) !void {
+    const message = try std.fmt.allocPrint(
+        alloc,
+        "MCP server '{s}' can't use {s}: its value holds a line break or another character a header can't carry.",
+        .{ server.config.name, variable },
+    );
+    defer alloc.free(message);
+    server.setFailed(alloc, message);
+}
+
+
+fn credentialUsable(credentials: mcp_auth.Credentials) bool {
+    if (!mcp_auth.validAccessToken(credentials.access_token)) return false;
+    if (!mcp_auth.endpointAllowedForResource(credentials.token_endpoint, credentials.endpoint)) return false;
+    if (credentials.revocation_endpoint) |url| {
+        if (!mcp_auth.endpointAllowedForResource(url, credentials.endpoint)) return false;
+    }
+    return true;
 }
 
 pub fn buildResolvedHeaders(alloc: Allocator, server: *McpServer) !ResolvedHeaderSet {
@@ -97,6 +141,7 @@ pub fn buildResolvedHeaders(alloc: Allocator, server: *McpServer) !ResolvedHeade
     for (server.config.header_env) |ref| {
         const value = io_mod.getenv(ref.env) orelse
             return error.McpHeaderEnvironmentMissing;
+        streamable_http.validateHeaderValue(value) catch return error.McpHeaderEnvironmentInvalid;
         try headers.append(alloc, .{
             .name = ref.name,
             .value = @constCast(value),
@@ -104,10 +149,11 @@ pub fn buildResolvedHeaders(alloc: Allocator, server: *McpServer) !ResolvedHeade
     }
     const bearer = if (server.auth_credentials) |credentials|
         credentials.access_token
-    else if (server.config.bearer_token_env) |env_name|
-        io_mod.getenv(env_name) orelse return error.McpBearerEnvironmentMissing
-    else
-        null;
+    else if (server.config.bearer_token_env) |env_name| token: {
+        const value = io_mod.getenv(env_name) orelse return error.McpBearerEnvironmentMissing;
+        if (!mcp_auth.validAccessToken(value)) return error.McpBearerEnvironmentInvalid;
+        break :token value;
+    } else null;
     const authorization = if (bearer) |token|
         try mcp_auth.bearerHeaderAlloc(alloc, token)
     else
@@ -950,4 +996,57 @@ pub fn logout(alloc: Allocator, catalog_mutex: *std.Io.RwLock, completions: *leg
         .revocation_failed = revocation_failed,
         .repaired_entries = deleted.repaired_entries,
     };
+}
+
+var test_stable_environ: ?*std.process.Environ.Map = null;
+
+fn testBaseEnviron() !*std.process.Environ.Map {
+    if (test_stable_environ) |map| return map;
+    const map = try std.heap.page_allocator.create(std.process.Environ.Map);
+    map.* = std.process.Environ.Map.init(std.heap.page_allocator);
+    test_stable_environ = map;
+    return map;
+}
+
+test "a header environment variable with a control character names the variable" {
+    const alloc = std.testing.allocator;
+    var map = std.process.Environ.Map.init(alloc);
+    defer map.deinit();
+    try map.put("GOOD_HEADER", "ok");
+    try map.put("BAD_HEADER", "ok\r\nInjected: 1");
+    try map.put("BAD_TOKEN", "token\r\nX: 1");
+    const previous = io_mod.environMap();
+    defer {
+        if (previous) |p| io_mod.setEnvironMap(p) else io_mod.setEnvironMap(testBaseEnviron() catch unreachable);
+    }
+    io_mod.setEnvironMap(&map);
+    const header_env = [_]mcp_contract.McpHttpHeaderEnv{.{ .name = @constCast("X-Team"), .env = @constCast("BAD_HEADER") }};
+    var server = McpServer{
+        .config = .{
+            .name = @constCast("bad-header"),
+            .transport = .http,
+            .url = @constCast("https://mcp.example.test/mcp"),
+            .header_env = @constCast(&header_env),
+        },
+        .owner_alloc = alloc,
+    };
+    defer {
+        if (server.last_error) |value| alloc.free(value);
+        if (server.resolved_headers.len > 0) alloc.free(server.resolved_headers);
+    }
+    try std.testing.expectError(error.McpHeaderEnvironmentInvalid, validateConfiguredEnvironmentHeaders(alloc, &server));
+    const message = server.last_error orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, message, "BAD_HEADER") != null);
+    try std.testing.expectError(error.McpHeaderEnvironmentInvalid, buildResolvedHeaders(alloc, &server));
+    if (server.last_error) |value| {
+        alloc.free(value);
+        server.last_error = null;
+    }
+    server.config.header_env = &.{};
+    server.config.bearer_token_env = @constCast("BAD_TOKEN");
+    try std.testing.expectError(error.McpBearerEnvironmentInvalid, validateConfiguredEnvironmentHeaders(alloc, &server));
+    const token_message = server.last_error orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, token_message, "BAD_TOKEN") != null);
+    try std.testing.expectError(error.McpBearerEnvironmentInvalid, buildResolvedHeaders(alloc, &server));
+    _ = &server;
 }

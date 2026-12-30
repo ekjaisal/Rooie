@@ -307,6 +307,37 @@ const ProgressToken = union(enum) {
     string: []const u8,
 };
 
+const max_queued_stdin_bytes: usize = 16 * 1024 * 1024;
+
+const QueuedWrite = struct {
+    bytes: []u8,
+    key: ?u64 = null,
+    refs: std.atomic.Value(u8) = .init(2),
+    committed: std.Io.Event = .unset,
+    committed_ready: std.atomic.Value(bool) = .init(false),
+    abandoned: std.atomic.Value(bool) = .init(false),
+    phase_now: std.atomic.Value(WritePhase) = .init(.waiting),
+    committed_phase: WritePhase = .waiting,
+    committed_result: anyerror!void = {},
+
+    fn unref(self: *QueuedWrite, dispatcher: *StdioDispatcher) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        const alloc = dispatcher.owner_allocator;
+        @memset(self.bytes, 0);
+        alloc.free(self.bytes);
+        alloc.destroy(self);
+    }
+
+    fn commit(self: *QueuedWrite, dispatcher: *StdioDispatcher, phase: WritePhase, result: anyerror!void) void {
+        self.committed_phase = phase;
+        self.committed_result = result;
+        self.phase_now.store(phase, .release);
+        self.committed_ready.store(true, .release);
+        self.committed.set(io_mod.getIo());
+        _ = dispatcher;
+    }
+};
+
 pub const StdioDispatcher = struct {
     owner_allocator: Allocator,
     shared_allocator: Allocator,
@@ -315,6 +346,7 @@ pub const StdioDispatcher = struct {
     stdin: ?std.Io.File,
     stdout: ?std.Io.File,
     reader_thread: ?std.Thread = null,
+    writer_thread: ?std.Thread = null,
     stderr: ?std.Io.File = null,
     stderr_wake: ?[2]std.posix.fd_t = null,
     stderr_thread: ?std.Thread = null,
@@ -322,6 +354,15 @@ pub const StdioDispatcher = struct {
     diagnostics: ChildDiagnostics = .{},
     state_mutex: std.Io.Mutex = .init,
     write_mutex: std.Io.Mutex = .init,
+    write_queue_mutex: std.Io.Mutex = .init,
+    write_cond: std.Io.Condition = .init,
+    write_queue: std.ArrayList(*QueuedWrite) = .empty,
+    write_queue_head: usize = 0,
+    write_queue_bytes: usize = 0,
+    write_queue_closed: bool = false,
+    writer_abort: bool = false,
+    writer_busy: std.atomic.Value(bool) = .init(false),
+    writer_done: bool = false,
     state: ConnectionState = .running,
     reader_done: bool = false,
     pending: std.AutoHashMap(u64, *Pending),
@@ -383,6 +424,7 @@ pub const StdioDispatcher = struct {
         };
         stderr_owned = false;
         errdefer {
+            self.stopWriter();
             self.closePipes();
             terminateChild(self.child_id);
             self.stopStderrDrain();
@@ -393,6 +435,7 @@ pub const StdioDispatcher = struct {
         registerForProcessExit(self);
         errdefer unregisterForProcessExit(self);
         if (self.stderr != null) try self.startStderrDrain();
+        self.writer_thread = try std.Thread.spawn(.{}, writerMain, .{self});
         self.reader_thread = try std.Thread.spawn(.{}, readerMain, .{self});
         debug_trace.logf(
             "mcp",
@@ -421,6 +464,8 @@ pub const StdioDispatcher = struct {
         unregisterForProcessExit(self);
         std.debug.assert(self.docker_cleanup == null);
         std.debug.assert(self.stderr_thread == null and self.stderr == null and self.stderr_wake == null);
+        self.stopWriter();
+        self.write_queue.deinit(self.owner_allocator);
         self.pending.deinit();
         const owner_allocator = self.owner_allocator;
         owner_allocator.destroy(self);
@@ -530,6 +575,7 @@ pub const StdioDispatcher = struct {
         var registered = true;
         defer if (registered) self.retirePending(request_id, &pending);
         if (options.request_started) |started| started.* = true;
+        defer _ = self.dropQueuedWrite(request_id);
         const write_outcome = try self.writeBodyBounded(
             body,
             commit_deadline,
@@ -537,6 +583,8 @@ pub const StdioDispatcher = struct {
             options.lifecycle_cancel_flag,
             options.commit_cancel_flag,
             options.precommit,
+            request_id,
+            true,
         );
         if (options.request_started) |started| {
             started.* = write_outcome.phase != .waiting;
@@ -574,7 +622,47 @@ pub const StdioDispatcher = struct {
             begin_server_request_wait = !server_request_wait_started and
                 pending.active_server_request_callbacks > 0 and
                 options.server_request_wait != null;
-            if (pending.response) |frame| {
+            const requested_cancel = write_control == .cancelled or
+                cancelRequested(options.cancel_flag) or
+                cancelRequested(options.lifecycle_cancel_flag);
+            const timed_out = write_control == .timed_out or
+                requestDeadlineExpired(io, deadline, options.deadline_gate);
+            if (requested_cancel or timed_out) {
+                if (self.pending.get(request_id) == &pending) {
+                    _ = self.pending.remove(request_id);
+                    registered = false;
+                    if (pending.response) |frame| {
+                        self.freeSharedFrame(frame);
+                        pending.response = null;
+                    }
+                    if (self.dropQueuedWrite(request_id)) pending.write_committed = false;
+                    send_cancel = pending.write_committed and options.send_cancellation;
+                    if (requested_cancel) {
+                        debug_trace.logf(
+                            "mcp",
+                            "cancelling stdio request generation={d} request_id={d} committed={any} caller={any} lifecycle={any}",
+                            .{
+                                self.generation,
+                                request_id,
+                                pending.write_committed,
+                                cancelRequested(options.cancel_flag),
+                                cancelRequested(options.lifecycle_cancel_flag),
+                            },
+                        );
+                    }
+                    pending.failure = if (requested_cancel)
+                        error.Cancelled
+                    else
+                        error.McpRequestTimedOut;
+                    if (pending.active_progress_callbacks == 0 and
+                        pending.active_response_callbacks == 0 and
+                        pending.active_server_request_callbacks == 0)
+                    {
+                        failure = pending.failure;
+                    }
+                    taint_connection = write_outcome.phase == .writing;
+                }
+            } else if (pending.response) |frame| {
                 if (pending.active_response_callbacks == 0 and
                     pending.active_server_request_callbacks == 0)
                 {
@@ -590,43 +678,6 @@ pub const StdioDispatcher = struct {
                     failure = err;
                     registered = false;
                 }
-            } else {
-                const requested_cancel = write_control == .cancelled or
-                    cancelRequested(options.cancel_flag) or
-                    cancelRequested(options.lifecycle_cancel_flag);
-                const timed_out = write_control == .timed_out or
-                    requestDeadlineExpired(io, deadline, options.deadline_gate);
-                if (requested_cancel or timed_out) {
-                    if (self.pending.get(request_id) == &pending) {
-                        _ = self.pending.remove(request_id);
-                        registered = false;
-                        send_cancel = pending.write_committed and options.send_cancellation;
-                        if (requested_cancel) {
-                            debug_trace.logf(
-                                "mcp",
-                                "cancelling stdio request generation={d} request_id={d} committed={any} caller={any} lifecycle={any}",
-                                .{
-                                    self.generation,
-                                    request_id,
-                                    pending.write_committed,
-                                    cancelRequested(options.cancel_flag),
-                                    cancelRequested(options.lifecycle_cancel_flag),
-                                },
-                            );
-                        }
-                        pending.failure = if (requested_cancel)
-                            error.Cancelled
-                        else
-                            error.McpRequestTimedOut;
-                        if (pending.active_progress_callbacks == 0 and
-                            pending.active_response_callbacks == 0 and
-                            pending.active_server_request_callbacks == 0)
-                        {
-                            failure = pending.failure;
-                        }
-                        taint_connection = write_outcome.phase == .writing;
-                    }
-                }
             }
             self.state_mutex.unlock(io);
             if (begin_server_request_wait) {
@@ -638,7 +689,7 @@ pub const StdioDispatcher = struct {
                 self.state_mutex.unlock(io);
             }
             if (response) |frame| {
-                defer self.shared_allocator.free(frame);
+                defer self.freeSharedFrame(frame);
                 return try alloc.dupe(u8, frame);
             }
             if (taint_connection and !connection_tainted) {
@@ -693,6 +744,8 @@ pub const StdioDispatcher = struct {
             lifecycle_cancel_flag,
             null,
             null,
+            null,
+            false,
         );
         return outcome.result catch |err| {
             if (outcome.phase == .writing or
@@ -712,138 +765,271 @@ pub const StdioDispatcher = struct {
         lifecycle_cancel_flag: ?*const std.atomic.Value(bool),
         commit_cancel_flag: ?*std.atomic.Value(bool),
         precommit: ?*mcp_contract.TransportPrecommit,
+        queue_key: ?u64,
+        wait_commit: bool,
     ) !WriteOutcome {
-        const Event = union(enum) {
-            write: anyerror!void,
-            deadline: anyerror!void,
-            cancelled: anyerror!void,
-            lifecycle_cancelled: anyerror!void,
-            commit_cancelled: anyerror!void,
+        const io = io_mod.getIo();
+        if (cancelRequested(cancel_flag) or
+            cancelRequested(lifecycle_cancel_flag) or
+            cancelRequested(commit_cancel_flag))
+        {
+            return .{ .phase = .waiting, .result = error.Cancelled };
+        }
+        if (deadlineExpired(io, deadline)) {
+            return .{ .phase = .waiting, .result = error.McpRequestTimedOut };
+        }
+        var acquired = false;
+        if (precommit) |guard| {
+            guard.acquire() catch |err| return .{ .phase = .waiting, .result = err };
+            acquired = true;
+        }
+        defer if (acquired) precommit.?.release();
+        const item = self.enqueueWrite(body, queue_key) catch |err| {
+            if (err == error.McpStdinBackpressure) {
+                self.failConnection(error.McpWriteInterrupted);
+                if (self.childMayBeRunning()) terminateChild(self.child_id);
+                return .{ .phase = .waiting, .result = error.McpWriteInterrupted };
+            }
+            return .{ .phase = .waiting, .result = err };
         };
-        var operation = WriteOperation{
-            .dispatcher = self,
-            .body = body,
-            .precommit = precommit,
-        };
-        var select_buffer: [5]Event = undefined;
-        var select: std.Io.Select(Event) = .init(io_mod.getIo(), &select_buffer);
-        select.concurrent(.deadline, waitForWriteDeadline, .{deadline}) catch |err| {
-            return err;
-        };
-        if (cancel_flag) |flag| {
-            select.concurrent(.cancelled, waitForWriteCancellation, .{flag}) catch |err| {
-                select.cancelDiscard();
-                return err;
+        defer item.unref(self);
+        if (!wait_commit) return .{ .phase = .committed, .result = {} };
+        while (true) {
+            if (item.committed_ready.load(.acquire)) {
+                return .{ .phase = item.committed_phase, .result = item.committed_result };
+            }
+            if (cancelRequested(cancel_flag) or
+                cancelRequested(lifecycle_cancel_flag) or
+                cancelRequested(commit_cancel_flag))
+            {
+                const phase = self.abandonQueuedWrite(item);
+                return .{ .phase = phase, .result = error.Cancelled };
+            }
+            if (deadlineExpired(io, deadline)) {
+                const phase = self.abandonQueuedWrite(item);
+                return .{ .phase = phase, .result = error.McpRequestTimedOut };
+            }
+            const now = std.Io.Clock.Timestamp.now(io, .awake);
+            const poll_deadline = now.addDuration(.{ .clock = .awake, .raw = .fromMilliseconds(5) });
+            const wait_deadline = if (std.Io.Clock.Timestamp.compare(deadline, .lt, poll_deadline)) deadline else poll_deadline;
+            item.committed.waitTimeout(io, .{ .deadline = wait_deadline }) catch |err| switch (err) {
+                error.Timeout => {},
+                error.Canceled => {
+                    const phase = self.abandonQueuedWrite(item);
+                    return .{ .phase = phase, .result = error.Cancelled };
+                },
             };
         }
-        if (lifecycle_cancel_flag) |flag| {
-            if (cancel_flag == null or cancel_flag.? != flag) {
-                select.concurrent(.lifecycle_cancelled, waitForWriteCancellation, .{flag}) catch |err| {
-                    select.cancelDiscard();
-                    return err;
-                };
-            }
-        }
-        if (commit_cancel_flag) |flag| {
-            if ((cancel_flag == null or cancel_flag.? != flag) and
-                (lifecycle_cancel_flag == null or lifecycle_cancel_flag.? != flag))
-            {
-                select.concurrent(.commit_cancelled, waitForWriteCancellation, .{flag}) catch |err| {
-                    select.cancelDiscard();
-                    return err;
-                };
-            }
-        }
-        select.concurrent(.write, WriteOperation.run, .{&operation}) catch |err| {
-            select.cancelDiscard();
-            return err;
-        };
-        const event = select.await() catch |err| {
-            select.cancelDiscard();
-            return err;
-        };
-        switch (event) {
-            .write => |write_result| {
-                select.cancelDiscard();
-                const phase = operation.phase.load(.acquire);
-                if (cancelRequested(cancel_flag) or
-                    cancelRequested(lifecycle_cancel_flag) or
-                    cancelRequested(commit_cancel_flag))
-                {
-                    return .{ .phase = phase, .result = error.Cancelled };
-                }
-                if (deadlineExpired(io_mod.getIo(), deadline)) {
-                    return .{ .phase = phase, .result = error.McpRequestTimedOut };
-                }
-                return .{ .phase = phase, .result = write_result };
-            },
-            .deadline => |deadline_result| {
-                deadline_result catch |err| {
-                    select.cancelDiscard();
-                    return err;
-                };
-                select.cancelDiscard();
-                const phase = operation.phase.load(.acquire);
-                return .{
-                    .phase = phase,
-                    .result = if (cancelRequested(cancel_flag) or
-                        cancelRequested(lifecycle_cancel_flag) or
-                        cancelRequested(commit_cancel_flag))
-                        error.Cancelled
-                    else
-                        error.McpRequestTimedOut,
-                };
-            },
-            .cancelled => |cancel_result| {
-                cancel_result catch |err| {
-                    select.cancelDiscard();
-                    return err;
-                };
-                select.cancelDiscard();
-                return .{
-                    .phase = operation.phase.load(.acquire),
-                    .result = error.Cancelled,
-                };
-            },
-            .lifecycle_cancelled => |cancel_result| {
-                cancel_result catch |err| {
-                    select.cancelDiscard();
-                    return err;
-                };
-                select.cancelDiscard();
-                return .{
-                    .phase = operation.phase.load(.acquire),
-                    .result = error.Cancelled,
-                };
-            },
-            .commit_cancelled => |cancel_result| {
-                cancel_result catch |err| {
-                    select.cancelDiscard();
-                    return err;
-                };
-                select.cancelDiscard();
-                return .{
-                    .phase = operation.phase.load(.acquire),
-                    .result = error.Cancelled,
-                };
-            },
-        }
     }
-    fn writeBodyLocked(
-        self: *StdioDispatcher,
-        body: []const u8,
-        phase: *std.atomic.Value(WritePhase),
-    ) !void {
-        self.state_mutex.lockUncancelable(io_mod.getIo());
-        const running = self.state == .running;
-        const stdin = self.stdin;
-        self.state_mutex.unlock(io_mod.getIo());
-        if (!running) return error.McpConnectionClosed;
-        const writable = stdin orelse return error.McpStdinClosed;
-        phase.store(.writing, .release);
-        try writable.writeStreamingAll(io_mod.getIo(), body);
-        try writable.writeStreamingAll(io_mod.getIo(), "\n");
-        phase.store(.committed, .release);
+    fn enqueueWrite(self: *StdioDispatcher, body: []const u8, key: ?u64) !*QueuedWrite {
+        const io = io_mod.getIo();
+        const line_len = std.math.add(usize, body.len, 1) catch return error.McpWriteBackpressure;
+        self.write_queue_mutex.lockUncancelable(io);
+        defer self.write_queue_mutex.unlock(io);
+        if (self.write_queue_closed or self.writer_done or self.stdin == null) {
+            return error.McpStdinClosed;
+        }
+        if (self.write_queue_bytes != 0) {
+            const next_bytes = std.math.add(usize, self.write_queue_bytes, line_len) catch
+                return error.McpStdinBackpressure;
+            if (next_bytes > max_queued_stdin_bytes) return error.McpStdinBackpressure;
+        }
+        const item = try self.owner_allocator.create(QueuedWrite);
+        errdefer self.owner_allocator.destroy(item);
+        const line = try self.owner_allocator.alloc(u8, line_len);
+        errdefer self.owner_allocator.free(line);
+        @memcpy(line[0..body.len], body);
+        line[body.len] = '\n';
+        item.* = .{ .bytes = line, .key = key };
+        self.write_queue.append(self.owner_allocator, item) catch |err| {
+            self.owner_allocator.free(line);
+            self.owner_allocator.destroy(item);
+            return err;
+        };
+        self.write_queue_bytes += line_len;
+        self.write_cond.signal(io);
+        return item;
+    }
+    fn abandonQueuedWrite(self: *StdioDispatcher, item: *QueuedWrite) WritePhase {
+        const io = io_mod.getIo();
+        self.write_queue_mutex.lockUncancelable(io);
+        item.abandoned.store(true, .release);
+        var removed = false;
+        var read = self.write_queue_head;
+        var write = self.write_queue_head;
+        while (read < self.write_queue.items.len) : (read += 1) {
+            const queued = self.write_queue.items[read];
+            if (queued == item) {
+                self.write_queue_bytes -= queued.bytes.len;
+                removed = true;
+            } else {
+                self.write_queue.items[write] = queued;
+                write += 1;
+            }
+        }
+        if (removed) self.write_queue.shrinkRetainingCapacity(write);
+        const phase = item.phase_now.load(.acquire);
+        self.write_queue_mutex.unlock(io);
+        if (removed) item.unref(self);
+        return phase;
+    }
+    fn dropQueuedWrite(self: *StdioDispatcher, key: u64) bool {
+        const io = io_mod.getIo();
+        self.write_queue_mutex.lockUncancelable(io);
+        var removed_any = false;
+        var read = self.write_queue_head;
+        var write = self.write_queue_head;
+        while (read < self.write_queue.items.len) : (read += 1) {
+            const item = self.write_queue.items[read];
+            if (item.key != null and item.key.? == key) {
+                self.write_queue_bytes -= item.bytes.len;
+                item.abandoned.store(true, .release);
+                item.commit(self, .waiting, error.Cancelled);
+                item.unref(self);
+                removed_any = true;
+            } else {
+                self.write_queue.items[write] = item;
+                write += 1;
+            }
+        }
+        if (removed_any) self.write_queue.shrinkRetainingCapacity(write);
+        self.write_queue_mutex.unlock(io);
+        return removed_any;
+    }
+    fn clearWriteQueueLocked(self: *StdioDispatcher, result: anyerror!void) void {
+        while (self.write_queue_head < self.write_queue.items.len) {
+            const item = self.write_queue.items[self.write_queue_head];
+            self.write_queue_head += 1;
+            self.write_queue_bytes -= item.bytes.len;
+            item.abandoned.store(true, .release);
+            item.commit(self, .waiting, result);
+            item.unref(self);
+        }
+        self.write_queue.clearRetainingCapacity();
+        self.write_queue_head = 0;
+        self.write_queue_bytes = 0;
+    }
+    fn finishQueuedWriteBytes(self: *StdioDispatcher, byte_count: usize) void {
+        const io = io_mod.getIo();
+        self.write_queue_mutex.lockUncancelable(io);
+        self.write_queue_bytes -= byte_count;
+        self.write_queue_mutex.unlock(io);
+    }
+    fn writerMain(self: *StdioDispatcher) void {
+        const io = io_mod.getIo();
+        const file = self.stdin orelse return;
+        while (true) {
+            self.write_queue_mutex.lockUncancelable(io);
+            while (self.write_queue_head == self.write_queue.items.len and
+                !self.write_queue_closed and !self.writer_abort)
+            {
+                self.write_cond.waitUncancelable(io, &self.write_queue_mutex);
+            }
+            if (self.writer_abort or self.write_queue_head == self.write_queue.items.len) {
+                self.write_queue_mutex.unlock(io);
+                break;
+            }
+            const item = self.write_queue.items[self.write_queue_head];
+            self.write_queue_head += 1;
+            if (self.write_queue_head == self.write_queue.items.len) {
+                self.write_queue.clearRetainingCapacity();
+                self.write_queue_head = 0;
+            }
+            self.write_queue_mutex.unlock(io);
+            if (item.abandoned.load(.acquire)) {
+                self.finishQueuedWriteBytes(item.bytes.len);
+                item.commit(self, .waiting, error.Cancelled);
+                item.unref(self);
+                continue;
+            }
+            self.write_mutex.lockUncancelable(io);
+            self.state_mutex.lockUncancelable(io);
+            const running = self.state == .running;
+            const stdin_open = self.stdin != null;
+            self.state_mutex.unlock(io);
+            if (!running or !stdin_open) {
+                self.write_mutex.unlock(io);
+                self.finishQueuedWriteBytes(item.bytes.len);
+                item.commit(self, .waiting, error.McpConnectionClosed);
+                item.unref(self);
+                continue;
+            }
+            self.write_queue_mutex.lockUncancelable(io);
+            const skip = item.abandoned.load(.acquire) or self.writer_abort;
+            if (!skip) item.phase_now.store(.writing, .release);
+            self.write_queue_mutex.unlock(io);
+            if (skip) {
+                self.write_mutex.unlock(io);
+                self.finishQueuedWriteBytes(item.bytes.len);
+                item.commit(self, .waiting, error.Cancelled);
+                item.unref(self);
+                continue;
+            }
+            self.writer_busy.store(true, .release);
+            var write_result: anyerror!void = {};
+            file.writeStreamingAll(io, item.bytes) catch |err| {
+                write_result = err;
+            };
+            self.writer_busy.store(false, .release);
+            self.write_mutex.unlock(io);
+            self.finishQueuedWriteBytes(item.bytes.len);
+            if (write_result) |_| {
+                item.commit(self, .committed, {});
+                item.unref(self);
+            } else |err| {
+                item.commit(self, .writing, err);
+                debug_trace.logf(
+                    "mcp",
+                    "stdio dispatcher write failed generation={d} err={s}",
+                    .{ self.generation, @errorName(err) },
+                );
+                self.failConnection(if (err == error.BrokenPipe) error.McpConnectionClosed else err);
+                if (self.childMayBeRunning()) terminateChild(self.child_id);
+                self.write_queue_mutex.lockUncancelable(io);
+                self.write_queue_closed = true;
+                self.clearWriteQueueLocked(error.McpConnectionClosed);
+                self.write_queue_mutex.unlock(io);
+                item.unref(self);
+                break;
+            }
+        }
+        self.write_queue_mutex.lockUncancelable(io);
+        self.write_queue_closed = true;
+        self.clearWriteQueueLocked(error.McpConnectionClosed);
+        self.writer_done = true;
+        self.write_cond.broadcast(io);
+        self.write_queue_mutex.unlock(io);
+        self.state_mutex.lockUncancelable(io);
+        if (self.stdin) |stored| {
+            if (stored.handle == file.handle) self.stdin = null;
+        }
+        self.state_mutex.unlock(io);
+        file.close(io);
+    }
+    fn stopWriter(self: *StdioDispatcher) void {
+        const io = io_mod.getIo();
+        self.write_queue_mutex.lockUncancelable(io);
+        self.write_queue_closed = true;
+        self.writer_abort = true;
+        const busy = self.writer_busy.load(.acquire);
+        self.write_cond.broadcast(io);
+        self.write_queue_mutex.unlock(io);
+        if (busy and self.childMayBeRunning()) terminateChild(self.child_id);
+        if (self.writer_thread) |thread| {
+            thread.join();
+            self.writer_thread = null;
+        }
+        self.write_queue_mutex.lockUncancelable(io);
+        self.clearWriteQueueLocked(error.McpConnectionClosed);
+        self.write_queue_mutex.unlock(io);
+        self.state_mutex.lockUncancelable(io);
+        if (self.stdin) |file| {
+            self.stdin = null;
+            self.state_mutex.unlock(io);
+            file.close(io);
+        } else {
+            self.state_mutex.unlock(io);
+        }
     }
     pub fn shutdown(self: *StdioDispatcher) void {
         self.shutdownWithMode(.graceful);
@@ -878,6 +1064,7 @@ pub const StdioDispatcher = struct {
         self.state_mutex.unlock(io_mod.getIo());
         self.closeStdin();
         if (!should_join) {
+            self.stopWriter();
             self.stopStderrDrain();
             self.markStopped();
             self.runDockerCleanupOnce();
@@ -931,6 +1118,7 @@ pub const StdioDispatcher = struct {
             thread.join();
             self.reader_thread = null;
         }
+        self.stopWriter();
         self.stopStderrDrain();
         while (!self.serverRequestWorkersDone()) io_mod.sleep(request_poll_ns);
         while (!self.usersDone()) io_mod.sleep(request_poll_ns);
@@ -984,7 +1172,7 @@ pub const StdioDispatcher = struct {
             io_mod.sleep(request_poll_ns);
         }
         if (pending.response) |frame| {
-            self.shared_allocator.free(frame);
+            self.freeSharedFrame(frame);
             pending.response = null;
         }
     }
@@ -1030,7 +1218,7 @@ pub const StdioDispatcher = struct {
             };
             self.dispatchFrame(frame) catch |err| {
                 if (err == error.McpInvalidJson) self.recordRejectedOutput(frame);
-                self.shared_allocator.free(frame);
+                self.freeSharedFrame(frame);
                 terminal_error = err;
                 break;
             };
@@ -1187,7 +1375,7 @@ pub const StdioDispatcher = struct {
                             "ignored unknown string response generation={d} request_id={s}",
                             .{ self.generation, value },
                         );
-                        self.shared_allocator.free(frame);
+                        self.freeSharedFrame(frame);
                         return;
                     },
                 };
@@ -1212,7 +1400,7 @@ pub const StdioDispatcher = struct {
                     if (self.pending.fetchRemove(request_id)) |entry| {
                         entry.value.failure = err;
                         entry.value.changed.notifyLocked();
-                        self.shared_allocator.free(frame);
+                        self.freeSharedFrame(frame);
                         self.state_mutex.unlock(io_mod.getIo());
                         return;
                     }
@@ -1222,7 +1410,7 @@ pub const StdioDispatcher = struct {
                     if (frame.len > pending.max_frame_bytes) {
                         pending.failure = error.McpResponseFrameTooLarge;
                         pending.changed.notifyLocked();
-                        self.shared_allocator.free(frame);
+                        self.freeSharedFrame(frame);
                         self.state_mutex.unlock(io_mod.getIo());
                         self.failConnection(error.McpResponseFrameTooLarge);
                         terminateChild(self.child_id);
@@ -1302,6 +1490,10 @@ pub const StdioDispatcher = struct {
                 return;
             },
         }
+        self.freeSharedFrame(frame);
+    }
+    fn freeSharedFrame(self: *StdioDispatcher, frame: []u8) void {
+        @memset(frame, 0);
         self.shared_allocator.free(frame);
     }
     const ProgressLease = struct {
@@ -1430,7 +1622,7 @@ pub const StdioDispatcher = struct {
             if (active.sink.prepare_callback) |prepare| {
                 prepare(active.sink.context, self.shared_allocator, frame) catch |err| {
                     defer {
-                        self.shared_allocator.free(frame);
+                        self.freeSharedFrame(frame);
                         self.releaseServerRequestWorker(lease);
                     }
                     debug_trace.logf(
@@ -1573,43 +1765,27 @@ pub const StdioDispatcher = struct {
         self.state_mutex.unlock(io_mod.getIo());
     }
     fn closeStdin(self: *StdioDispatcher) void {
-        if (!self.write_mutex.tryLock()) {
+        const io = io_mod.getIo();
+        self.write_queue_mutex.lockUncancelable(io);
+        self.write_queue_closed = true;
+        const busy = self.writer_busy.load(.acquire);
+        self.write_cond.broadcast(io);
+        self.write_queue_mutex.unlock(io);
+        if (busy and self.childMayBeRunning()) {
             debug_trace.logf(
                 "mcp",
                 "stdio dispatcher interrupting active writer generation={d}",
                 .{self.generation},
             );
-            if (self.childMayBeRunning()) terminateChild(self.child_id);
-            self.write_mutex.lockUncancelable(io_mod.getIo());
-        }
-        defer self.write_mutex.unlock(io_mod.getIo());
-        if (self.stdin) |stdin| {
-            stdin.close(io_mod.getIo());
-            self.stdin = null;
+            terminateChild(self.child_id);
         }
     }
     fn closePipes(self: *StdioDispatcher) void {
-        if (self.stdin) |stdin| stdin.close(io_mod.getIo());
-        self.stdin = null;
-        if (self.stdout) |stdout| stdout.close(io_mod.getIo());
-        self.stdout = null;
-    }
-};
-
-const WriteOperation = struct {
-    dispatcher: *StdioDispatcher,
-    body: []const u8,
-    precommit: ?*mcp_contract.TransportPrecommit = null,
-    phase: std.atomic.Value(WritePhase) = .init(.waiting),
-    fn run(self: *WriteOperation) anyerror!void {
         const io = io_mod.getIo();
-        try self.dispatcher.write_mutex.lock(io);
-        defer self.dispatcher.write_mutex.unlock(io);
-        if (self.precommit) |precommit| {
-            try precommit.acquire();
-            defer precommit.release();
-        }
-        return self.dispatcher.writeBodyLocked(self.body, &self.phase);
+        if (self.stdin) |stdin| stdin.close(io);
+        self.stdin = null;
+        if (self.stdout) |stdout| stdout.close(io);
+        self.stdout = null;
     }
 };
 
@@ -2090,3 +2266,141 @@ const uncooperative_child_script =
     \\trap '' TERM
     \\while :; do sleep 1; done
 ;
+
+test "a stdio server that stops reading does not freeze notifications or requests" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const setup = createShellDispatcher("exec sleep 30") catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    const dispatcher = setup.dispatcher;
+    defer dispatcher.deinitForced();
+    const big = try std.testing.allocator.alloc(u8, 1024 * 1024);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    const started = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake).raw.toMilliseconds();
+    try dispatcher.sendNotificationWithControl(big, 5_000, null, null);
+    try dispatcher.sendNotificationWithControl("{}", 5_000, null, null);
+    const elapsed = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake).raw.toMilliseconds() - started;
+    try std.testing.expect(elapsed < 2_000);
+    const request_id = try dispatcher.reserveRequestId();
+    try std.testing.expectError(error.McpRequestTimedOut, dispatcher.request(
+        std.testing.allocator,
+        request_id,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fixture/call\"}",
+        4096,
+        .{ .timeout_ms = 150, .send_cancellation = false },
+    ));
+}
+
+test "a blocked request write fails at its deadline and taints the connection" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const setup = createShellDispatcher("exec sleep 30") catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    const dispatcher = setup.dispatcher;
+    defer dispatcher.deinitForced();
+    const big = try std.testing.allocator.alloc(u8, 1024 * 1024);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    const request_id = try dispatcher.reserveRequestId();
+    const started = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake).raw.toMilliseconds();
+    try std.testing.expectError(error.McpRequestTimedOut, dispatcher.request(
+        std.testing.allocator,
+        request_id,
+        big,
+        4096,
+        .{ .timeout_ms = 150, .send_cancellation = false },
+    ));
+    const elapsed = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake).raw.toMilliseconds() - started;
+    try std.testing.expect(elapsed < 2_000);
+    try std.testing.expect(!dispatcher.isRunning());
+}
+
+test "cancelling a queued write drops only its line" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const setup = createShellDispatcher("exec sleep 30") catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    const dispatcher = setup.dispatcher;
+    defer dispatcher.deinitForced();
+    const big = try std.testing.allocator.alloc(u8, 1024 * 1024);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
+    var write_locked = true;
+    defer if (write_locked) dispatcher.write_mutex.unlock(io_mod.getIo());
+    const first = try dispatcher.enqueueWrite(big, null);
+    first.unref(dispatcher);
+    const queued = try dispatcher.enqueueWrite("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"cancelled\"}", 42);
+    queued.unref(dispatcher);
+    const peer = try dispatcher.enqueueWrite("{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"peer\"}", 43);
+    peer.unref(dispatcher);
+    try std.testing.expect(dispatcher.dropQueuedWrite(42));
+    dispatcher.write_queue_mutex.lockUncancelable(io_mod.getIo());
+    for (dispatcher.write_queue.items[dispatcher.write_queue_head..]) |item| {
+        try std.testing.expect(item.key == null or item.key.? != 42);
+    }
+    dispatcher.write_queue_mutex.unlock(io_mod.getIo());
+    try std.testing.expect(!dispatcher.dropQueuedWrite(42));
+    dispatcher.write_mutex.unlock(io_mod.getIo());
+    write_locked = false;
+}
+
+test "a request commit waits for the serialized writer lock" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const setup = createShellDispatcher(
+        \\IFS= read -r request
+        \\printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{}}'
+    ) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    const dispatcher = setup.dispatcher;
+    defer dispatcher.deinit();
+    const Runner = struct {
+        dispatcher: *StdioDispatcher,
+        response: ?[]u8 = null,
+        err: ?anyerror = null,
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(self: *@This()) void {
+            defer self.done.store(true, .release);
+            self.response = self.dispatcher.request(
+                std.testing.allocator,
+                self.dispatcher.reserveRequestId() catch |err| {
+                    self.err = err;
+                    return;
+                },
+                "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"fixture/call\"}",
+                4096,
+                .{ .timeout_ms = 2_000 },
+            ) catch |err| {
+                self.err = err;
+                return;
+            };
+        }
+    };
+    dispatcher.write_mutex.lockUncancelable(io_mod.getIo());
+    var write_locked = true;
+    defer if (write_locked) dispatcher.write_mutex.unlock(io_mod.getIo());
+    var runner = Runner{ .dispatcher = dispatcher };
+    const thread = try std.Thread.spawn(.{}, Runner.run, .{&runner});
+    defer thread.join();
+    for (0..200) |_| {
+        if (dispatcher.pendingRequestCount() != 0) break;
+        io_mod.sleep(std.time.ns_per_ms);
+    }
+    try std.testing.expectEqual(@as(usize, 1), dispatcher.pendingRequestCount());
+    try std.testing.expect(!runner.done.load(.acquire));
+    dispatcher.write_mutex.unlock(io_mod.getIo());
+    write_locked = false;
+    for (0..2_000) |_| {
+        if (runner.done.load(.acquire)) break;
+        io_mod.sleep(std.time.ns_per_ms);
+    }
+    try std.testing.expect(runner.done.load(.acquire));
+    try std.testing.expect(runner.err == null);
+    if (runner.response) |response| std.testing.allocator.free(response);
+}

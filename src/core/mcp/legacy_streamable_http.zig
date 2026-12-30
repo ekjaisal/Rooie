@@ -84,6 +84,7 @@ pub const Initialized = struct {
     client: *Client,
     response_body: []u8,
     pub fn deinitResponse(self: *Initialized, alloc: Allocator) void {
+        @memset(self.response_body, 0);
         alloc.free(self.response_body);
         self.response_body = undefined;
     }
@@ -394,7 +395,10 @@ const OperationResponse = struct {
     authentication_rejected: bool = false,
     www_authenticate: ?[]u8 = null,
     fn deinit(self: *OperationResponse, alloc: Allocator) void {
-        if (self.body.len > 0) alloc.free(self.body);
+        if (self.body.len > 0) {
+            @memset(self.body, 0);
+            alloc.free(self.body);
+        }
         if (self.session_id) |value| alloc.free(value);
         if (self.www_authenticate) |value| alloc.free(value);
         self.* = undefined;
@@ -570,16 +574,15 @@ fn notificationGetOnceCore(
     const content_type = response.head.content_type orelse
         return error.MissingContentType;
     if (parseMediaType(content_type) != .sse) return error.UnsupportedContentType;
+    request.connection.?.closing = true;
     var transfer_buffer: [16 * 1024]u8 = undefined;
     const reader = response.reader(&transfer_buffer);
-    const result = try readNotificationStream(
+    return readNotificationStream(
         alloc,
         reader,
         options.max_event_bytes,
         sink,
     );
-    request.connection.?.closing = true;
-    return result;
 }
 
 fn readNotificationStream(
@@ -722,7 +725,10 @@ fn postCore(alloc: Allocator, options: OperationOptions) !OperationResponse {
             request_id,
         ),
     };
-    errdefer alloc.free(body);
+    errdefer {
+        @memset(body, 0);
+        alloc.free(body);
+    }
     if (options.response_observer) |observer| {
         var parsed = std.json.parseFromSlice(std.json.Value, alloc, body, .{
             .parse_numbers = false,
@@ -895,7 +901,10 @@ fn readJsonResponse(
         if (read_len < chunk.len) break;
     }
     const owned = try body.toOwnedSlice(alloc);
-    errdefer alloc.free(owned);
+    errdefer {
+        @memset(owned, 0);
+        alloc.free(owned);
+    }
     try validateFinalResponse(alloc, owned, request_id);
     return owned;
 }
@@ -1279,4 +1288,106 @@ fn listenerHasPendingConnection(listener: *const std.Io.net.Server) !bool {
         .revents = 0,
     }};
     return try std.posix.poll(&fds, 0) > 0;
+}
+
+fn serveLegacySilent(server: *std.Io.net.Server) !void {
+    const stream = try server.accept(std.testing.io);
+    defer stream.close(std.testing.io);
+    while (true) try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+}
+
+fn serveLegacyOpenSseConnection(stream: std.Io.net.Stream) void {
+    defer stream.close(std.testing.io);
+    var in_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(std.testing.io, &in_buffer);
+    var head: [8192]u8 = undefined;
+    var head_len: usize = 0;
+    while (head_len < head.len) {
+        head[head_len] = reader.interface.takeByte() catch return;
+        head_len += 1;
+        if (std.mem.endsWith(u8, head[0..head_len], "\r\n\r\n")) break;
+    }
+    var out_buffer: [1024]u8 = undefined;
+    var writer = stream.writer(std.testing.io, &out_buffer);
+    writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"x\",\"version\":\"1\"}}}\n\n") catch return;
+    writer.interface.flush() catch return;
+    var sink: [64]u8 = undefined;
+    while (true) {
+        const n = reader.interface.readSliceShort(&sink) catch return;
+        if (n == 0) return;
+    }
+}
+
+const LegacyOpenSseServer = struct {
+    server: std.Io.net.Server,
+    threads: [48]?std.Thread = @splat(null),
+    accepted: usize = 0,
+
+    fn serve(self: *LegacyOpenSseServer, count: usize) !void {
+        while (self.accepted < count) {
+            const stream = try self.server.accept(std.testing.io);
+            self.threads[self.accepted] = try std.Thread.spawn(.{}, serveLegacyOpenSseConnection, .{stream});
+            self.accepted += 1;
+        }
+    }
+
+    fn join(self: *LegacyOpenSseServer) void {
+        for (self.threads[0..self.accepted]) |maybe| {
+            if (maybe) |thread| thread.join();
+        }
+    }
+};
+
+test "legacy Streamable HTTP initialize fails within the deadline when unanswered" {
+    var address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try address.listen(std.testing.io, .{ .reuse_address = true });
+    defer server.deinit(std.testing.io);
+    var serving = try std.testing.io.concurrent(serveLegacySilent, .{&server});
+    defer serving.cancel(std.testing.io) catch {};
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/mcp", .{server.socket.address.getPort()});
+    const body =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"rooie","version":"test"}}}
+    ;
+    const started = std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.toMilliseconds();
+    try std.testing.expectError(error.McpRequestTimedOut, initialize(std.testing.allocator, .{
+        .url = url,
+        .static_headers = &.{},
+        .request_body = body,
+        .request_id = 1,
+        .max_response_bytes = 4096,
+        .max_event_bytes = 4096,
+        .control = .{ .deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{ .clock = .awake, .raw = .fromMilliseconds(200) }) },
+    }));
+    const elapsed = std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.toMilliseconds() - started;
+    try std.testing.expect(elapsed < 3_000);
+}
+
+test "legacy Streamable HTTP leaves no open response streams after repeated calls" {
+    var address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try address.listen(std.testing.io, .{ .reuse_address = true });
+    defer server.deinit(std.testing.io);
+    var open_server = LegacyOpenSseServer{ .server = server };
+    const count = 36;
+    var serving = try std.testing.io.concurrent(LegacyOpenSseServer.serve, .{ &open_server, count });
+    defer serving.cancel(std.testing.io) catch {};
+    defer open_server.join();
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/mcp", .{server.socket.address.getPort()});
+    const body =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"rooie","version":"test"}}}
+    ;
+    for (0..count) |_| {
+        var initialized = try initialize(std.testing.allocator, .{
+            .url = url,
+            .static_headers = &.{},
+            .request_body = body,
+            .request_id = 1,
+            .max_response_bytes = 4096,
+            .max_event_bytes = 4096,
+            .control = .{ .deadline = std.Io.Clock.Timestamp.fromNow(std.testing.io, .{ .clock = .awake, .raw = .fromSeconds(5) }) },
+        });
+        initialized.deinitResponse(std.testing.allocator);
+        initialized.client.deinit();
+    }
 }

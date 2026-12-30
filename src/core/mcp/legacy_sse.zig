@@ -31,6 +31,7 @@ pub const Event = struct {
     retry_ms: ?u32 = null,
     pub fn deinit(self: *Event, alloc: Allocator) void {
         if (self.kind) |value| alloc.free(value);
+        @memset(self.data, 0);
         alloc.free(self.data);
         if (self.id) |value| alloc.free(value);
         self.* = undefined;

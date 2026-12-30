@@ -142,6 +142,7 @@ const connection_control = @import("connection_control.zig");
 const operation_authority = @import("operation_authority.zig");
 const message_carrier_mod = @import("message_carrier.zig");
 const startupDeadline = connection_control.startupDeadline;
+const ConnectionControl = connection_control.Control;
 
 const LegacyUrlWaiter = legacy_url_completion.Waiter;
 const LegacyUrlWireCompletionIdentity = legacy_url_completion.WireCompletionIdentity;
@@ -373,7 +374,7 @@ pub const McpRuntime = struct {
     fn retiredServerShutdownMode(self: *const McpRuntime) ServerShutdownMode {
         return if (self.process_exiting.load(.acquire)) .process_exit else .graceful;
     }
-    fn destroyServer(self: *McpRuntime, server: *McpServer, shutdown_mode: ServerShutdownMode) void {
+    fn stopRetiredServer(self: *McpRuntime, server: *McpServer, shutdown_mode: ServerShutdownMode) void {
         server.lifetime.retire();
         server.connection_lock.lockSharedUncancelable(io_mod.getIo());
         server.catalog_commit_lock.lockUncancelable(io_mod.getIo());
@@ -393,10 +394,58 @@ pub const McpRuntime = struct {
             .immediate => detached.deinitImmediate(self.alloc),
             .process_exit => detached.deinitForProcessExit(self.alloc),
         }
-        server.deinit(self.alloc);
         server.connection_lock.unlock(io_mod.getIo());
         server.subscription_lifecycle_lock.unlock(io_mod.getIo());
+    }
+    fn destroyServer(self: *McpRuntime, server: *McpServer, shutdown_mode: ServerShutdownMode) void {
+        self.stopRetiredServer(server, shutdown_mode);
+        server.deinit(self.alloc);
         self.alloc.destroy(server);
+    }
+    fn releaseServersFiltered(self: *McpRuntime, servers: []const *McpServer, released: ?[]const bool) void {
+        for (servers, 0..) |server, index| {
+            if (released) |flags| if (flags[index]) continue;
+            server.lifetime.release(io_mod.getIo());
+        }
+        self.alloc.free(servers);
+    }
+    fn stopNewServers(self: *McpRuntime, servers: []const *McpServer) void {
+        for (servers) |server| {
+            server.lifetime.retire();
+            self.stopRetiredServer(server, self.retiredServerShutdownMode());
+        }
+    }
+    fn restorePreStoppedServers(self: *McpRuntime, servers: []const *McpServer) void {
+        for (servers) |server| {
+            if (self.retiring.load(.acquire)) return;
+            server.lifetime.reactivate(io_mod.getIo());
+            if (!server.config.enabled) {
+                server.state.store(.disabled, .release);
+                continue;
+            }
+            const control = (ConnectionControl{
+                .deadline = startupDeadline(std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake), server.config.startup_timeout_ms, null),
+                .cancel_flag = null,
+                .lifecycle_cancel_flag = server.cancellation(),
+            }).withStartupSpan(std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake), server.config.startup_timeout_ms);
+            server.connection_lock.lockUncancelable(io_mod.getIo());
+            server.startup_state.store(.loading, .release);
+            server_transport.start(
+                self.alloc,
+                self.tool_registry,
+                server,
+                &self.tool_aliases,
+                control,
+            ) catch |err| {
+                debug_trace.logf(
+                    "mcp",
+                    "restoring previously active server failed server={s} err={s}",
+                    .{ server.config.name, @errorName(err) },
+                );
+            };
+            server.startup_state.store(.complete, .release);
+            server.connection_lock.unlock(io_mod.getIo());
+        }
     }
     pub fn legacyUrlCompletionRecorded(self: *McpRuntime, origin: tool_mcp_runtime.InputOrigin, id: []const u8) bool {
         return self.completions.legacyUrlCompletionRecorded(origin, id);
@@ -716,6 +765,9 @@ pub const McpRuntime = struct {
             return error.McpConfigAdmissionMismatch;
         }
         try self.appendOwnedServer(.{ .config = config });
+        if (self.servers.items.len > 0) {
+            server_auth.validateConfiguredEnvironmentHeaders(self.alloc, self.servers.items[self.servers.items.len - 1]) catch {};
+        }
     }
     fn appendOwnedServer(self: *McpRuntime, value: McpServer) Allocator.Error!void {
         const server = try self.alloc.create(McpServer);
@@ -743,8 +795,10 @@ pub const McpRuntime = struct {
         defer self.reload_mutex.unlock(io_mod.getIo());
         if (cancel.load(.acquire) or self.retiring.load(.acquire)) return error.Cancelled;
         const current = try self.acquireServers();
+        var released_early: ?[]bool = null;
+        defer if (released_early) |flags| self.alloc.free(flags);
         var current_retained = true;
-        defer if (current_retained) self.releaseServers(current);
+        defer if (current_retained) self.releaseServersFiltered(current, released_early);
         const configured = if (candidate) |next| next.servers.items else &.{};
         var authority_reduced = false;
         for (current) |server| {
@@ -789,6 +843,29 @@ pub const McpRuntime = struct {
             }
         }
         self.catalog_mutex.unlockShared(io_mod.getIo());
+        var pre_stopped: std.ArrayList(*McpServer) = .empty;
+        defer pre_stopped.deinit(self.alloc);
+        var work_started = false;
+        var restore_on_failure = true;
+        defer if (restore_on_failure) {
+            if (work_started) self.stopNewServers(work.items);
+            self.restorePreStoppedServers(pre_stopped.items);
+        };
+        if (released_early == null) {
+            released_early = try self.alloc.alloc(bool, current.len);
+            @memset(released_early.?, false);
+        }
+        for (current, 0..) |server, index| {
+            if (std.mem.findScalar(*McpServer, desired.items, server) != null) continue;
+            if (server.lifetime.retiring.load(.acquire)) continue;
+            if (server.dispatcher == null and server.legacy_http == null and
+                server.legacy_sse == null and server.state.load(.acquire) != .ready) continue;
+            try pre_stopped.append(self.alloc, server);
+            server.lifetime.retire();
+            server.lifetime.release(io_mod.getIo());
+            released_early.?[index] = true;
+            self.stopRetiredServer(server, self.retiredServerShutdownMode());
+        }
         for (current) |server| {
             if (std.mem.findScalar(*McpServer, desired.items, server) == null) server.reload_pending.store(true, .release);
         }
@@ -814,6 +891,7 @@ pub const McpRuntime = struct {
             .phase = .all,
         };
         batch.runAndJoin();
+        work_started = true;
         if (cancel.load(.acquire) or self.retiring.load(.acquire)) return error.Cancelled;
         if (retain_on_required_failure and !authority_reduced) {
             for (desired.items) |server| {
@@ -865,12 +943,13 @@ pub const McpRuntime = struct {
         self.catalog_mutex.unlock(io_mod.getIo());
         for (current) |server| server.reload_pending.store(false, .release);
         reload_marks_active = false;
-        self.releaseServers(current);
+        self.releaseServersFiltered(current, released_early);
         current_retained = false;
         for (previous.items) |server| {
             if (std.mem.findScalar(*McpServer, self.servers.items, server) == null) self.destroyServer(server, self.retiredServerShutdownMode());
         }
         previous.deinit(self.alloc);
+        restore_on_failure = false;
         return null;
     }
     pub fn revokeWorkspaceExceptNames(self: *McpRuntime, names: []const []const u8) bool {
@@ -3280,3 +3359,54 @@ const terminalOutcomeForCallStatus = tool_operations.Operations.terminalOutcomeF
 const handleMcpResponseFrameTooLarge = tool_operations.Operations.handleMcpResponseFrameTooLarge;
 
 const LegacyElicitationContext = legacy_elicitation_runtime.Context;
+
+test "a changed server stops before a replacement starts" {
+    const alloc = std.testing.allocator;
+    var runtime = McpRuntime.init(alloc);
+    defer runtime.deinit();
+    const old_config = McpServerConfig{
+        .name = try alloc.dupe(u8, "same"),
+        .command = try alloc.dupe(u8, "old-command"),
+        .enabled = false,
+    };
+    try runtime.addServer(old_config);
+    const old_server = runtime.servers.items[0];
+    old_server.state.store(.ready, .release);
+    try std.testing.expect(old_server.lifetime.acquire(io_mod.getIo()));
+    var released = false;
+    defer if (!released) old_server.lifetime.release(io_mod.getIo());
+    var candidate = McpRuntime.init(alloc);
+    defer candidate.deinit();
+    try candidate.addServer(.{
+        .name = try alloc.dupe(u8, "same"),
+        .command = try alloc.dupe(u8, "new-command"),
+        .enabled = false,
+    });
+    var cancel = std.atomic.Value(bool).init(false);
+    const Thread = struct {
+        runtime: *McpRuntime,
+        candidate: *McpRuntime,
+        cancel: *std.atomic.Value(bool),
+        done: std.atomic.Value(bool) = .init(false),
+        failure: ?anyerror = null,
+        fn run(self: *@This()) void {
+            _ = self.runtime.reconcile(self.candidate, self.cancel, false) catch |err| {
+                self.failure = err;
+            };
+            self.done.store(true, .release);
+        }
+    };
+    var thread_state = Thread{ .runtime = &runtime, .candidate = &candidate, .cancel = &cancel };
+    const thread = try std.Thread.spawn(.{}, Thread.run, .{&thread_state});
+    defer thread.join();
+    io_mod.sleep(50 * std.time.ns_per_ms);
+    try std.testing.expect(!thread_state.done.load(.acquire));
+    old_server.lifetime.release(io_mod.getIo());
+    released = true;
+    for (0..200) |_| {
+        if (thread_state.done.load(.acquire)) break;
+        io_mod.sleep(std.time.ns_per_ms);
+    }
+    try std.testing.expect(thread_state.done.load(.acquire));
+    try std.testing.expect(thread_state.failure == null);
+}

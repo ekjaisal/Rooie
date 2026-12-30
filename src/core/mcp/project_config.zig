@@ -110,6 +110,7 @@ pub const WorkspaceDiagnosticCause = enum {
     servers_must_be_object,
     invalid_entry,
     missing_environment_variable,
+    invalid_environment_variable,
     environment_expansion_limit_exceeded,
     approved_rejected_overlap,
 };
@@ -143,7 +144,9 @@ pub fn renderWorkspaceDiagnostic(
         160,
     );
     defer encoded_server.deinit(alloc);
-    if (diagnostic.cause == .missing_environment_variable) {
+    if (diagnostic.cause == .missing_environment_variable or
+        diagnostic.cause == .invalid_environment_variable)
+    {
         var encoded_variable = try text_utils.encodeTerminalSafe(
             alloc,
             diagnostic.environment_variable orelse "unknown",
@@ -154,6 +157,13 @@ pub fn renderWorkspaceDiagnostic(
             @tagName(value)
         else
             "value";
+        if (diagnostic.cause == .invalid_environment_variable) {
+            return std.fmt.allocPrint(
+                alloc,
+                ".mcp.json server '{s}' field {s} environment variable '{s}' holds a line break or another character a header can't carry.",
+                .{ encoded_server.bytes, field, encoded_variable.bytes },
+            );
+        }
         return std.fmt.allocPrint(
             alloc,
             ".mcp.json server '{s}' field {s} requires environment variable '{s}'; set it or use ${{{s}:-default}}.",
@@ -514,6 +524,15 @@ pub fn expandApprovedWorkspaceConfigs(
                     .cause = .missing_environment_variable,
                 });
             },
+            .invalid_variable => |invalid| {
+                errdefer mem_utils.free(alloc, invalid.variable_name);
+                try result.diagnostics.append(alloc, .{
+                    .server_name = server_name,
+                    .environment_variable = invalid.variable_name,
+                    .environment_field = invalid.field,
+                    .cause = .invalid_environment_variable,
+                });
+            },
             .invalid => try result.diagnostics.append(alloc, .{
                 .server_name = server_name,
                 .cause = .invalid_entry,
@@ -550,11 +569,12 @@ const WorkspaceExpansionBudget = struct {
 const WorkspaceTemplateExpansion = union(enum) {
     expanded: []u8,
     missing: []u8,
+    invalid_variable: []u8,
     invalid,
     limit_exceeded,
     pub fn deinit(self: *WorkspaceTemplateExpansion, alloc: Allocator) void {
         switch (self.*) {
-            .expanded, .missing => |value| alloc.free(value),
+            .expanded, .missing, .invalid_variable => |value| alloc.free(value),
             .invalid, .limit_exceeded => {},
         }
         self.* = undefined;
@@ -566,6 +586,7 @@ fn expandWorkspaceTemplate(
     input: []const u8,
     environment: *const std.process.Environ.Map,
     budget: *WorkspaceExpansionBudget,
+    field: WorkspaceEnvironmentField,
 ) Allocator.Error!WorkspaceTemplateExpansion {
     var output: std.ArrayList(u8) = .empty;
     defer output.deinit(alloc);
@@ -591,6 +612,11 @@ fn expandWorkspaceTemplate(
         const replacement = environment.get(variable_name) orelse default_value orelse {
             return .{ .missing = try alloc.dupe(u8, variable_name) };
         };
+        if (field == .http_header) {
+            streamable_http.validateHeaderValue(replacement) catch {
+                return .{ .invalid_variable = try alloc.dupe(u8, variable_name) };
+            };
+        }
         if (!try appendExpandedBytes(alloc, &output, replacement, budget)) return .limit_exceeded;
         cursor = end + 1;
     }
@@ -615,6 +641,10 @@ fn appendExpandedBytes(
 
 const WorkspaceExpansionFailure = union(enum) {
     missing: struct {
+        field: WorkspaceEnvironmentField,
+        variable_name: []u8,
+    },
+    invalid_variable: struct {
         field: WorkspaceEnvironmentField,
         variable_name: []u8,
     },
@@ -659,7 +689,7 @@ fn expandOwnedConstWorkspaceValue(
     field: WorkspaceEnvironmentField,
     budget: *WorkspaceExpansionBudget,
 ) Allocator.Error!?WorkspaceExpansionFailure {
-    var expansion = try expandWorkspaceTemplate(alloc, value.*, environment, budget);
+    var expansion = try expandWorkspaceTemplate(alloc, value.*, environment, budget, field);
     switch (expansion) {
         .expanded => |expanded| {
             alloc.free(value.*);
@@ -670,6 +700,13 @@ fn expandOwnedConstWorkspaceValue(
         .missing => |variable_name| {
             expansion = undefined;
             return .{ .missing = .{
+                .field = field,
+                .variable_name = variable_name,
+            } };
+        },
+        .invalid_variable => |variable_name| {
+            expansion = undefined;
+            return .{ .invalid_variable = .{
                 .field = field,
                 .variable_name = variable_name,
             } };
@@ -1345,4 +1382,31 @@ fn freeHttpHeaderEnvList(alloc: Allocator, headers: *std.ArrayList(McpHttpHeader
         alloc.free(header.env);
     }
     headers.deinit(alloc);
+}
+
+test "a workspace header variable with a control character names the variable" {
+    const alloc = std.testing.allocator;
+    var environment = std.process.Environ.Map.init(alloc);
+    defer environment.deinit();
+    try environment.put("BAD_HEADER_VALUE", "ok\r\nInjected: 1");
+    const json =
+        \\{"mcpServers":{"web":{"type":"http","url":"https://example.test/mcp","headers":{"X-Team":"${BAD_HEADER_VALUE}"}}}}
+    ;
+    var result = try parseWorkspaceJsonWithEnvironment(
+        alloc,
+        json,
+        .workspace,
+        .{ .enable_all = true },
+        &environment,
+    );
+    defer result.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 0), result.configs.items.len);
+    try std.testing.expectEqual(@as(usize, 1), result.diagnostics.items.len);
+    const diagnostic = result.diagnostics.items[0];
+    try std.testing.expectEqual(WorkspaceDiagnosticCause.invalid_environment_variable, diagnostic.cause);
+    try std.testing.expectEqualStrings("BAD_HEADER_VALUE", diagnostic.environment_variable.?);
+    try std.testing.expectEqual(WorkspaceEnvironmentField.http_header, diagnostic.environment_field.?);
+    const rendered = try renderWorkspaceDiagnostic(alloc, diagnostic);
+    defer alloc.free(rendered);
+    try std.testing.expect(std.mem.find(u8, rendered, "BAD_HEADER_VALUE") != null);
 }
