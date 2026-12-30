@@ -2005,13 +2005,6 @@ fn replayConversationHistory(
         };
         if (cycle_cut.offset) |start| {
             replay_from = start;
-            if (try source.readAtLogOffset(frame_arena.allocator(), start)) |frame| {
-                if (frame.envelope.event == .user) {
-                    try turn.begin(frame.envelope.event.user);
-                    checkpoint_turn_open = true;
-                }
-            }
-            _ = frame_arena.reset(.retain_capacity);
         } else {
             replay_from = null;
         }
@@ -2034,6 +2027,7 @@ fn replayConversationHistory(
                 error.InvalidCache => return err,
                 else => {
                     skip_until_user = true;
+                    checkpoint_turn_open = false;
                     turn.reset();
                     _ = frame_arena.reset(.retain_capacity);
                     continue;
@@ -2059,12 +2053,14 @@ fn replayConversationHistory(
                 error.OutOfMemory => return err,
                 else => {
                     turn.reset();
+                    checkpoint_turn_open = false;
                     skip_until_user = true;
                     _ = frame_arena.reset(.retain_capacity);
                     continue;
                 },
             };
             switch (event) {
+                .user => checkpoint_turn_open = true,
                 .turn_completed, .interrupted => {
                     checkpoint_turn_open = false;
                     if (completed) |value| {
@@ -4356,6 +4352,110 @@ fn expectHistoryPrompt(history: []const session.HistoryTurn, needle: []const u8)
     return error.TestExpectedPrompt;
 }
 
+fn testPromptTurnIndex(text: []const u8) !usize {
+    const prefix = "prompt ";
+    if (!std.mem.startsWith(u8, text, prefix)) return error.TestUnexpectedResult;
+    const rest = text[prefix.len..];
+    const end = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+    return std.fmt.parseInt(usize, rest[0..end], 10);
+}
+
+fn expectRetainedTurnsFollowCut(
+    alloc: Allocator,
+    dir: *io_mod.VerifiedDir,
+    history: []const session.HistoryTurn,
+) !void {
+    var file = try openManagedFile(dir, events_file, .read_only);
+    defer file.close(io_mod.getIo());
+    const length = try file.length(io_mod.getIo());
+    var source = HistoryFrameSource{ .log_file = file, .log_length = length, .limit = length };
+    const window = try findConversationReplayWindow(alloc, &source);
+    const cycle_cut = (try oversizedCycleCut(alloc, file, length, window.offset)) orelse
+        return error.TestExpectedCut;
+    const cut_offset = cycle_cut.offset orelse return error.TestExpectedCut;
+    var frame_arena = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(frame_arena);
+    const frame = (try source.readAtLogOffset(frame_arena.allocator(), cut_offset)) orelse
+        return error.TestExpectedCut;
+    if (frame.envelope.event != .user) return error.TestExpectedCut;
+    const expected_first_user = frame.envelope.event.user.text;
+    var first_retained = true;
+    var previous_index: ?usize = null;
+    for (history) |turn| {
+        const user_text = switch (turn) {
+            .assistant => |entry| entry.user.text,
+            .interrupted => |entry| entry.user.text,
+            .compacted_summary => continue,
+        };
+        const index = try testPromptTurnIndex(user_text);
+        if (first_retained) {
+            try std.testing.expectEqualStrings(expected_first_user, user_text);
+            first_retained = false;
+        } else {
+            try std.testing.expectEqual(previous_index.? + 1, index);
+        }
+        previous_index = index;
+    }
+    try std.testing.expect(!first_retained);
+}
+
+fn checkOversizedCutRetainsContiguousTurns(
+    alloc: Allocator,
+    id: []const u8,
+    with_compaction: bool,
+) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer mem_utils.deinit_arena(arena_state);
+    const arena = arena_state.allocator();
+    const filler = "-" ** 200;
+    var history: std.ArrayList(session.HistoryTurn) = .empty;
+    if (with_compaction) {
+        try appendNumberedTestTurns(arena, &history, 0, 2, filler);
+        try history.append(arena, .{ .compacted_summary = .{
+            .summary = try arena.dupe(u8, "kept"),
+            .removed_turn_count = 2,
+            .compaction_count = 1,
+        } });
+        try appendNumberedTestTurns(arena, &history, 2, 40, filler);
+    } else {
+        try appendNumberedTestTurns(arena, &history, 0, 40, filler);
+    }
+    var root = try Root.initFromHome(alloc, home, .writable);
+    defer root.deinit(alloc);
+    var started = try root.startConversationSession(
+        alloc,
+        testDurableState(home, id, history.items),
+        .{},
+    );
+    started.deinit(alloc);
+    test_max_open_cycle_bytes = 4096;
+    test_max_open_cycle_raw_scan_bytes = 128 * 1024;
+    defer {
+        test_max_open_cycle_bytes = null;
+        test_max_open_cycle_raw_scan_bytes = null;
+    }
+    var loaded = try root.loadReadOnly(alloc, id, .{});
+    defer loaded.deinit(alloc);
+    const cut_summary_index: usize = if (with_compaction) 1 else 0;
+    if (with_compaction) {
+        try std.testing.expect(loaded.history[0] == .compacted_summary);
+        try std.testing.expectEqualStrings("kept", loaded.history[0].compacted_summary.summary);
+    }
+    try std.testing.expect(loaded.history.len > cut_summary_index + 1);
+    try std.testing.expect(loaded.history[cut_summary_index] == .compacted_summary);
+    try std.testing.expectEqualStrings(
+        open_cut_model_note,
+        loaded.history[cut_summary_index].compacted_summary.summary,
+    );
+    var session_dir = try openSessionDir(&root.sessions.?, id, .read_only);
+    defer session_dir.close();
+    try expectRetainedTurnsFollowCut(alloc, &session_dir, loaded.history);
+}
+
 test "damaged line before a compaction leaves resume and history readers working" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -4544,4 +4644,18 @@ test "a single turn cycle within the raw scan cap opens whole past the retained 
     try std.testing.expectEqual(@as(usize, 1), whole.history.len);
     try std.testing.expect(whole.history[0] == .assistant);
     try expectHistoryPrompt(whole.history, "prompt 0");
+}
+
+test "oversized cuts retain the first turn and keep turns contiguous" {
+    const alloc = std.testing.allocator;
+    try checkOversizedCutRetainsContiguousTurns(
+        alloc,
+        "00000000000000000000000004",
+        false,
+    );
+    try checkOversizedCutRetainsContiguousTurns(
+        alloc,
+        "00000000000000000000000005",
+        true,
+    );
 }
