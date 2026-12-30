@@ -139,8 +139,11 @@ pub const LegacyUrlCompletionSignal = struct {
     status: std.atomic.Value(LegacyUrlCompletionStatus) = .init(.pending),
 };
 
+pub const OriginKind = enum { mcp_server, host };
+
 pub const InputOrigin = struct {
     wire: elicitation.Wire,
+    kind: OriginKind = .mcp_server,
     server_name: []const u8,
     operation: elicitation.Operation,
     runtime_generation: u64 = 0,

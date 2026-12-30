@@ -327,6 +327,11 @@ pub const AskQuestionBatchFn = *const fn (
     []const core_types.QuestionBatchEntry,
 ) anyerror!?[][]u8;
 
+pub const QuestionAsker = struct {
+    ctx: *anyopaque,
+    ask: AskQuestionBatchFn,
+};
+
 pub const PermissionDecider = *const fn (*const Tool, ToolInput, DispatchContext) permission_gate.Decision;
 
 pub const DecodeFn = *const fn (DispatchContext, []const u8) DispatchError!DecodeResult;

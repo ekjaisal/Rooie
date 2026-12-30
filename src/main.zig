@@ -1561,6 +1561,7 @@ const App = struct {
             alloc,
             permission_mode,
             self.permission_engine.rules,
+            true,
         );
     }
     pub fn snapshotSubagentModelToolProjection(
@@ -1573,6 +1574,7 @@ const App = struct {
             alloc,
             permission_mode,
             permission_rules,
+            false,
         );
     }
     fn snapshotModelToolProjectionForRules(
@@ -1580,11 +1582,13 @@ const App = struct {
         alloc: Allocator,
         permission_mode: types.PermissionMode,
         permission_rules: types.PermissionRuleSet,
+        questions_answerable: bool,
     ) !tool_projection.EffectiveToolProjection {
         return tool_projection.buildModelToolProjectionForSet(alloc, self.toolAdvertisementSet(), .{
             .permission_mode = permission_mode,
             .permission_rules = permission_rules,
             .subagent_available = self.session_persistence.subagent_host != null,
+            .questions_answerable = questions_answerable,
         });
     }
     pub fn subagentToolContextForAdmission(
@@ -3191,6 +3195,8 @@ fn handleSigWinchNative(_: std.posix.SIG) callconv(.c) void {
 const handle_sigwinch: app_lifecycle.ResizeHandler = handleSigWinchNative;
 
 test {
+    _ = @import("core/agent/question_form.zig");
+    _ = @import("tools/agent/ask_user_question.zig");
     _ = @import("core/session/session_store.zig");
     _ = @import("core/cli/doctor_runtime.zig");
     _ = @import("core/execution/command_runner.zig");

@@ -20,6 +20,8 @@
 
 const std = @import("std");
 const question_answer = @import("../../core/agent/question_answer.zig");
+const question_form = @import("../../core/agent/question_form.zig");
+const question_prompt = @import("../../core/agent/question_prompt.zig");
 const core_types = @import("../../core/shared/types.zig");
 const text_utils = @import("../../core/shared/text_utils.zig");
 const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
@@ -31,9 +33,18 @@ const legacy_permission_request_sentinel =
     "(ask_user_question: permission_request_id is no longer supported; use the safety review advice to choose a different action)";
 
 pub const cancel_sentinel = "(user cancelled the question)";
-pub const not_available_sentinel = "(ask_user_question is only available in the interactive shell; ask the user freeform instead)";
+pub const no_answer_route_text = "ask_user_question is not available in this run: no person or parent can answer a question here. Do not call it again. Decide from your task, or end your turn and ask your question in plain text in your final reply.";
+pub const timed_out_text = "The user did not answer your question in time. Decide from your task, or end your turn and ask your question in plain text in your final reply.";
+pub const too_long_text = std.fmt.comptimePrint(
+    "Your questions are too long to show the user in full, so Rooie did not ask them. Ask again with fewer or shorter questions: each question and option label at most {d} bytes, and all questions with their option descriptions at most {d} bytes.",
+    .{ question_form.max_title_bytes, question_form.max_message_bytes },
+);
+pub const not_available_sentinel = no_answer_route_text;
 
 const invalid_args_sentinel = "(ask_user_question: invalid arguments; provide {questions})";
+const question_fields = [_][]const u8{ "question", "options" };
+const option_fields = [_][]const u8{ "label", "description" };
+const batch_fields = [_][]const u8{"questions"};
 
 const QuestionBatchParseError = Allocator.Error || error{
     InvalidArguments,
@@ -82,34 +93,161 @@ fn inputDeinit(ptr: *anyopaque, alloc: Allocator) void {
     alloc.destroy(input);
 }
 
+fn canAsk(ctx: tool_dispatch.DispatchContext) bool {
+    return ctx.ask_question_batch != null;
+}
+
 pub fn validate(
     ctx: tool_dispatch.DispatchContext,
     erased: tool_dispatch.ToolInput,
 ) tool_dispatch.DispatchError!?[]u8 {
+    if (!canAsk(ctx)) return null;
     const input = erased.as(Input);
-    if (try hasLegacyPermissionRequestId(ctx.allocator, input.args_json)) {
-        return try ctx.allocator.dupe(u8, legacy_permission_request_sentinel);
-    }
-    return null;
-}
-
-fn hasLegacyPermissionRequestId(
-    alloc: Allocator,
-    args_json: []const u8,
-) Allocator.Error!bool {
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, args_json, .{}) catch |err| switch (err) {
+    var parsed = std.json.parseFromSlice(std.json.Value, ctx.allocator, input.args_json, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
+        else => return null,
     };
     defer parsed.deinit();
-    return parsed.value == .object and
-        parsed.value.object.get("permission_request_id") != null;
+    if (parsed.value != .object) return null;
+    if (parsed.value.object.get("permission_request_id") != null) {
+        return try ctx.allocator.dupe(u8, legacy_permission_request_sentinel);
+    }
+    const unknown = findUnknownFields(parsed.value.object);
+    if (unknown.count == 0) return null;
+    return try unknownFieldsText(ctx.allocator, &unknown);
+}
+
+const max_named_places = 8;
+
+const ParsePosition = struct {
+    question: usize = 0,
+    option: usize = 0,
+};
+
+const PlaceUnknownFields = struct {
+    names: FieldNames,
+    position: ParsePosition = .{},
+};
+
+const UnknownFields = struct {
+    places: [max_named_places]PlaceUnknownFields = undefined,
+    count: usize = 0,
+    fn add(self: *UnknownFields, names: FieldNames, position: ParsePosition) void {
+        if (names.count == 0) return;
+        if (self.count < max_named_places) self.places[self.count] = .{ .names = names, .position = position };
+        self.count += 1;
+    }
+    fn named(self: *const UnknownFields) []const PlaceUnknownFields {
+        return self.places[0..@min(self.count, max_named_places)];
+    }
+};
+
+const max_named_fields = 8;
+
+const FieldNames = struct {
+    names: [max_named_fields][]const u8 = undefined,
+    count: usize = 0,
+    fn add(self: *FieldNames, name: []const u8) void {
+        if (self.count < max_named_fields) self.names[self.count] = name;
+        self.count += 1;
+    }
+    fn named(self: *const FieldNames) []const []const u8 {
+        return self.names[0..@min(self.count, max_named_fields)];
+    }
+    fn unnamedCount(self: *const FieldNames) usize {
+        return self.count - self.named().len;
+    }
+    fn hasNoText(self: *const FieldNames) []const u8 {
+        return if (self.count == 1) "has no field" else "has no fields";
+    }
+    pub fn format(self: FieldNames, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (self.named(), 0..) |name, index| {
+            if (index > 0) try out.writeAll(", ");
+            try out.print("{f}", .{std.json.fmt(name, .{})});
+        }
+        if (self.unnamedCount() > 0) try out.print(", and {d} more", .{self.unnamedCount()});
+    }
+};
+
+fn unknownFields(args: std.json.ObjectMap, fields: []const []const u8) FieldNames {
+    var unknown: FieldNames = .{};
+    var entries = args.iterator();
+    while (entries.next()) |entry| {
+        if (entry.value_ptr.* == .null or nameIn(entry.key_ptr.*, fields)) continue;
+        unknown.add(entry.key_ptr.*);
+    }
+    return unknown;
+}
+
+fn nameIn(name: []const u8, names: []const []const u8) bool {
+    for (names) |candidate| {
+        if (std.mem.eql(u8, name, candidate)) return true;
+    }
+    return false;
+}
+
+fn findUnknownFields(args: std.json.ObjectMap) UnknownFields {
+    var unknown: UnknownFields = .{};
+    unknown.add(unknownFields(args, &batch_fields), .{});
+    const questions_value = args.get("questions") orelse return unknown;
+    if (questions_value != .array) return unknown;
+    for (questions_value.array.items, 1..) |question, question_number| {
+        if (question != .object) continue;
+        unknown.add(unknownFields(question.object, &question_fields), .{ .question = question_number });
+        const options_value = question.object.get("options") orelse continue;
+        if (options_value != .array) continue;
+        for (options_value.array.items, 1..) |option, option_number| {
+            if (option != .object) continue;
+            unknown.add(unknownFields(option.object, &option_fields), .{ .question = question_number, .option = option_number });
+        }
+    }
+    return unknown;
+}
+
+fn fieldList(comptime names: []const []const u8) []const u8 {
+    var list: []const u8 = "";
+    for (names, 0..) |name, index| list = list ++ (if (index == 0) "" else ", ") ++ name;
+    return list;
+}
+
+fn unknownFieldsText(alloc: Allocator, unknown: *const UnknownFields) Allocator.Error![]u8 {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    writeUnknownFields(&out.writer, unknown) catch return error.OutOfMemory;
+    return out.toOwnedSlice();
+}
+
+fn writeUnknownFields(out: *std.Io.Writer, unknown: *const UnknownFields) std.Io.Writer.Error!void {
+    try out.writeAll("ask_user_question");
+    for (unknown.named(), 0..) |place, index| {
+        if (index > 0) try out.writeByte(';');
+        try writePlaceUnknownFields(out, place);
+    }
+    const unnamed = unknown.count - unknown.named().len;
+    if (unnamed == 1) try out.writeAll("; and 1 more question or option has fields it does not take");
+    if (unnamed > 1) try out.print("; and {d} more questions or options have fields they do not take", .{unnamed});
+}
+
+fn writePlaceUnknownFields(out: *std.Io.Writer, place: PlaceUnknownFields) std.Io.Writer.Error!void {
+    const position = place.position;
+    if (position.option > 0) {
+        return out.print(" question {d}, option {d} {s} {f}; its fields are {s}", .{
+            position.question, position.option, place.names.hasNoText(), place.names, comptime fieldList(&option_fields),
+        });
+    }
+    if (position.question > 0) {
+        return out.print(" question {d} {s} {f}; its fields are {s}", .{
+            position.question, place.names.hasNoText(), place.names, comptime fieldList(&question_fields),
+        });
+    }
+    return out.print(" {s} {f}; its fields are {s}", .{ place.names.hasNoText(), place.names, comptime fieldList(&batch_fields) });
 }
 
 pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    const request = ctx.ask_question_batch orelse {
-        return .{ .success = try ctx.allocator.dupe(u8, not_available_sentinel) };
-    };
+    if (!canAsk(ctx)) {
+        return .{ .failure = try ctx.allocator.dupe(u8, no_answer_route_text) };
+    }
+    const request = ctx.ask_question_batch.?;
     const input = erased.as(Input);
     const output = executeWithRequester(ctx.allocator, input.args_json, .{
         .ctx = ctx.ask_question_ctx,
@@ -117,6 +255,8 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
         .request = request,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.QuestionTimedOut => return .{ .failure = try ctx.allocator.dupe(u8, timed_out_text) },
+        error.QuestionsTooLong => return .{ .failure = try ctx.allocator.dupe(u8, too_long_text) },
         else => return .{ .failure = try std.fmt.allocPrint(ctx.allocator, "ask_user_question failed: {s}", .{@errorName(err)}) },
     };
     return .{ .success = output };
@@ -161,6 +301,7 @@ fn parseQuestionBatch(arena: Allocator, args_json: []const u8) QuestionBatchPars
         if (options_arr.items.len < 2 or options_arr.items.len > 6) return error.OptionCount;
         var options_buf: std.ArrayList(core_types.QuestionOption) = .empty;
         try options_buf.ensureTotalCapacity(arena, options_arr.items.len);
+        var saw_freeform_label = false;
         for (options_arr.items) |item| {
             if (item != .object) return error.OptionNotObject;
             const label_value = item.object.get("label") orelse return error.MissingOptionLabel;
@@ -168,6 +309,11 @@ fn parseQuestionBatch(arena: Allocator, args_json: []const u8) QuestionBatchPars
             const label_trimmed = std.mem.trim(u8, label_value.string, whitespace);
             if (label_trimmed.len == 0) return error.EmptyOptionLabel;
             const label_safe = try dupeTerminalSafeQuestionText(arena, label_trimmed);
+            if (std.ascii.eqlIgnoreCase(label_safe, question_prompt.freeform_option_label)) {
+                if (saw_freeform_label) return error.DuplicateOptionLabel;
+                saw_freeform_label = true;
+                continue;
+            }
             for (options_buf.items) |existing| {
                 if (std.ascii.eqlIgnoreCase(existing.label, label_safe)) return error.DuplicateOptionLabel;
             }
@@ -307,4 +453,110 @@ fn expectRequesterOutput(args_json: []const u8, expected: []const u8) !void {
     });
     defer alloc.free(output);
     try std.testing.expectEqualStrings(expected, output);
+}
+
+test "ask_user_question with no one to answer fails before parsing and says what to do instead" {
+    const alloc = std.testing.allocator;
+    const cases = [_][]const u8{
+        "not-json",
+        "{\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}],\"multiSelect\":true}",
+        "{\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}],\"permission_request_id\":\"p1\"}",
+    };
+    for (cases) |args_json| {
+        const decoded = try decode(.{ .allocator = alloc }, args_json);
+        const input = switch (decoded) {
+            .failure => |body| {
+                alloc.free(body);
+                return error.TestExpectedEqual;
+            },
+            .input => |owned| owned,
+        };
+        defer input.deinit(alloc);
+        const ctx: tool_dispatch.DispatchContext = .{ .allocator = alloc };
+        try std.testing.expectEqual(@as(?[]u8, null), try validate(ctx, input));
+        const result = try call(ctx, input);
+        defer result.deinit(alloc);
+        switch (result) {
+            .failure => |body| try std.testing.expectEqualStrings(no_answer_route_text, body),
+            else => return error.TestExpectedEqual,
+        }
+    }
+}
+
+test "ask_user_question with no one to answer names unsupported fields only when someone can answer" {
+    const alloc = std.testing.allocator;
+    const args_json = "{\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}],\"multiSelect\":true}";
+    const decoded = try decode(.{ .allocator = alloc }, args_json);
+    const input = switch (decoded) {
+        .failure => |body| {
+            alloc.free(body);
+            return error.TestExpectedEqual;
+        },
+        .input => |owned| owned,
+    };
+    defer input.deinit(alloc);
+    const reason = (try validate(.{ .allocator = alloc, .ask_question_batch = requesterCancel }, input)) orelse
+        return error.TestExpectedRefusal;
+    defer alloc.free(reason);
+    try std.testing.expectEqualStrings(
+        "ask_user_question has no field \"multiSelect\"; its fields are questions",
+        reason,
+    );
+}
+
+test "ask_user_question reads a timeout and a too-long form as their own errors" {
+    const alloc = std.testing.allocator;
+    const Late = struct {
+        fn request(_: ?*anyopaque, _: Allocator, _: []const core_types.QuestionBatchEntry) anyerror!?[][]u8 {
+            return error.QuestionTimedOut;
+        }
+    };
+    const TooLong = struct {
+        fn request(_: ?*anyopaque, _: Allocator, _: []const core_types.QuestionBatchEntry) anyerror!?[][]u8 {
+            return error.QuestionsTooLong;
+        }
+    };
+    const args_json = "{\"questions\":[{\"question\":\"Continue?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}";
+    const cases = [_]struct { request: tool_dispatch.AskQuestionBatchFn, says: []const u8 }{
+        .{ .request = Late.request, .says = timed_out_text },
+        .{ .request = TooLong.request, .says = too_long_text },
+    };
+    for (cases) |case| {
+        const decoded = try decode(.{ .allocator = alloc }, args_json);
+        const input = switch (decoded) {
+            .failure => |body| {
+                alloc.free(body);
+                return error.TestExpectedEqual;
+            },
+            .input => |owned| owned,
+        };
+        defer input.deinit(alloc);
+        const result = try call(.{ .allocator = alloc, .ask_question_batch = case.request }, input);
+        defer result.deinit(alloc);
+        switch (result) {
+            .failure => |body| try std.testing.expectEqualStrings(case.says, body),
+            else => return error.TestExpectedEqual,
+        }
+    }
+}
+
+test "ask_user_question leaves the Other row to the prompt" {
+    const alloc = std.testing.allocator;
+    const OnlyKnown = struct {
+        fn request(_: ?*anyopaque, answer_alloc: Allocator, entries: []const core_types.QuestionBatchEntry) anyerror!?[][]u8 {
+            if (entries.len != 1 or entries[0].options.len != 1) return error.TestUnexpectedResult;
+            if (!std.mem.eql(u8, entries[0].options[0].label, "Yes")) return error.TestUnexpectedResult;
+            const answers = try answer_alloc.alloc([]u8, 1);
+            errdefer answer_alloc.free(answers);
+            answers[0] = try answer_alloc.dupe(u8, "Other");
+            return answers;
+        }
+    };
+    const output = try executeWithRequester(
+        alloc,
+        "{\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"Other\"}]}]}",
+        .{ .ctx = null, .response_alloc = alloc, .request = OnlyKnown.request },
+    );
+    defer alloc.free(output);
+    try std.testing.expectEqualStrings("[{\"question\":\"Proceed?\",\"answer\":\"Other\"}]", output);
 }

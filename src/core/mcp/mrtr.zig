@@ -30,6 +30,7 @@ pub const Limits = struct {
     max_string_bytes: usize = 64 * 1024,
     max_collection_items: usize = 256,
     max_depth: usize = 32,
+    refuse_secret_fields: bool = true,
 };
 
 pub const Error = error{
@@ -199,6 +200,7 @@ fn parseElicitationRequest(
             .max_name_bytes = limits.max_name_bytes,
             .max_label_bytes = limits.max_string_bytes,
             .max_string_bytes = limits.max_string_bytes,
+            .refuse_secret_fields = limits.refuse_secret_fields,
         },
     ) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -350,6 +352,7 @@ fn validateElicitationResult(
             .max_name_bytes = limits.max_name_bytes,
             .max_label_bytes = limits.max_string_bytes,
             .max_string_bytes = limits.max_string_bytes,
+            .refuse_secret_fields = limits.refuse_secret_fields,
         },
     ) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

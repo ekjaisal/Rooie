@@ -45,6 +45,7 @@ const file_mutation_contract = @import("../core/tooling/file_mutation_contract.z
 const mcp_runtime = @import("../core/mcp/mcp_runtime.zig");
 const mcp_model_catalog = @import("../core/mcp/model_catalog.zig");
 const mcp_elicitation = @import("../core/mcp/elicitation.zig");
+const question_form = @import("../core/agent/question_form.zig");
 const mrtr = @import("../core/mcp/mrtr.zig");
 const permission_auto_classifier = @import("../core/permissions/auto_classifier.zig");
 const auto_classifier_context = @import("../core/permissions/auto_classifier_context.zig");
@@ -614,6 +615,76 @@ fn callHostTool(
     return if (is_error) .{ .failure = owned } else .{ .success = owned };
 }
 
+fn questionsReachClient(state: *const server.ServerState) bool {
+    return state.client_elicitation.supports(.form);
+}
+
+const AcpQuestionAsker = struct {
+    responder: *AcpElicitationResponderContext,
+
+    fn ask(raw: ?*anyopaque, alloc: Allocator, entries: []const types.QuestionBatchEntry) anyerror!?[][]u8 {
+        const self: *AcpQuestionAsker = @ptrCast(@alignCast(raw.?));
+        var arena_state = std.heap.ArenaAllocator.init(alloc);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const requests = try question_form.requestsJson(arena, entries);
+        const cancel_flag = self.responder.operation_cancel_flag;
+        const deadline_ms = acpAwakeMillis() +| questionLimitMs();
+        const origin: tool_mcp_runtime.InputOrigin = .{
+            .wire = .modern_mcp,
+            .kind = .host,
+            .server_name = "",
+            .operation = .{ .tools_call = "" },
+            .connection_generation = 0,
+            .client_generation = 0,
+            .catalog_generation = 0,
+            .request_generation = 0,
+            .auth_generation = 0,
+            .deadline_ms = deadline_ms,
+            .lifecycle_cancel_flag = cancel_flag,
+        };
+        const reply = respondToAcpMcpInput(@ptrCast(self.responder), arena, origin, .{ .input_requests_json = requests }) catch |err| {
+            const turn_cancelled = if (cancel_flag) |flag| flag.load(.acquire) else false;
+            return unanswered(err, turn_cancelled, acpAwakeMillis() >= deadline_ms);
+        };
+        return switch (try question_form.readReply(alloc, entries, reply)) {
+            .answered => |answers| answers,
+            .dismissed => null,
+        };
+    }
+
+    fn unanswered(err: anyerror, turn_cancelled: bool, past_deadline: bool) anyerror!?[][]u8 {
+        switch (err) {
+            error.Cancelled => {
+                if (turn_cancelled) return null;
+                if (past_deadline) return error.QuestionTimedOut;
+                return err;
+            },
+            error.McpInputTimedOut => return error.QuestionTimedOut,
+            error.MetadataLimitExceeded, error.LimitExceeded => return error.QuestionsTooLong,
+            else => return err,
+        }
+    }
+};
+
+test "an ACP question form that got no answer reads as dismissed, timed out, too long, or its own error" {
+    const unanswered = AcpQuestionAsker.unanswered;
+    try std.testing.expectEqual(@as(?[][]u8, null), try unanswered(error.Cancelled, true, true));
+    try std.testing.expectError(error.QuestionTimedOut, unanswered(error.Cancelled, false, true));
+    try std.testing.expectError(error.Cancelled, unanswered(error.Cancelled, false, false));
+    try std.testing.expectError(error.QuestionTimedOut, unanswered(error.McpInputTimedOut, false, true));
+    try std.testing.expectError(error.QuestionsTooLong, unanswered(error.MetadataLimitExceeded, false, false));
+    try std.testing.expectError(error.QuestionsTooLong, unanswered(error.LimitExceeded, false, false));
+    try std.testing.expectError(error.McpInputRequired, unanswered(error.McpInputRequired, false, false));
+}
+
+fn questionLimitMs() i64 {
+    const text = io_mod.getenv("ROOIE_TEST_QUESTION_LIMIT_MS") orelse
+        io_mod.getenv("FX_TEST_QUESTION_LIMIT_MS") orelse return question_form.answer_limit_ms;
+    const ms = std.fmt.parseInt(i64, text, 10) catch return question_form.answer_limit_ms;
+    return if (ms < 100) question_form.answer_limit_ms else ms;
+}
+
 const AcpElicitationResponderContext = struct {
     const AcceptedLegacyUrl = struct {
         acp_id: []u8,
@@ -838,6 +909,7 @@ pub fn handlePrompt(
         .permission_mode = captured_permission_mode,
         .permission_rules = session.permission_rules,
         .subagent_available = state.subagent_host != null,
+        .questions_answerable = questionsReachClient(state),
     });
     defer tool_projection.deinit(alloc);
     const owned_prompt = try alloc.dupe(
@@ -2066,6 +2138,8 @@ fn executeToolCall(
     };
     defer elicitation_responder.deinit();
     tool_ctx.mcp_input_responder = elicitation_responder.responder();
+    var question_asker: AcpQuestionAsker = .{ .responder = &elicitation_responder };
+    if (questionsReachClient(ctx.state)) tool_ctx.question_asker = .{ .ctx = @ptrCast(&question_asker), .ask = AcpQuestionAsker.ask };
     tool_ctx.root_user_intent_context = request.root_user_intent_context;
     tool_ctx.root_user_messages = request.root_user_messages;
     tool_ctx.root_user_evidence_complete = request.root_user_evidence_complete;
@@ -2524,7 +2598,7 @@ fn respondToAcpMcpInput(
         alloc,
         required.input_requests_json,
         origin.wire,
-        .{},
+        .{ .refuse_secret_fields = refusesSecretFields(origin) },
     );
     defer {
         for (requests) |*request| request.deinit(alloc);
@@ -2624,7 +2698,8 @@ fn requestAcpElicitation(
     defer if (legacy_source_id != null and !legacy_url_retained) {
         server.removeLegacyUrl(state, url_id.?);
     };
-    const display_message = try formatAcpElicitationMessage(alloc, origin.server_name, input_request);
+    const form_rules: mcp_elicitation.Limits = .{ .refuse_secret_fields = refusesSecretFields(origin) };
+    const display_message = try formatAcpElicitationMessage(alloc, origin, input_request);
     defer alloc.free(display_message);
     const params = try mcp_elicitation.projectToAcpCreateParams(
         alloc,
@@ -2635,7 +2710,7 @@ fn requestAcpElicitation(
         } },
         url_id,
         display_message,
-        .{},
+        form_rules,
     );
     defer alloc.free(params);
     try state.writer.writeRequest(
@@ -2656,23 +2731,23 @@ fn requestAcpElicitation(
     if (response.cancelled) return error.Cancelled;
     if (response.error_json != null) return error.McpInputRequired;
     const response_json = response.result_json orelse return error.McpInputRequired;
-    var projected_request = try mcp_elicitation.parseRequest(alloc, .acp, params, .{});
+    var projected_request = try mcp_elicitation.parseRequest(alloc, .acp, params, form_rules);
     defer projected_request.deinit(alloc);
     const canonical_response = try mcp_elicitation.canonicalResponse(
         alloc,
         projected_request,
         response_json,
-        .{},
+        form_rules,
     );
     errdefer alloc.free(canonical_response);
     const action = try mcp_elicitation.validateResponse(
         alloc,
         projected_request,
         canonical_response,
-        .{},
+        form_rules,
     );
     var transition_state: mcp_elicitation.RequestState = .pending;
-    const live_witness = if (activeMcp(responder.acp)) |runtime|
+    const live_witness = if (origin.kind == .host) null else if (activeMcp(responder.acp)) |runtime|
         runtime.inputIdentityWitness(origin.server_name)
     else
         null;
@@ -2681,11 +2756,11 @@ fn requestAcpElicitation(
         bindingForAcpInput(responder, origin),
         answerBindingForAcpInput(responder, origin, live_witness),
         acpAwakeMillis(),
-        live_witness != null,
+        origin.kind == .host or live_witness != null,
     );
     switch (transition) {
         .consume => transition_state = .consumed,
-        .reject => return error.McpInputRequired,
+        .reject => |rejection| return refusedAnswerError(rejection),
     }
     std.debug.assert(transition_state == .consumed);
     if (input_request.mode == .url and action == .accept) {
@@ -2713,11 +2788,28 @@ fn requestAcpElicitation(
     return canonical_response;
 }
 
+fn refusesSecretFields(origin: tool_mcp_runtime.InputOrigin) bool {
+    return origin.kind == .mcp_server;
+}
+
+fn refusedAnswerError(rejection: mcp_elicitation.Rejection) error{ McpInputRequired, McpInputTimedOut } {
+    return if (rejection == .late) error.McpInputTimedOut else error.McpInputRequired;
+}
+
+test "an ACP answer that came after its deadline reads as a timeout, and any other refused answer as unusable" {
+    try std.testing.expectEqual(error.McpInputTimedOut, refusedAnswerError(.late));
+    for ([_]mcp_elicitation.Rejection{ .duplicate, .removed_server, .wrong_scope, .cancelled }) |rejection| {
+        try std.testing.expectEqual(error.McpInputRequired, refusedAnswerError(rejection));
+    }
+}
+
 fn formatAcpElicitationMessage(
     alloc: Allocator,
-    server_name: []const u8,
+    origin: tool_mcp_runtime.InputOrigin,
     request: mcp_elicitation.Request,
 ) ![]u8 {
+    if (origin.kind == .host) return std.fmt.allocPrint(alloc, "rooie asks: {s}", .{request.message});
+    const server_name = origin.server_name;
     return switch (request.mode) {
         .form => std.fmt.allocPrint(
             alloc,

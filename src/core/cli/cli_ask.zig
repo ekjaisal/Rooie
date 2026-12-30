@@ -368,6 +368,7 @@ fn runAskChild(
             .permission_mode = admission.permission_mode,
             .permission_rules = admission.rules,
             .subagent_available = true,
+            .questions_answerable = false,
         },
     ) catch return error.OutOfMemory;
     defer child_projection.deinit(ctx.alloc);
@@ -1830,6 +1831,7 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         .permission_mode = ctx.permission_mode,
         .permission_rules = ctx.permission_rules,
         .subagent_available = ctx.subagent_host != null,
+        .questions_answerable = false,
     }, session_child_capability != null);
     defer tool_projection.deinit(alloc);
     const context_history = try ctx.session.snapshotHistory(alloc);

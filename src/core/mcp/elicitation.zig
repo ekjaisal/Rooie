@@ -43,6 +43,7 @@ pub const Limits = struct {
     max_number_bytes: usize = 4096,
     max_number_exponent_abs: i64 = 1_000_000,
     max_number_expanded_digits: usize = 8192,
+    refuse_secret_fields: bool = true,
 };
 
 pub const Error = error{
@@ -193,7 +194,7 @@ pub const RequestState = enum {
     retired,
 };
 
-const Rejection = enum {
+pub const Rejection = enum {
     duplicate,
     late,
     removed_server,
@@ -1034,7 +1035,7 @@ fn parseFieldInto(
     if (schema.object.get("description")) |description| {
         field.description = try copyString(alloc, description, limits.max_label_bytes, error.InvalidSchema);
     }
-    if (isSecretField(field.name, field.title)) return error.SecretField;
+    if (limits.refuse_secret_fields and isSecretField(field.name, field.title)) return error.SecretField;
     if (std.mem.eql(u8, type_value.string, "string")) {
         field.kind = .string;
         try parseStringConstraints(alloc, &field, schema, limits, wire);
