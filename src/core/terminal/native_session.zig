@@ -36,6 +36,7 @@ const command_admission = @import("../permissions/command_admission.zig");
 const command_runner = @import("../execution/command_runner.zig");
 const execution_router = @import("../execution/router.zig");
 const io_mod = @import("../shared/io.zig");
+const darwin_process_spawn = @import("../shared/darwin_process_spawn.zig");
 const self_exe = @import("../shared/self_exe.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const types = @import("../shared/types.zig");
@@ -415,7 +416,7 @@ pub fn runLauncher(alloc: Allocator) !void {
         .handle = std.posix.STDOUT_FILENO,
         .flags = .{ .nonblocking = false },
     };
-    var child = std.process.spawn(io_mod.getIo(), .{
+    var child = spawnProcess(io_mod.getIo(), .{
         .argv = parsed.value.argv,
         .stdin = .{ .file = terminal_file },
         .stdout = .{ .file = terminal_file },
@@ -520,6 +521,11 @@ fn signalLauncherProcessGroup(pid: std.c.pid_t, signal: std.c.SIG) !void {
         .INTR => continue,
         else => return error.ChildSignalFailed,
     };
+}
+
+fn spawnProcess(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
+    try darwin_process_spawn.rejectNulBytes(options);
+    return std.process.spawn(io, options);
 }
 
 fn launcherStatusToTerm(raw_status: u32) std.process.Child.Term {
@@ -1593,7 +1599,7 @@ const Session = struct {
             .handle = pty.slave,
             .flags = .{ .nonblocking = false },
         };
-        var child = try std.process.spawn(io_mod.getIo(), .{
+        var child = try spawnProcess(io_mod.getIo(), .{
             .argv = &helper_argv,
             .stdin = .pipe,
             .stdout = .{ .file = slave_file },

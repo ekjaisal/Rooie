@@ -3200,6 +3200,12 @@ test {
     _ = @import("core/session/session_store.zig");
     _ = @import("core/cli/doctor_runtime.zig");
     _ = @import("core/execution/command_runner.zig");
+    _ = @import("core/execution/managed_execution.zig");
+    _ = @import("core/execution/process_tree.zig");
+    _ = @import("core/shared/text_utils.zig");
+    _ = @import("core/shared/io.zig");
+    _ = @import("core/shared/darwin_process_spawn.zig");
+    _ = @import("tools/shell/shell.zig");
     _ = @import("core/agent/stream_provider.zig");
     _ = @import("core/compactor/window.zig");
     _ = @import("core/compactor/summarize.zig");

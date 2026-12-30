@@ -783,6 +783,7 @@ pub fn makeDirRecursive(path: []const u8) !void {
 }
 
 pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    if (std.mem.findScalar(u8, path, 0) != null) return error.BadPathName;
     if (comptime builtin.os.tag == .windows) {
         const resolved = std.Io.Dir.cwd().realPathFileAlloc(getIo(), path, alloc) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -790,8 +791,8 @@ pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
         };
         return resolved;
     }
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path_z = std.fmt.bufPrintZ(&buf, "{s}", .{path}) catch return error.NameTooLong;
+    var buf: [std.posix.PATH_MAX]u8 = undefined;
+    const path_z = try std.Io.Threaded.pathToPosix(path, &buf);
     var result_buf: [std.fs.max_path_bytes]u8 = undefined;
     const ptr = std.c.realpath(path_z, &result_buf) orelse {
         return switch (std.posix.errno(-1)) {
@@ -852,6 +853,7 @@ pub fn openedFilePathAlloc(alloc: std.mem.Allocator, file: std.Io.File) ![]u8 {
 }
 
 pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []const u8) ![]u8 {
+    if (std.mem.findScalar(u8, sub_path, 0) != null) return error.BadPathName;
     if (comptime builtin.os.tag == .windows) {
         const path = if (sub_path.len == 0) "." else sub_path;
         const resolved = std.Io.Dir.realPathFileAlloc(dir, getIo(), path, alloc) catch |err| switch (err) {
@@ -934,4 +936,32 @@ fn testLockNow(ctx: ?*anyopaque) i64 {
 fn testLockSleep(ctx: ?*anyopaque, millis: u64) void {
     const state: *DurableFailureState = @ptrCast(@alignCast(ctx.?));
     state.now_ms += @intCast(millis);
+}
+
+test "realpath and directory realpath reject embedded NUL bytes" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(root);
+
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const bad_paths = [_][]const u8{
+        try std.fmt.allocPrint(arena, "{s}\x00/missing", .{root}),
+        try std.fmt.allocPrint(arena, "{s}\x00", .{root}),
+        try std.fmt.allocPrint(arena, "\x00{s}", .{root}),
+        "\x00",
+    };
+    for (bad_paths) |path| {
+        try std.testing.expectError(error.BadPathName, realpathAlloc(alloc, path));
+    }
+    try std.testing.expectError(error.BadPathName, dirRealpathAlloc(alloc, tmp.dir, ".\x00/x"));
+    const long_path: [std.posix.PATH_MAX]u8 = @splat('a');
+    try std.testing.expectError(error.NameTooLong, realpathAlloc(alloc, &long_path));
+
+    const resolved = try realpathAlloc(alloc, root);
+    defer alloc.free(resolved);
+    try std.testing.expectEqualStrings(root, resolved);
 }

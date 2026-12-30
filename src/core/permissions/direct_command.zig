@@ -23,6 +23,7 @@ const builtin = @import("builtin");
 const command_effect = @import("../shell_command/command_effect.zig");
 const command_contract = @import("../execution/command_contract.zig");
 const command_runner = @import("../execution/command_runner.zig");
+const darwin_process_spawn = @import("../shared/darwin_process_spawn.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const mem_utils = @import("../shared/mem_utils.zig");
@@ -224,7 +225,7 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
         const stage = plan.stages[child_count];
         var environment = try environmentForProfile(scratch, stage.environment_profile);
         defer environment.deinit();
-        const child = std.process.spawn(io_mod.getIo(), .{
+        const spawn_options: std.process.SpawnOptions = .{
             .argv = stage.argv,
             .cwd = .{ .path = plan.cwd },
             .environ_map = &environment,
@@ -235,7 +236,9 @@ fn executeDirectReadOnlyWithLimitAndTestControls(
                 (if (child_count == 0) 0 else group_id)
             else
                 null,
-        }) catch |err| {
+        };
+        try darwin_process_spawn.rejectNulBytes(spawn_options);
+        const child = std.process.spawn(io_mod.getIo(), spawn_options) catch |err| {
             return switch (err) {
                 error.FileNotFound => error.DirectExecutableUnavailable,
                 else => err,

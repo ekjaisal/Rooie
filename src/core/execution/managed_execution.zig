@@ -28,6 +28,7 @@ const contract = @import("managed_execution_contract.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const execution_router = @import("router.zig");
 const io_mod = @import("../shared/io.zig");
+const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
 const command_replay_store = @import("../session/command_replay_store.zig");
 const session_child_store = @import("../session/session_child_store.zig");
@@ -87,6 +88,13 @@ pub const SnapshotState = union(enum) {
     lost,
 };
 
+pub const OutputGap = struct {
+    head_len: usize,
+    tail_start: usize,
+    tail_starts_line: bool,
+    omitted_bytes: u64 = 0,
+};
+
 pub const Snapshot = struct {
     execution_id: []u8,
     command: []u8,
@@ -96,8 +104,10 @@ pub const Snapshot = struct {
     backend: contract.Backend = .captured,
     persistence: contract.Persistence = .process,
     output_delta: []u8,
+    output_gap: ?OutputGap = null,
     output_truncated: bool,
     output_incomplete: bool = false,
+    prior_output_truncated: bool = false,
     duration_ms: ?u64 = null,
     output_file: ?[]u8 = null,
     output_framed_bytes: usize = 0,
@@ -194,6 +204,9 @@ const Entry = struct {
     barrier: contract.CompletionBarrier = .{},
     backend_state: BackendState,
     output: std.ArrayList(u8) = .empty,
+    output_gap_at: usize = 0,
+    output_dropped: u64 = 0,
+    output_tail_starts_line: bool = false,
     replay_capture: ?*command_replay_store.Capture = null,
     replay_capability: ?*session_child_store.SessionChildCapability = null,
     output_chunk_lifecycle_id: ?types.ToolLifecycleId = null,
@@ -205,6 +218,7 @@ const Entry = struct {
     stderr_bytes: usize = 0,
     output_truncated: bool = false,
     output_incomplete: bool = false,
+    ever_output_truncated: bool = false,
     delivery: contract.DeliveryState = .{},
     active_waiter: ?u64 = null,
     preempted_waiter: ?u64 = null,
@@ -355,6 +369,7 @@ const Entry = struct {
             .published_running = input.published_running,
             .output_truncated = input.output.len > input.max_output_bytes,
             .output_incomplete = input.output_incomplete,
+            .ever_output_truncated = input.output.len > input.max_output_bytes or input.output_incomplete,
             .stdout_bytes = raw_output.len,
             .error_name = error_name,
         };
@@ -404,12 +419,94 @@ const Entry = struct {
         return self.persistence_kind;
     }
     fn appendBoundedOutput(self: *Entry, chunk: []const u8) !void {
-        const available = self.max_output_bytes -| self.output.items.len;
-        const retained = @min(available, chunk.len);
-        if (retained != 0) {
-            try self.output.appendSlice(self.runtime.alloc, chunk[0..retained]);
+        if (chunk.len == 0) return;
+        const alloc = self.runtime.alloc;
+        if (self.output_dropped == 0 and
+            chunk.len <= self.max_output_bytes -| self.output.items.len)
+        {
+            return self.output.appendSlice(alloc, chunk);
         }
-        if (retained != chunk.len) self.output_truncated = true;
+        try self.output.ensureTotalCapacity(alloc, self.max_output_bytes);
+        var rest = chunk;
+        if (self.output_dropped == 0) {
+            const head_limit = (self.max_output_bytes + 1) / 2;
+            if (self.output.items.len < head_limit) {
+                const take = head_limit - self.output.items.len;
+                self.output.appendSliceAssumeCapacity(rest[0..take]);
+                rest = rest[take..];
+            }
+            self.output_gap_at = head_limit;
+        }
+        const tail_limit = self.max_output_bytes - self.output_gap_at;
+        const tail_len = self.output.items.len - self.output_gap_at;
+        if (rest.len >= tail_limit) {
+            const discarded = rest.len - tail_limit;
+            self.output_tail_starts_line = if (discarded > 0)
+                rest[discarded - 1] == '\n'
+            else
+                tail_len > 0 and self.output.items[self.output.items.len - 1] == '\n';
+            self.output_dropped += tail_len + discarded;
+            self.output.items.len = self.output_gap_at;
+            self.output.appendSliceAssumeCapacity(rest[rest.len - tail_limit ..]);
+        } else {
+            const drop = (tail_len + rest.len) -| tail_limit;
+            if (drop != 0) {
+                const tail = self.output.items[self.output_gap_at..];
+                self.output_tail_starts_line = tail[drop - 1] == '\n';
+                @memmove(tail[0 .. tail.len - drop], tail[drop..]);
+                self.output.items.len -= drop;
+                self.output_dropped += drop;
+            }
+            self.output.appendSliceAssumeCapacity(rest);
+        }
+        self.output_truncated = true;
+        self.ever_output_truncated = true;
+    }
+    fn pendingOutputBytes(self: *const Entry) u64 {
+        return @as(u64, self.output.items.len) + self.output_dropped;
+    }
+    fn removeDeliveredOutput(self: *Entry, delivered: u64) error{InvalidOutputRange}!void {
+        if (delivered > self.pendingOutputBytes()) return error.InvalidOutputRange;
+        const len = self.output.items.len;
+        const gap_at: u64 = if (self.output_dropped == 0) len else self.output_gap_at;
+        const gap_end = gap_at + self.output_dropped;
+        var removed: usize = undefined;
+        if (delivered <= gap_at) {
+            removed = @intCast(delivered);
+            self.output_gap_at = @intCast(gap_at - delivered);
+        } else if (delivered >= gap_end) {
+            removed = @intCast(delivered - self.output_dropped);
+            self.output_gap_at = 0;
+            self.output_dropped = 0;
+        } else {
+            removed = @intCast(gap_at);
+            self.output_gap_at = 0;
+            self.output_dropped = gap_end - delivered;
+        }
+        @memmove(self.output.items[0 .. len - removed], self.output.items[removed..]);
+        self.output.items.len -= removed;
+    }
+    fn outputDeltaAlloc(self: *const Entry, alloc: Allocator) !struct { bytes: []u8, gap: ?OutputGap = null } {
+        if (self.output_dropped == 0) return .{ .bytes = try alloc.dupe(u8, self.output.items) };
+        const kept_head = self.output.items[0..self.output_gap_at];
+        const head = kept_head[0..text_utils.utf8BackwardBoundary(kept_head, kept_head.len)];
+        const kept_tail = self.output.items[self.output_gap_at..];
+        const tail = kept_tail[text_utils.utf8ForwardBoundary(kept_tail, 0)..];
+        const omitted = self.output_dropped +
+            @as(u64, kept_head.len - head.len) +
+            @as(u64, kept_tail.len - tail.len);
+        const line_break = if (head.len == 0 or std.mem.endsWith(u8, head, "\n")) "" else "\n";
+        const bytes = try std.fmt.allocPrint(
+            alloc,
+            "{s}{s}[... {d} bytes truncated ...]\n{s}",
+            .{ head, line_break, omitted, tail },
+        );
+        return .{ .bytes = bytes, .gap = .{
+            .head_len = head.len,
+            .tail_start = bytes.len - tail.len,
+            .tail_starts_line = self.output_tail_starts_line and tail.len == kept_tail.len,
+            .omitted_bytes = omitted,
+        } };
     }
     fn appendOutput(raw: *anyopaque, _: ?@import("../shared/types.zig").ToolLifecycleId, stream: command_contract.CommandOutputStream, chunk: []const u8) !void {
         const self: *Entry = @ptrCast(@alignCast(raw));
@@ -986,22 +1083,16 @@ pub const Runtime = struct {
             entry.mutex.unlock(zio);
             return error.UnknownReservation;
         };
-        const next = try entry.delivery.commit(reservation_id);
-        const delivered: usize = @intCast(reservation.range.end - reservation.range.start);
-        if (delivered > entry.output.items.len) {
+        const next = entry.delivery.commit(reservation_id) catch |err| {
             entry.mutex.unlock(zio);
-            return error.InvalidOutputRange;
-        }
-        if (delivered != 0) {
-            std.mem.copyForwards(
-                u8,
-                entry.output.items[0 .. entry.output.items.len - delivered],
-                entry.output.items[delivered..],
-            );
-            entry.output.items.len -= delivered;
-        }
+            return err;
+        };
+        entry.removeDeliveredOutput(reservation.range.end - reservation.range.start) catch |err| {
+            entry.mutex.unlock(zio);
+            return err;
+        };
         entry.delivery = next;
-        entry.output_truncated = false;
+        entry.output_truncated = entry.output_dropped != 0;
         const terminal = entry.isTerminal();
         const should_remove = terminal and !entry.published_running;
         if (terminal and entry.published_running) self.clearAuthorityLocked(entry);
@@ -1136,7 +1227,7 @@ pub const Runtime = struct {
         defer entry.mutex.unlock(zio);
         entry.delivery = try entry.delivery.prepare(
             reservation_id,
-            entry.delivery.committed + entry.output.items.len,
+            entry.delivery.committed + entry.pendingOutputBytes(),
         );
         errdefer entry.delivery = entry.delivery.cancel(reservation_id) catch entry.delivery;
         const metadata = if (entry.result) |result|
@@ -1149,8 +1240,8 @@ pub const Runtime = struct {
         errdefer alloc.free(command);
         const cwd = try alloc.dupe(u8, entry.cwd);
         errdefer alloc.free(cwd);
-        const output_delta = try alloc.dupe(u8, entry.output.items);
-        errdefer alloc.free(output_delta);
+        const output_delta = try entry.outputDeltaAlloc(alloc);
+        errdefer alloc.free(output_delta.bytes);
         const output_file = if (entry.output_handle) |handle|
             try alloc.dupe(u8, handle)
         else
@@ -1170,11 +1261,12 @@ pub const Runtime = struct {
                 .state = entry.statusSnapshot(),
                 .backend = entry.backend(),
                 .persistence = entry.persistence(),
-                .output_delta = output_delta,
-                .output_truncated = entry.output_truncated or
-                    if (metadata) |value| value.truncated else false,
+                .output_delta = output_delta.bytes,
+                .output_gap = output_delta.gap,
+                .output_truncated = entry.output_truncated,
                 .output_incomplete = entry.output_incomplete or
                     if (metadata) |value| value.output_incomplete else false,
+                .prior_output_truncated = entry.ever_output_truncated,
                 .duration_ms = if (metadata) |value| value.duration_ms else null,
                 .output_file = output_file,
                 .output_framed_bytes = entry.output_framed_bytes,
@@ -1401,6 +1493,7 @@ fn applyTtyUpdateLocked(entry: *Entry, input: TtyUpdate) !void {
     }
     try entry.appendBoundedOutput(input.output);
     entry.output_truncated = entry.output_truncated or input.output_incomplete;
+    if (input.output_incomplete) entry.ever_output_truncated = true;
     entry.output_incomplete = entry.output_incomplete or input.output_incomplete;
     if (input.error_name) |error_name| {
         entry.error_name = try entry.arena.allocator().dupe(u8, error_name);
@@ -1519,4 +1612,47 @@ fn testAuthority(input: StartCapturedInput) command_admission.CommandExecutionAu
         .fingerprint = .init(ctx),
         .source = .yolo,
     } };
+}
+
+test "terminal snapshot with empty delta after prior overflow clears output_truncated" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(cwd);
+    var runtime = Runtime.init(alloc);
+    defer runtime.deinit();
+    const command = "i=0; while [ $i -lt 201 ]; do printf x; i=$((i+1)); done";
+    var input = StartCapturedInput{
+        .execution_id = "empty-stop-after-overflow",
+        .command = command,
+        .cwd = cwd,
+        .environment = .legacy,
+        .authority = undefined,
+        .max_output_bytes = 64,
+        .timeout_ms = 10_000,
+        .command_artifact_dir = null,
+        .yield_time_ms = 0,
+    };
+    input.authority = testAuthority(input);
+    var started = try runtime.startCaptured(alloc, input);
+    defer started.deinit(alloc);
+    try runtime.commitDelivery(started.snapshot.execution_id, started.reservation_id);
+
+    var completed = try runtime.wait(alloc, input.execution_id, 10_000, null);
+    defer completed.deinit(alloc);
+    try std.testing.expectEqual(true, completed.snapshot.output_truncated);
+    try std.testing.expectEqual(true, completed.snapshot.prior_output_truncated);
+    const gap = completed.snapshot.output_gap orelse return error.TestUnexpectedResult;
+    const kept = gap.head_len + (completed.snapshot.output_delta.len - gap.tail_start);
+    try std.testing.expectEqual(@as(u64, 201), kept + gap.omitted_bytes);
+    try runtime.commitDelivery(completed.snapshot.execution_id, completed.reservation_id);
+
+    var stopped = try runtime.stop(alloc, input.execution_id, false);
+    defer stopped.deinit(alloc);
+    try std.testing.expectEqualStrings("", stopped.snapshot.output_delta);
+    try std.testing.expectEqual(false, stopped.snapshot.output_truncated);
+    try std.testing.expectEqual(true, stopped.snapshot.prior_output_truncated);
+    try runtime.commitDelivery(stopped.snapshot.execution_id, stopped.reservation_id);
 }

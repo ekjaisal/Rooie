@@ -387,6 +387,36 @@ pub const Tracker = struct {
         }
         return false;
     }
+    pub fn reapExitedChildren(self: *Tracker, target_pid: i32) usize {
+        if (comptime builtin.os.tag != .linux) return 0;
+        var waiter: SystemReapWaiter = .{};
+        return self.reapExitedChildrenWith(target_pid, &waiter);
+    }
+    fn reapExitedChildrenWith(
+        self: *Tracker,
+        target_pid: i32,
+        waiter: anytype,
+    ) usize {
+        const root_pid: ?i32 = if (self.root) |root| root.pid else null;
+        var reaped: usize = 0;
+        var write_index: usize = 0;
+        for (self.processes.items) |process| {
+            const may_reap = process.pid > 0 and
+                process.pid != target_pid and
+                (root_pid == null or process.pid != root_pid.?);
+            if (may_reap) {
+                var status: c_int = undefined;
+                if (waiter.waitpid(process.pid, &status) == .exited) {
+                    reaped += 1;
+                    continue;
+                }
+            }
+            self.processes.items[write_index] = process;
+            write_index += 1;
+        }
+        self.processes.items.len = write_index;
+        return reaped;
+    }
     pub fn signalAttached(
         self: *Tracker,
         signal: std.posix.SIG,
@@ -804,7 +834,7 @@ fn captureLinuxSnapshot(alloc: Allocator, pid: i32) !ProcessSnapshot {
     var parent_pid: ?i32 = null;
     var zombie = false;
     while (fields.next()) |field| : (field_number += 1) {
-        if (field_number == 3) zombie = field.len == 1 and field[0] == 'Z';
+        if (field_number == 3) zombie = field.len == 1 and linuxStateHasExited(field[0]);
         if (field_number == 4) {
             parent_pid = std.fmt.parseInt(i32, field, 10) catch
                 return error.ProcessIdentityUnavailable;
@@ -878,12 +908,143 @@ fn captureMacOSSnapshot(pid: i32) !ProcessSnapshot {
     };
 }
 
+pub const ChildEnd = union(enum) {
+    exited: u8,
+    signaled: u32,
+};
+
+extern "c" fn waitid(id_type: c_uint, id: c_uint, info: *std.c.siginfo_t, options: c_int) c_int;
+
+const wait_for_pid: c_uint = 1;
+const wait_no_hang: c_int = 0x1;
+const wait_exited: c_int = 0x4;
+const wait_leave_waitable: c_int = if (builtin.target.os.tag == .linux) 0x1000000 else 0x20;
+const child_exited_code: i32 = 1;
+const child_killed_code: i32 = 2;
+const child_dumped_code: i32 = 3;
+const running_check_first_step_ms: i64 = 1;
+const running_check_max_step_ms: i64 = 50;
+
+fn reportsExit(code: i32) bool {
+    return code == child_exited_code or code == child_killed_code or code == child_dumped_code;
+}
+
+pub fn waitUntilExitedUncollected(pid: std.posix.pid_t) !ChildEnd {
+    if (comptime builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) {
+        return error.ProcessTreeUnsupported;
+    }
+    if (pid <= 0) return error.WaitForChildFailed;
+    var info: std.c.siginfo_t = undefined;
+    while (true) {
+        @memset(std.mem.asBytes(&info), 0);
+        const result = waitid(wait_for_pid, @intCast(pid), &info, wait_exited | wait_leave_waitable);
+        switch (std.c.errno(result)) {
+            .SUCCESS => if (reportsExit(info.code)) break,
+            .INTR => continue,
+            else => return error.WaitForChildFailed,
+        }
+        waitWhileStopped(pid);
+    }
+    const status: u32 = @bitCast(switch (builtin.target.os.tag) {
+        .linux => info.fields.common.second.sigchld.status,
+        else => info.status,
+    });
+    if (info.code == child_exited_code) return .{ .exited = @truncate(status) };
+    return .{ .signaled = status };
+}
+
+fn waitWhileStopped(pid: std.posix.pid_t) void {
+    var step_ms = running_check_first_step_ms;
+    while (childIsRunning(pid)) {
+        io_mod.sleep(@intCast(step_ms * std.time.ns_per_ms));
+        step_ms = @min(step_ms * 2, running_check_max_step_ms);
+    }
+}
+
+pub fn childHeldUntilCollected(pid: std.posix.pid_t) bool {
+    if (comptime builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) return false;
+    if (kernelCollectsExitedChildren()) return false;
+    return peekChild(pid) != .none;
+}
+
+pub fn kernelCollectsExitedChildren() bool {
+    if (comptime builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) return false;
+    var current: std.posix.Sigaction = undefined;
+    std.posix.sigaction(std.posix.SIG.CHLD, null, &current);
+    return actionCollectsExitedChildren(current);
+}
+
+fn actionCollectsExitedChildren(action: std.posix.Sigaction) bool {
+    if (action.handler.handler == std.posix.SIG.IGN) return true;
+    return action.flags & std.posix.SA.NOCLDWAIT != 0;
+}
+
+pub fn exitedChildIsUncollected(pid: std.posix.pid_t) bool {
+    return peekChild(pid) == .exited;
+}
+
+pub fn childIsRunning(pid: std.posix.pid_t) bool {
+    return peekChild(pid) == .running;
+}
+
+const ChildPeek = enum {
+    running,
+    exited,
+    none,
+};
+
+fn peekChild(pid: std.posix.pid_t) ChildPeek {
+    if (comptime builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) return .none;
+    if (pid <= 0) return .none;
+    var info: std.c.siginfo_t = undefined;
+    while (true) {
+        @memset(std.mem.asBytes(&info), 0);
+        const result = waitid(wait_for_pid, @intCast(pid), &info, wait_exited | wait_leave_waitable | wait_no_hang);
+        switch (std.c.errno(result)) {
+            .SUCCESS => break,
+            .INTR => continue,
+            else => return .none,
+        }
+    }
+    const reported = switch (builtin.target.os.tag) {
+        .linux => info.fields.common.first.piduid.pid,
+        else => info.pid,
+    };
+    if (reported == 0) return .running;
+    if (reported != pid) return .none;
+    return if (reportsExit(info.code)) .exited else .running;
+}
+
+const ReapOutcome = enum {
+    exited,
+    running,
+    unavailable,
+};
+
+const SystemReapWaiter = struct {
+    fn waitpid(_: *SystemReapWaiter, pid: i32, status: *c_int) ReapOutcome {
+        const waited = std.c.waitpid(pid, status, std.c.W.NOHANG);
+        return switch (std.c.errno(waited)) {
+            .SUCCESS => if (waited == pid) .exited else .running,
+            .INTR => .running,
+            else => .unavailable,
+        };
+    }
+};
+
 pub fn processIsAlive(alloc: Allocator, pid: i32) !bool {
     const snapshot = captureSnapshot(alloc, pid) catch |err| switch (err) {
         error.ProcessNotFound => return false,
         else => return err,
     };
     return snapshotIsAlive(snapshot);
+}
+
+pub fn linuxStateHasExited(state: u8) bool {
+    return switch (state) {
+        'Z', 'X', 'x' => true,
+        else => false,
+    };
 }
 
 fn snapshotIsAlive(snapshot: ProcessSnapshot) bool {
@@ -992,3 +1153,79 @@ const Darwin = struct {
         buffersize: c_int,
     ) c_int;
 };
+
+test "Linux exited process states include Z X and x" {
+    for ([_]struct { state: u8, exited: bool }{
+        .{ .state = 'Z', .exited = true },
+        .{ .state = 'X', .exited = true },
+        .{ .state = 'x', .exited = true },
+        .{ .state = 'T', .exited = false },
+        .{ .state = 't', .exited = false },
+        .{ .state = 'R', .exited = false },
+        .{ .state = 'S', .exited = false },
+        .{ .state = 'D', .exited = false },
+        .{ .state = 'I', .exited = false },
+    }) |case| {
+        try std.testing.expectEqual(case.exited, linuxStateHasExited(case.state));
+    }
+}
+
+const FakeReapWaiter = struct {
+    exited_pid: i32,
+    running_pid: i32,
+    asked: [8]i32 = undefined,
+    asked_count: usize = 0,
+
+    fn waitpid(self: *FakeReapWaiter, pid: i32, status: *c_int) ReapOutcome {
+        self.asked[self.asked_count] = pid;
+        self.asked_count += 1;
+        status.* = 0;
+        if (pid == self.exited_pid) return .exited;
+        if (pid == self.running_pid) return .running;
+        return .unavailable;
+    }
+};
+
+test "reapExitedChildren reaps only an exited child, never the root or target" {
+    const alloc = std.testing.allocator;
+    var tracker = try Tracker.init(alloc);
+    defer tracker.deinit();
+    const identity: Identity = .{ .linux_start_ticks = 1 };
+    tracker.root = .{ .pid = 100, .identity = identity };
+    try tracker.processes.appendSlice(alloc, &.{
+        .{ .pid = 100, .identity = identity },
+        .{ .pid = 200, .identity = identity },
+        .{ .pid = 301, .identity = identity },
+        .{ .pid = 302, .identity = identity },
+        .{ .pid = 303, .identity = identity },
+        .{ .pid = 0, .identity = identity },
+    });
+    var waiter: FakeReapWaiter = .{ .exited_pid = 301, .running_pid = 302 };
+    try std.testing.expectEqual(@as(usize, 1), tracker.reapExitedChildrenWith(200, &waiter));
+    try std.testing.expectEqualSlices(i32, &.{ 301, 302, 303 }, waiter.asked[0..waiter.asked_count]);
+    var left: [6]i32 = undefined;
+    for (tracker.processes.items, 0..) |process, index| left[index] = process.pid;
+    try std.testing.expectEqualSlices(i32, &.{ 100, 200, 302, 303, 0 }, left[0..tracker.processes.items.len]);
+}
+
+test "waitUntilExitedUncollected reports exit and leaves the child for wait" {
+    if (comptime builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) return error.SkipZigTest;
+    var child = try std.process.spawn(std.testing.io, .{
+        .argv = &.{ "/bin/sh", "-c", "exit 7" },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer if (child.id != null) child.kill(std.testing.io);
+    const pid = child.id.?;
+    try std.testing.expectEqual(ChildEnd{ .exited = 7 }, try waitUntilExitedUncollected(pid));
+    try std.testing.expect(exitedChildIsUncollected(pid));
+    const term = try child.wait(std.testing.io);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 7 }, term);
+    try std.testing.expect(!exitedChildIsUncollected(pid));
+}
+
+test "waitUntilExitedUncollected rejects non-positive pids" {
+    try std.testing.expectError(error.WaitForChildFailed, waitUntilExitedUncollected(0));
+    try std.testing.expectError(error.WaitForChildFailed, waitUntilExitedUncollected(-1));
+}

@@ -395,6 +395,47 @@ pub fn encodeTerminalSafeInline(
     return encodeTerminalSafe(alloc, flattened.items, max_encoded_bytes);
 }
 
+pub fn encodeTerminalSafePreservingWhitespace(
+    alloc: std.mem.Allocator,
+    raw: []const u8,
+    max_encoded_bytes: usize,
+) error{OutOfMemory}!EncodedText {
+    const marker = "...";
+    const marker_len = @min(marker.len, max_encoded_bytes);
+    const content_limit = max_encoded_bytes - marker_len;
+    var bytes: std.ArrayList(u8) = .empty;
+    errdefer bytes.deinit(alloc);
+    var marker_boundary: usize = 0;
+    var truncated = false;
+    var index: usize = 0;
+    while (index < raw.len) {
+        var token_buf: [12]u8 = undefined;
+        const token: TerminalSafeToken = switch (raw[index]) {
+            '\n', '\r', '\t' => .{ .source_len = 1, .bytes = raw[index .. index + 1] },
+            else => terminalSafeToken(raw, index, &token_buf),
+        };
+        const next_len = std.math.add(usize, bytes.items.len, token.bytes.len) catch {
+            truncated = true;
+            break;
+        };
+        if (next_len > max_encoded_bytes) {
+            truncated = true;
+            break;
+        }
+        try bytes.appendSlice(alloc, token.bytes);
+        index += token.source_len;
+        if (next_len <= content_limit) marker_boundary = next_len;
+    }
+    if (truncated) {
+        bytes.items.len = marker_boundary;
+        try bytes.appendSlice(alloc, marker[0..marker_len]);
+    }
+    return .{
+        .bytes = try bytes.toOwnedSlice(alloc),
+        .truncated = truncated,
+    };
+}
+
 pub fn isTerminalSafe(raw: []const u8) bool {
     var index: usize = 0;
     while (index < raw.len) {
@@ -596,10 +637,13 @@ fn writeCodepointEscape(buf: *[12]u8, codepoint: u21) []const u8 {
 
 fn isNonPrintingCodepoint(codepoint: u21) bool {
     return (codepoint >= 0x80 and codepoint <= 0x9f) or
+        codepoint == 0x061c or
         (codepoint >= 0x200b and codepoint <= 0x200f) or
         (codepoint >= 0x2028 and codepoint <= 0x202e) or
         (codepoint >= 0x2060 and codepoint <= 0x206f) or
-        codepoint == 0xfeff;
+        codepoint == 0xfeff or
+        (codepoint >= 0xe0000 and codepoint <= 0xe007f) or
+        (codepoint >= 0xe0100 and codepoint <= 0xe01ef);
 }
 
 const secret_prefixes = [_][]const u8{
@@ -910,4 +954,33 @@ fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
         if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
     }
     return true;
+}
+
+test "encodeTerminalSafePreservingWhitespace preserves CR LF TAB and escapes other hazards" {
+    const alloc = std.testing.allocator;
+    const raw = "line1\n\tcol\r\n\x00\x01\x1b[31m\x7f\xc2\x9b\u{061c}\u{202e}\u{feff}\u{e0041}\u{e0100}\xff\xc3caf\xc3\xa9";
+    var encoded = try encodeTerminalSafePreservingWhitespace(alloc, raw, std.math.maxInt(usize));
+    defer encoded.deinit(alloc);
+    try std.testing.expect(!encoded.truncated);
+    try std.testing.expectEqualStrings(
+        "line1\n\tcol\r\n\\x00\\x01\\x1b[31m\\x7f\\u{009b}\\u{061c}\\u{202e}\\u{feff}\\u{e0041}\\u{e0100}\\xff\\xc3caf\xc3\xa9",
+        encoded.bytes,
+    );
+
+    const no_ws = "\x00\x07\x1b]0;title\x07\x7f\xc2\x85\u{200b}\u{202e}\u{2066}\xff\xfeok";
+    var without_ws = try encodeTerminalSafePreservingWhitespace(alloc, no_ws, std.math.maxInt(usize));
+    defer without_ws.deinit(alloc);
+    var baseline = try encodeTerminalSafe(alloc, no_ws, std.math.maxInt(usize));
+    defer baseline.deinit(alloc);
+    try std.testing.expectEqualStrings(baseline.bytes, without_ws.bytes);
+
+    var tight = try encodeTerminalSafePreservingWhitespace(alloc, "a\n\x1bb", 6);
+    defer tight.deinit(alloc);
+    try std.testing.expectEqualStrings("a\n...", tight.bytes);
+    try std.testing.expect(tight.truncated);
+
+    var exact = try encodeTerminalSafePreservingWhitespace(alloc, "a\n\x1b", 6);
+    defer exact.deinit(alloc);
+    try std.testing.expectEqualStrings("a\n\\x1b", exact.bytes);
+    try std.testing.expect(!exact.truncated);
 }

@@ -222,7 +222,7 @@ pub fn runForegroundSessionBootstrap(args: []const [:0]const u8) !void {
             process_witness.?.childFd(),
         )
     else
-        std.process.spawn(zio, spawn_options)) catch |err| {
+        spawnProcess(zio, spawn_options)) catch |err| {
         writeForegroundSessionReplaceFailure(failure_nonce, err);
         std.process.exit(foreground_session_replace_failure_exit_code);
     };
@@ -366,7 +366,7 @@ const ChildWaiter = struct {
     child: *std.process.Child,
     io: std.Io,
     ready: std.atomic.Value(bool) = .init(false),
-    result: std.process.Child.WaitError!std.process.Child.Term = undefined,
+    result: anyerror!std.process.Child.Term = undefined,
     completed_ms: i64 = 0,
     future: ?std.Io.Future(void) = null,
     fn init(child: *std.process.Child) ChildWaiter {
@@ -383,22 +383,55 @@ const ChildWaiter = struct {
         );
     }
     fn waitMain(self: *ChildWaiter) void {
-        self.result = self.child.wait(self.io);
+        if (comptime builtin.os.tag == .windows) {
+            self.result = self.child.wait(self.io);
+        } else {
+            const pid = self.child.id orelse {
+                self.result = error.SpawnFailed;
+                self.completed_ms = io_mod.milliTimestamp();
+                self.ready.store(true, .release);
+                return;
+            };
+            const end = process_tree.waitUntilExitedUncollected(pid) catch |err| {
+                self.result = err;
+                self.completed_ms = io_mod.milliTimestamp();
+                self.ready.store(true, .release);
+                return;
+            };
+            self.result = switch (end) {
+                .exited => |code| .{ .exited = code },
+                .signaled => |signal| .{ .signal = @enumFromInt(signal) },
+            };
+        }
         self.completed_ms = io_mod.milliTimestamp();
         self.ready.store(true, .release);
     }
     fn isReady(self: *const ChildWaiter) bool {
         return self.ready.load(.acquire);
     }
+    fn awaitCompleted(self: *ChildWaiter) void {
+        var future = &self.future.?;
+        future.await(self.io);
+    }
     fn awaitReady(self: *ChildWaiter) !std.process.Child.Term {
         std.debug.assert(self.isReady());
-        var future = &self.future.?;
-        future.await(self.io);
+        self.awaitCompleted();
         return try self.result;
     }
+    fn reap(self: *ChildWaiter) void {
+        if (self.child.id == null) return;
+        if (comptime builtin.os.tag == .windows) return;
+        _ = self.child.wait(self.io) catch |err| {
+            debug_trace.logf(
+                "core",
+                "command child reap failed err={s}",
+                .{@errorName(err)},
+            );
+        };
+    }
     fn awaitDiscard(self: *ChildWaiter) void {
-        var future = &self.future.?;
-        future.await(self.io);
+        self.awaitCompleted();
+        self.reap();
     }
     fn abort(self: *ChildWaiter, pid: i32) void {
         if (self.isReady()) {
@@ -419,6 +452,7 @@ fn waitForForegroundTarget(
     const target_pid = target.id orelse return error.ForegroundTargetMissing;
     var descendants = try process_tree.Tracker.init(std.heap.page_allocator);
     defer descendants.deinit();
+    defer _ = descendants.reapExitedChildren(target_pid);
     if (process_witness) |witness| {
         descendants.bindProcessWitness(witness);
     }
@@ -464,6 +498,7 @@ fn waitForForegroundTarget(
         if (waiter.isReady()) {
             wait_pending = false;
             const term = try waiter.awaitReady();
+            defer waiter.reap();
             try refreshForegroundTargetTree(&descendants, target_pid);
             advanceForegroundTargetTermination(
                 &descendants,
@@ -546,7 +581,11 @@ fn refreshForegroundTargetTree(
 ) !void {
     try descendants.refresh(target_pid);
     if (comptime builtin.os.tag == .linux) {
-        try descendants.refreshAdditionalRoot(platform.getpid());
+        const additional_root_pid = platform.getpid();
+        try descendants.refreshAdditionalRoot(additional_root_pid);
+        if (additional_root_pid == std.c.getpid()) {
+            _ = descendants.reapExitedChildren(target_pid);
+        }
     }
     if (comptime builtin.os.tag == .macos) {
         if (foregroundSessionTerminationRequest() != .none) {
@@ -670,12 +709,19 @@ fn exitForegroundSessionSupervisor(term: std.process.Child.Term) noreturn {
     }
 }
 
+fn spawnProcess(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
+    try darwin_process_spawn.rejectNulBytes(options);
+    return std.process.spawn(io, options);
+}
+
 pub fn executeCommand(
     cfg: Config,
     arena: Allocator,
     command: []const u8,
     cwd: []const u8,
 ) !command_contract.RunCommandResult {
+    if (std.mem.findScalar(u8, command, 0) != null) return error.BadPathName;
+    if (std.mem.findScalar(u8, cwd, 0) != null) return error.BadPathName;
     var scratch_state = std.heap.ArenaAllocator.init(arena);
     defer mem_utils.deinit_arena(scratch_state);
     const scratch = scratch_state.allocator();
@@ -692,6 +738,8 @@ pub fn executeCommandInEnvironment(
     cwd: []const u8,
     environment: command_environment.Environment,
 ) !command_contract.RunCommandResult {
+    if (std.mem.findScalar(u8, command, 0) != null) return error.BadPathName;
+    if (std.mem.findScalar(u8, cwd, 0) != null) return error.BadPathName;
     switch (environment) {
         .legacy => return executeCommand(cfg, arena, command, cwd),
         .workspace_clean => return error.InvalidCommandEnvironment,
@@ -1204,7 +1252,7 @@ fn executeProcessWithInput(
     isolate_process_group: bool,
 ) !CollectedProcess {
     const started_ms = io_mod.milliTimestamp();
-    var child = try std.process.spawn(io_mod.getIo(), .{
+    var child = try spawnProcess(io_mod.getIo(), .{
         .argv = argv,
         .stdin = if (closed_input) .pipe else .ignore,
         .stdout = .pipe,
@@ -1314,7 +1362,7 @@ fn executeProcessWithDetachedSession(
     try helper_argv.append(scratch, deadline_text);
     try helper_argv.appendSlice(scratch, argv);
     const started_ms = io_mod.milliTimestamp();
-    var child = try std.process.spawn(io_mod.getIo(), .{
+    var child = try spawnProcess(io_mod.getIo(), .{
         .argv = helper_argv.items,
         .stdin = .pipe,
         .stdout = .pipe,
@@ -1390,7 +1438,7 @@ pub fn spawnDetachedSession(
     var helper_argv: std.ArrayList([]const u8) = .empty;
     try helper_argv.appendSlice(scratch, &.{ executable, foreground_session_token, "none" });
     try helper_argv.appendSlice(scratch, argv);
-    var child = try std.process.spawn(io_mod.getIo(), .{
+    var child = try spawnProcess(io_mod.getIo(), .{
         .argv = helper_argv.items,
         .stdin = .pipe,
         .stdout = .pipe,
@@ -1520,7 +1568,7 @@ fn executeProcessWithScriptUnisolated(
     environ_map: ?*const std.process.Environ.Map,
 ) !CollectedProcess {
     const started_ms = io_mod.milliTimestamp();
-    var child = try std.process.spawn(io_mod.getIo(), .{
+    var child = try spawnProcess(io_mod.getIo(), .{
         .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
@@ -2395,18 +2443,18 @@ const ProcessObserver = struct {
             cleanupChild(self.waiter.child);
             return;
         }
-        if (self.waiter.isReady()) {
-            self.waiter.awaitDiscard();
-            return;
-        }
         const pid = process_group_id orelse self.process_id;
-        signalProcessGroup(pid, std.posix.SIG.KILL) catch |err| {
-            debug_trace.logf(
-                "core",
-                "command observer cleanup kill failed err={s}",
-                .{@errorName(err)},
-            );
-        };
+        if (!self.waiter.isReady()) {
+            signalProcessGroup(pid, std.posix.SIG.KILL) catch |err| {
+                debug_trace.logf(
+                    "core",
+                    "command observer cleanup kill failed err={s}",
+                    .{@errorName(err)},
+                );
+            };
+            self.waiter.awaitCompleted();
+        }
+        terminateRemainingProcessGroup(pid);
         self.waiter.awaitDiscard();
     }
 };
@@ -2736,11 +2784,17 @@ fn waitForCollectedProcess(
     process_group_id: ?i32,
     leader_status: ?command_contract.CommandStatus,
 ) !command_contract.CommandStatus {
-    if (leader_status) |status| {
-        if (comptime builtin.os.tag != .windows) {
-            observer.waiter.awaitDiscard();
+    if (comptime builtin.os.tag != .windows) {
+        var status = leader_status;
+        if (status == null) {
+            observer.waiter.awaitCompleted();
+            status = observer.observe() orelse .indeterminate;
         }
-        return status;
+        if (process_group_id) |pid| {
+            terminateRemainingProcessGroup(pid);
+        }
+        observer.waiter.reap();
+        return status.?;
     }
     const status = try observer.awaitTermination(source);
     if (process_group_id) |pid| {
@@ -2946,6 +3000,11 @@ fn terminateRemainingProcessGroup(pid: i32) void {
     if (comptime builtin.os.tag == .windows) {
         return;
     }
+    if (!process_tree.childHeldUntilCollected(pid) and
+        !process_tree.childIsRunning(pid))
+    {
+        return;
+    }
     signalProcessGroup(pid, std.posix.SIG.KILL) catch |err| {
         debug_trace.logf(
             "core",
@@ -3004,10 +3063,12 @@ fn cleanupChild(child: *std.process.Child) void {
         return;
     }
     const pid = child.id orelse return;
-    std.posix.kill(-pid, std.posix.SIG.KILL) catch |err| switch (err) {
-        error.ProcessNotFound => {},
-        else => debug_trace.logf("core", "command cleanup kill failed err={s}", .{@errorName(err)}),
-    };
+    if (process_tree.childHeldUntilCollected(pid) or process_tree.childIsRunning(pid)) {
+        std.posix.kill(-pid, std.posix.SIG.KILL) catch |err| switch (err) {
+            error.ProcessNotFound => {},
+            else => debug_trace.logf("core", "command cleanup kill failed err={s}", .{@errorName(err)}),
+        };
+    }
     _ = child.wait(io_mod.getIo()) catch |err| {
         debug_trace.logf("core", "command cleanup wait failed err={s}", .{@errorName(err)});
     };
@@ -3354,4 +3415,155 @@ test "cancelled captured Windows command completes after taskkill" {
 
 test "cancelled captured Windows command completes after kill fallback" {
     try expectCancelledWindowsCommand(true);
+}
+
+test "embedded NUL: executeCommandInEnvironment rejects NUL without running" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = io_mod.getIo();
+    std.Io.Dir.accessAbsolute(io, "/bin/bash", .{}) catch return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, ".");
+    defer std.testing.allocator.free(cwd);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const cfg = Config{ .max_command_output_bytes = 16 * 1024 };
+    const envs = [_]command_environment.Environment{
+        .{ .clean = "/bin/bash" },
+        .{ .user = "/bin/bash" },
+    };
+    for (envs) |environment| {
+        const result = executeCommandInEnvironment(
+            cfg,
+            arena_state.allocator(),
+            "touch before.txt\x00 && true",
+            cwd,
+            environment,
+        );
+        if (result) |_| {
+            return error.TestExpectedError;
+        } else |err| {
+            try std.testing.expectEqual(error.BadPathName, err);
+        }
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "before.txt", .{}));
+}
+
+test "a command that stops a daemon it started sees the daemon gone" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(workspace);
+    const command =
+        "sh -c 'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > daemon.pid'; " ++
+        "pid=$(cat daemon.pid); kill \"$pid\"; " ++
+        "while kill -0 \"$pid\" 2>/dev/null; do sleep 0.01; done; echo stopped";
+    const result = try executeCommand(.{
+        .max_command_output_bytes = 1024,
+        .timeout_ms = 10_000,
+    }, alloc, command, workspace);
+    defer alloc.free(result.output);
+    try std.testing.expectEqual(@as(?i64, 0), result.command_result.?.exit_code);
+    try std.testing.expect(std.mem.find(u8, result.output, "stopped") != null);
+}
+
+test "runtime cancellation observed at the timeout deadline stays graceful" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(workspace);
+    const term_name = "tie.term";
+    const term_path = try std.Io.Dir.path.join(alloc, &.{ workspace, term_name });
+    defer alloc.free(term_path);
+    const command = try std.fmt.allocPrint(
+        alloc,
+        "trap 'printf TERM > {s}; sleep 3; exit 130' TERM; printf 'READY\\n'; while :; do sleep 1 & wait $!; done",
+        .{term_name},
+    );
+    defer alloc.free(command);
+
+    const CancelAtDeadline = struct {
+        cancel: *std.atomic.Value(bool),
+        deadline_ms: i64,
+        seen: bool = false,
+        fired: bool = false,
+        fired_at_ms: i64 = 0,
+
+        fn onChunk(ctx: *anyopaque, _: ?types.ToolLifecycleId, _: CommandOutputStream, chunk: []const u8) !void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.seen or std.mem.find(u8, chunk, "READY") == null) return;
+            self.seen = true;
+            while (io_mod.milliTimestamp() < self.deadline_ms) {
+                io_mod.sleep(std.time.ns_per_ms);
+            }
+            self.cancel.store(true, .seq_cst);
+            self.fired = true;
+            self.fired_at_ms = io_mod.milliTimestamp();
+        }
+    };
+
+    const Run = struct {
+        workspace: []const u8,
+        command: []const u8,
+        term_path: []const u8,
+
+        fn attempt(self: *@This(), timeout_ms: usize) !bool {
+            std.Io.Dir.deleteFileAbsolute(io_mod.getIo(), self.term_path) catch {};
+            const started_ms = io_mod.milliTimestamp();
+            const deadline_ms = started_ms + @as(i64, @intCast(timeout_ms));
+            const fallback_deadline_ms = deadline_ms + foreground_supervisor_handoff_ms;
+            var cancel = std.atomic.Value(bool).init(false);
+            var hook: CancelAtDeadline = .{
+                .cancel = &cancel,
+                .deadline_ms = deadline_ms,
+            };
+            const outcome = executeCommand(.{
+                .max_command_output_bytes = 4096,
+                .cancel_flag = &cancel,
+                .output_chunk_ctx = @ptrCast(&hook),
+                .on_output_chunk = CancelAtDeadline.onChunk,
+                .timeout_ms = timeout_ms,
+                .timeout_started_ms = started_ms,
+            }, std.testing.allocator, self.command, self.workspace);
+            const finished_ms = io_mod.milliTimestamp();
+            defer if (outcome) |value| std.testing.allocator.free(value.output) else |_| {};
+            if (!hook.seen) {
+                if (outcome) |_| {} else |err| switch (err) {
+                    error.TimeoutExpired => if (finished_ms < deadline_ms) return err,
+                    error.Cancelled, error.CancelledBeforeExecution => {},
+                    else => return err,
+                }
+                return false;
+            }
+            if (outcome) |_| {} else |err| {
+                if (err == error.TimeoutExpired and
+                    finished_ms >= fallback_deadline_ms and
+                    hook.fired and
+                    hook.fired_at_ms >= fallback_deadline_ms)
+                {
+                    return false;
+                }
+            }
+            if (outcome) |value| {
+                try std.testing.expect(value.cancelled);
+            } else |err| {
+                try std.testing.expectEqual(error.Cancelled, err);
+            }
+            try std.testing.expect(finished_ms - started_ms >= @as(i64, @intCast(timeout_ms)));
+            try std.testing.expect(absoluteFileExists(self.term_path));
+            const term_text = try readAbsoluteFile(std.testing.allocator, self.term_path, 64);
+            defer std.testing.allocator.free(term_text);
+            try std.testing.expectEqualStrings("TERM", term_text);
+            return true;
+        }
+    };
+    var run: Run = .{ .workspace = workspace, .command = command, .term_path = term_path };
+    for (0..3) |_| {
+        if (try run.attempt(1000)) return;
+    }
+    return error.TestUnexpectedResult;
 }

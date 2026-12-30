@@ -56,6 +56,24 @@ pub fn spawn_inheriting_fd(
     return process_spawn_inheriting_fd(io.userdata, options, inherited_fd);
 }
 
+pub noinline fn rejectNulBytes(o: std.process.SpawnOptions) error{BadPathName}!void {
+    for (o.argv) |arg| try rejectNul(arg);
+    switch (o.cwd) {
+        .path => |path| try rejectNul(path),
+        else => {},
+    }
+    if (o.environ_map) |map| {
+        for (map.keys(), map.values()) |key, value| {
+            try rejectNul(key);
+            try rejectNul(value);
+        }
+    }
+}
+
+fn rejectNul(text: []const u8) error{BadPathName}!void {
+    if (std.mem.findScalar(u8, text, 0) != null) return error.BadPathName;
+}
+
 fn process_spawn_inheriting_fd(
     userdata: ?*anyopaque,
     options: std.process.SpawnOptions,
@@ -65,6 +83,7 @@ fn process_spawn_inheriting_fd(
     if (options.uid != null or options.gid != null) return error.OperationUnsupported;
     if (options.argv.len == 0) return error.InvalidName;
     if (options.expand_arg0 == .expand) return error.OperationUnsupported;
+    try rejectNulBytes(options);
     const stdin_pipe = if (options.stdin == .pipe) try create_pipe(false) else null;
     errdefer if (stdin_pipe) |pipe| close_pipe(pipe);
     const stdout_pipe = if (options.stdout == .pipe) try create_pipe(false) else null;
@@ -473,3 +492,45 @@ const ParallelSpawn = struct {
             result.stderr.len == 0;
     }
 };
+
+test "rejectNulBytes rejects embedded NUL in argv, cwd, and environ_map" {
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(error.BadPathName, rejectNulBytes(.{
+        .argv = &.{ "/bin/sh", "echo\x00extra" },
+    }));
+    try std.testing.expectError(error.BadPathName, rejectNulBytes(.{
+        .argv = &.{ "/bin/sh", "-c", "true" },
+        .cwd = .{ .path = "/tmp\x00extra" },
+    }));
+
+    var bad_key = std.process.Environ.Map.init(alloc);
+    defer bad_key.deinit();
+    {
+        const key = try alloc.dupe(u8, "FOO\x00BAR");
+        errdefer alloc.free(key);
+        const value = try alloc.dupe(u8, "1");
+        errdefer alloc.free(value);
+        try bad_key.array_hash_map.put(alloc, key, value);
+    }
+    try std.testing.expectError(error.BadPathName, rejectNulBytes(.{
+        .argv = &.{ "/bin/sh", "-c", "true" },
+        .environ_map = &bad_key,
+    }));
+
+    var bad_value = std.process.Environ.Map.init(alloc);
+    defer bad_value.deinit();
+    try bad_value.put("FOO", "ok\x00tail");
+    try std.testing.expectError(error.BadPathName, rejectNulBytes(.{
+        .argv = &.{ "/bin/sh", "-c", "true" },
+        .environ_map = &bad_value,
+    }));
+
+    var good = std.process.Environ.Map.init(alloc);
+    defer good.deinit();
+    try good.put("FOO", "ok");
+    try rejectNulBytes(.{
+        .argv = &.{ "/bin/sh", "-c", "true" },
+        .cwd = .{ .path = "/tmp" },
+        .environ_map = &good,
+    });
+}
