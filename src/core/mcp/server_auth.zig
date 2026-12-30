@@ -116,7 +116,6 @@ fn setEnvironmentHeaderFailure(alloc: Allocator, server: *McpServer, variable: [
     server.setFailed(alloc, message);
 }
 
-
 fn credentialUsable(credentials: mcp_auth.Credentials) bool {
     if (!mcp_auth.validAccessToken(credentials.access_token)) return false;
     if (!mcp_auth.endpointAllowedForResource(credentials.token_endpoint, credentials.endpoint)) return false;

@@ -70,10 +70,8 @@ pub const Capabilities = struct {
     reasoning_efforts: ReasoningEffortOptions = .{},
     supports_fast_mode: bool = false,
     supports_ultrafast_mode: bool = false,
-    catalog_listed: bool = false,
-    catalog_loading: bool = false,
     intrinsic_fast: bool = false,
-    refuses_tools: bool = false,
+    /// Keeps the 125k output cap available for long-decode models on windows of at least 1M tokens.
     full_window_long_decode: bool = false,
     supports_tool_use: bool = false,
     supports_vision: bool = false,
@@ -104,7 +102,6 @@ pub const Resolver = struct {
 pub fn mergeCapabilities(capabilities_value: Capabilities, gateway_metadata: ?GatewayMetadata) Capabilities {
     var capabilities = capabilities_value;
     if (gateway_metadata) |metadata| {
-        capabilities.catalog_listed = true;
         capabilities.supports_reasoning = metadata.supports_reasoning or metadata.reasoning_efforts.len > 0;
         capabilities.reasoning_efforts = metadata.reasoning_efforts;
         capabilities.supports_fast_mode = metadata.supports_fast_mode;
@@ -289,9 +286,9 @@ test "a cut reply raises only an unset limit above observed output" {
         .{ .capabilities = .{ .context_window = 256_000 }, .observed = 1_000, .expected = 32_000 },
         .{ .capabilities = .{ .context_window = 256_000 }, .observed = 32_000, .expected = 32_000 },
         .{ .capabilities = .{ .context_window = 256_000 }, .observed = 32_001, .expected = null },
-        .{ .capabilities = .{ .catalog_listed = true, .context_window = 1_000_000 }, .observed = 65_536, .expected = 65_536 },
-        .{ .capabilities = .{ .catalog_listed = true, .context_window = 1_000_000 }, .observed = 65_537, .expected = null },
-        .{ .capabilities = .{ .catalog_listed = true, .context_window = 1_000_000 }, .observed = 90_000, .expected = null },
+        .{ .capabilities = .{ .context_window = 1_000_000 }, .observed = 65_536, .expected = 65_536 },
+        .{ .capabilities = .{ .context_window = 1_000_000 }, .observed = 65_537, .expected = null },
+        .{ .capabilities = .{ .context_window = 1_000_000 }, .observed = 90_000, .expected = null },
         .{ .capabilities = .{}, .observed = @as(u64, std.math.maxInt(u32)) + 1, .expected = null },
         .{ .capabilities = .{}, .observed = std.math.maxInt(u64), .expected = null },
         .{ .capabilities = .{ .context_window = 1_000_000, .max_output_tokens = 1_000_000 }, .expected = null },

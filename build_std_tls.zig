@@ -396,15 +396,22 @@ pub fn main(init: std.process.Init) !void {
     var src = try std.Io.Dir.openDirAbsolute(io, src_lib, .{ .iterate = true });
     defer src.close(io);
     try std.Io.Dir.cwd().createDirPath(io, out_lib);
-    var out = try std.Io.Dir.cwd().openDir(io, out_lib, .{});
+    var out = try std.Io.Dir.cwd().openDir(io, out_lib, .{ .iterate = true });
     defer out.close(io);
 
-    try symlinkExcept(gpa, io, src_lib, src, out, "", &.{"std"});
-    try symlinkExcept(gpa, io, src_lib, src, out, "std", &.{ "crypto", "http" });
-    try symlinkExcept(gpa, io, src_lib, src, out, "std/crypto", &.{ "Certificate.zig", "Certificate", "tls" });
-    try symlinkExcept(gpa, io, src_lib, src, out, "std/crypto/Certificate", &.{"chain_check.zig"});
-    try symlinkExcept(gpa, io, src_lib, src, out, "std/crypto/tls", &.{"Client.zig"});
-    try symlinkExcept(gpa, io, src_lib, src, out, "std/http", &.{"Client.zig"});
+    const use_symlinks = symlinksAvailable(io, out) catch |err| std.process.fatal(
+        "build_std_tls: failed to check symbolic link support in overlay {s}: {s}",
+        .{ out_lib, @errorName(err) },
+    );
+    if (!use_symlinks) std.debug.print(
+        "build_std_tls: symbolic links are not permitted; copying zig lib entries into {s}\n",
+        .{out_lib},
+    );
+    const mode: StageMode = if (use_symlinks) .symlink else .copy;
+    stageOverlay(gpa, io, src_lib, out_lib, src, out, mode) catch |err| std.process.fatal(
+        "build_std_tls: failed to stage zig lib overlay in {s}: {s}",
+        .{ out_lib, @errorName(err) },
+    );
 
     const checker_bytes = try std.Io.Dir.cwd().readFileAlloc(io, checker_src, gpa, .limited(2 * 1024 * 1024));
     defer gpa.free(checker_bytes);
@@ -415,20 +422,59 @@ pub fn main(init: std.process.Init) !void {
     try patchFile(gpa, io, src, out, http_client_rel, expected_http_client_sha256, &http_client_replacements);
 }
 
-fn symlinkExcept(
+const StageMode = enum { symlink, copy };
+
+fn symlinksAvailable(io: std.Io, out: std.Io.Dir) !bool {
+    const target_name = ".std-tls-overlay-probe-target";
+    const link_name = ".std-tls-overlay-probe";
+    out.deleteFile(io, link_name) catch {};
+    out.deleteFile(io, target_name) catch {};
+    var target = try out.createFile(io, target_name, .{ .truncate = true });
+    target.close(io);
+    defer out.deleteFile(io, target_name) catch {};
+    out.symLink(io, target_name, link_name, .{ .is_directory = false }) catch |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied => return false,
+        else => return err,
+    };
+    defer out.deleteFile(io, link_name) catch {};
+    return true;
+}
+
+fn stageOverlay(
     gpa: std.mem.Allocator,
     io: std.Io,
     src_lib: []const u8,
+    out_lib: []const u8,
+    src: std.Io.Dir,
+    out: std.Io.Dir,
+    mode: StageMode,
+) !void {
+    try stageExcept(gpa, io, src_lib, out_lib, src, out, "", &.{"std"}, mode);
+    try stageExcept(gpa, io, src_lib, out_lib, src, out, "std", &.{ "crypto", "http" }, mode);
+    try stageExcept(gpa, io, src_lib, out_lib, src, out, "std/crypto", &.{ "Certificate.zig", "Certificate", "tls" }, mode);
+    try stageExcept(gpa, io, src_lib, out_lib, src, out, "std/crypto/Certificate", &.{"chain_check.zig"}, mode);
+    try stageExcept(gpa, io, src_lib, out_lib, src, out, "std/crypto/tls", &.{"Client.zig"}, mode);
+    try stageExcept(gpa, io, src_lib, out_lib, src, out, "std/http", &.{"Client.zig"}, mode);
+}
+
+fn stageExcept(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    src_lib: []const u8,
+    out_lib: []const u8,
     src_root: std.Io.Dir,
     out_root: std.Io.Dir,
     sub: []const u8,
     skip: []const []const u8,
+    mode: StageMode,
 ) !void {
     if (sub.len > 0) try out_root.createDirPath(io, sub);
-    var dir = if (sub.len > 0) try src_root.openDir(io, sub, .{ .iterate = true }) else src_root;
-    defer if (sub.len > 0) dir.close(io);
+    var src_dir = if (sub.len > 0) try src_root.openDir(io, sub, .{ .iterate = true }) else src_root;
+    defer if (sub.len > 0) src_dir.close(io);
+    var out_dir = if (sub.len > 0) try out_root.openDir(io, sub, .{ .iterate = true }) else out_root;
+    defer if (sub.len > 0) out_dir.close(io);
 
-    var it = dir.iterate();
+    var it = src_dir.iterate();
     while (try it.next(io)) |entry| {
         if (containsName(skip, entry.name)) continue;
         const target = if (sub.len > 0)
@@ -441,7 +487,74 @@ fn symlinkExcept(
         else
             try gpa.dupe(u8, entry.name);
         defer gpa.free(dest);
-        try ensureSymlink(io, out_root, target, dest, entry.kind == .directory);
+        switch (mode) {
+            .symlink => ensureSymlink(io, out_root, target, dest, entry.kind == .directory) catch |err| std.process.fatal(
+                "build_std_tls: failed to symlink {s} as {s} in overlay {s}: {s}",
+                .{ target, dest, out_lib, @errorName(err) },
+            ),
+            .copy => syncCopyEntry(io, src_dir, out_dir, entry.name, entry.kind) catch |err| std.process.fatal(
+                "build_std_tls: failed to copy {s} to {s} in overlay {s}: {s}",
+                .{ target, dest, out_lib, @errorName(err) },
+            ),
+        }
+    }
+    if (mode == .copy) try pruneStale(io, src_dir, out_dir, skip);
+}
+
+fn syncCopyEntry(
+    io: std.Io,
+    src_dir: std.Io.Dir,
+    out_dir: std.Io.Dir,
+    name: []const u8,
+    kind_hint: std.Io.File.Kind,
+) anyerror!void {
+    const source_kind = if (kind_hint == .sym_link) blk: {
+        const stat = try src_dir.statFile(io, name, .{});
+        break :blk stat.kind;
+    } else kind_hint;
+    const dest_stat = out_dir.statFile(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    if (source_kind == .directory) {
+        if (dest_stat) |stat| {
+            if (stat.kind != .directory) try out_dir.deleteTree(io, name);
+        }
+        if (dest_stat == null or dest_stat.?.kind != .directory) {
+            try out_dir.createDir(io, name, .default_dir);
+        }
+        var src_child = try src_dir.openDir(io, name, .{ .iterate = true });
+        defer src_child.close(io);
+        var out_child = try out_dir.openDir(io, name, .{ .iterate = true, .follow_symlinks = false });
+        defer out_child.close(io);
+        try syncCopyDirectory(io, src_child, out_child);
+        return;
+    }
+    if (dest_stat) |stat| {
+        if (stat.kind != .file) try out_dir.deleteTree(io, name);
+    }
+    _ = try src_dir.updateFile(io, name, out_dir, name, .{});
+}
+
+fn syncCopyDirectory(io: std.Io, src_dir: std.Io.Dir, out_dir: std.Io.Dir) anyerror!void {
+    var it = src_dir.iterate();
+    while (try it.next(io)) |entry| {
+        try syncCopyEntry(io, src_dir, out_dir, entry.name, entry.kind);
+    }
+    try pruneStale(io, src_dir, out_dir, &.{});
+}
+
+fn pruneStale(io: std.Io, src_dir: std.Io.Dir, out_dir: std.Io.Dir, skip: []const []const u8) !void {
+    var it = out_dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (containsName(skip, entry.name)) continue;
+        _ = src_dir.statFile(io, entry.name, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => {
+                try out_dir.deleteTree(io, entry.name);
+                continue;
+            },
+            else => return err,
+        };
     }
 }
 
